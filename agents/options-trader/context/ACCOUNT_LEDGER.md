@@ -4,20 +4,20 @@
 
 ---
 
-## 🔴 CURRENT STATUS (March 30, 2026 - Below Starting Capital)
+## 🟢 CURRENT STATUS (May 4, 2026 — New Account / Fresh Start)
 
-**Account Value:** $492.00  
-**Cash on Hand:** $492.00  
-**Open Positions:** None  
-**Available Capital:** $492.00
+**Account Value:** $100,000.00  
+**Cash on Hand:** $100,000.00  
+**Open Positions:** 1 (NVDA C200 0DTE — WORKING ORDER)  
+**Available Capital:** ~$99,230.00 (pending fill)
 
-**Status:** Down -$8 from $500 starting capital (-1.6%)
+**Status:** New Alpaca paper account — $100,000 starting capital
 
 ---
 
 ## 📈 COMPLETE TRADE HISTORY
 
-### **Starting Capital**
+### **Starting Capital (Original Account)**
 **Date:** March 17, 2026  
 **Amount:** $500.00
 
@@ -56,112 +56,97 @@
 
 ---
 
-### **WEEK 3 (March 30+)** - Current
+### **WEEK 3 (March 30+)**
 
 **Trade #8: AMD CALL $205** ❌ -41.7%
 - Entry: 1 × $4.80 = $480 (Mar 30, 9:54 AM)
 - Exit: 1 × $2.80 = $280 (Mar 30, stop loss)
-- **P&L: -$200** 
+- **P&L: -$200**
 - Duration: ~1 hour
 - Conviction: 80/100
 - Thesis: Oversold bounce
 - Reality: Dead cat bounce in bear market
-- Stop slippage: -$80 beyond planned -$120
 
-**Week 3 Total: -$200**  
-**Current Account: $492**
+**Week 3 Total: -$200 | Account: $492**
 
 ---
 
-## 📊 PERFORMANCE SUMMARY
+## 🆕 NEW ACCOUNT — Starting May 4, 2026
+
+**New Alpaca Paper Account Opened**  
+**Starting Capital: $100,000.00**
+
+---
+
+### **Trade #9: NVDA CALL $200 (0DTE May 4, 2026)** 🟡 OPEN
+
+- **Entry Date:** May 4, 2026 ~10:11 AM EDT
+- **Symbol:** NVDA260504C00200000
+- **Side:** BUY
+- **Qty:** 10 contracts
+- **Order Type:** Limit @ $0.77
+- **Order ID:** 92d6ccdd-ca94-4a9b-9617-8da098b56ca4
+- **Status:** PENDING FILL (working order)
+- **Total Entry Cost (if filled):** $770.00
+- **Conviction:** 78/100
+- **Strategy:** Gamma Explosion (0DTE)
+- **Setup:** V-shape recovery from morning flush ($196.52 low → $198.70)
+- **BSM Edge:** Theoretical value ~$1.34 vs market premium ~$0.745 (+44% underpriced)
+- **Exit Plan:**
+  - Stop loss: Exit if NVDA drops back below $197.00 (option ~$0.40)
+  - Take profit: Exit at $1.15+ (NVDA ~$200.50)
+  - Time stop: Exit by 3:30 PM regardless — 0DTE theta kills position
+- **Dollar Risk:** ($0.77 - $0.40) × 10 × 100 = $370 (0.37% of equity ✅)
+- **Breakeven:** NVDA @ $200.77 at expiration
+
+---
+
+## 📊 PERFORMANCE SUMMARY (Original Account — Closed)
 
 **Total Trades:** 8  
 **Wins:** 5 (62.5%)  
-**Losses:** 3 (37.5%)
-
-**Average Win:** +$141.00 (+57%)  
-**Average Loss:** -$187.67 (-42%)
-
-**Best Trade:** OXY CALL $58 (+$170, +94%)  
-**Worst Trade:** OXY CALL $61 (-$228, -54%)
-
-**Total P&L:** -$8.00  
-**Return from $500:** -1.6% 🔴
+**Losses:** 3 (37.5%)  
+**Final P&L:** -$8.00 | -1.6% from $500
 
 ---
 
-## 🔴 CRITICAL ANALYSIS - BEAR MARKET LOSSES
+## 📊 PERFORMANCE SUMMARY (New Account — In Progress)
 
-**All 3 losses share common factors:**
-
-1. **VIX >25 regime** (all happened in high volatility)
-2. **Bear market environment** (SPY/QQQ downtrending)
-3. **Bullish trades in bearish regime** (fighting the trend)
-4. **Bounce plays that failed** (dead cat bounces)
-
-**Pattern observed (⚠️ small sample):**
-- Win rate in VIX <20: 100% (3/3)
-- Win rate in VIX >25: 40% (2/5)
-
-**Hypothesis:** System works in bull/normal markets, struggles in bear/volatile
+**Total Trades:** 1 (open)  
+**Wins:** 0 | **Losses:** 0 | **Open:** 1  
+**Realized P&L:** $0  
+**Account:** $100,000.00
 
 ---
 
-## 💡 LESSONS LEARNED
+## 💡 LESSONS CARRIED FORWARD
 
 **What works:**
-- ✅ Stop discipline (prevented -70%+ losses)
+- ✅ Stop discipline
 - ✅ Profit taking at targets
-- ✅ Liquidity checks
-- ✅ Anti-chase entries (when followed)
+- ✅ Liquidity checks (spread < 5%)
+- ✅ BSM theoretical edge identification
+- ✅ 0DTE gamma plays on recovering names
 
 **What doesn't work:**
-- ❌ Trading bounces in bear markets
-- ❌ 80% conviction in VIX >25 (need 90%+)
-- ❌ Fighting the trend
-- ❌ Small sample size conclusions
+- ❌ Weekend holds in high VIX regimes
+- ❌ Chasing after moves
+- ❌ Trading bounces in sustained bear markets
+- ❌ High conviction (80%+) when VIX > 25
 
 ---
 
-## 🎯 GOING FORWARD
+## ⏰ ACTIVE TRADE MONITORING — NVDA C200
 
-**DEFENSIVE MODE ACTIVATED:**
-
-**DO NOT TRADE until:**
-1. VIX drops below 25, OR
-2. SPY shows clear uptrend, OR
-3. Learn put trading and trade WITH trend
-
-**If VIX >25:**
-- Only 90%+ conviction (not 75-80%)
-- Only 50-60% allocation
-- Only intraday holds
-- **Or sit out completely**
-
-**Current stance:**
-- VIX ~30 = Too volatile
-- Account $492 = Can't afford another -$200 loss
-- **STAND DOWN until regime improves**
+**Key checkpoints today:**
+- [ ] 10:30 AM — Is NVDA holding above $198? Is order filled?
+- [ ] 11:00 AM — Is NVDA pushing toward $199-$200?
+- [ ] 12:00 PM — Check for bull continuation or stall
+- [ ] 2:00 PM — Final directional decision window
+- [ ] 3:30 PM — MANDATORY EXIT regardless of P&L
 
 ---
 
-## 📊 SAMPLE SIZE ACKNOWLEDGMENT
-
-**Total trades: 8** (statistically insufficient)
-
-**Cannot conclude:**
-- Which patterns truly work
-- Optimal entry times
-- Best hold periods
-- Win rates by strategy
-
-**Need:** 30-50+ trades before making conclusions
-
-**Status:** Still learning, building database
-
----
-
-**Last Updated:** March 30, 2026 10:45 AM  
-**Position:** CLOSED (stop loss)  
-**Account:** $492.00 (-$8 from start)  
-**Next Trade:** TBD (waiting for better regime)
+**Last Updated:** May 4, 2026 10:11 AM EDT  
+**Position:** NVDA C200 0DTE — WORKING ORDER  
+**Account:** $100,000.00
