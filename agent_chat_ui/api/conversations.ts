@@ -12,7 +12,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // Single conversation
     if (id) {
-      const session = getSession(id)
+      const session = await getSession(id)
       if (!session) return res.status(404).json({ ok: false, message: 'Conversation not found' })
 
       return res.json({
@@ -30,7 +30,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // List all conversations
-    const sessions = listSessions()
+    const sessions = await listSessions()
     return res.json({
       ok: true,
       conversations: sessions.map((s) => ({

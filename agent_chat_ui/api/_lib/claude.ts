@@ -235,7 +235,7 @@ export async function* runAgentLoop(
   }
 
   // Persist user message immediately so a mid-stream failure doesn't lose it
-  saveSession(session)
+  await saveSession(session)
 
   const systemPrompt = buildSystemPrompt(session.agentId)
   const model = process.env.CLAUDE_MODEL || DEFAULT_MODEL
@@ -359,7 +359,7 @@ export async function* runAgentLoop(
         })
       }
       session.messages.push({ role: 'user', content: toolResults })
-      saveSession(session)
+      await saveSession(session)
       continue // loop again so Claude can react to the tool results
     }
 
@@ -390,7 +390,7 @@ export async function* runAgentLoop(
 
   // Persist full assistant response so follow-ups see complete history
   session.updatedAt = new Date().toISOString()
-  saveSession(session)
+  await saveSession(session)
 
   yield { type: 'done', data: { status: 'finished' } }
 }

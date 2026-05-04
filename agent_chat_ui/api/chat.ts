@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { requireAuth, handleError, runAgentLoop } from './_lib/claude.js'
 import { createSession, getSession, updateSession } from './_lib/sessions.js'
+import type { Session } from './_lib/sessions.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false })
@@ -14,16 +15,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const agentId = agent_id || 'options-trader'
 
     // Get or create session
-    let session
+    let session: Session
     if (conversation_id) {
-      session = getSession(conversation_id)
-      if (!session) return res.status(404).json({ ok: false, message: 'Conversation not found. Start a new one.' })
+      const existing = await getSession(conversation_id)
+      if (!existing) return res.status(404).json({ ok: false, message: 'Conversation not found. Start a new one.' })
+      session = existing
     } else {
-      session = createSession(agentId)
+      session = await createSession(agentId)
     }
 
     session.status = 'streaming'
-    updateSession(session.id, { status: 'streaming', updatedAt: new Date().toISOString() })
+    await updateSession(session.id, { status: 'streaming', updatedAt: new Date().toISOString() })
 
     // Set SSE headers
     res.setHeader('Content-Type', 'text/event-stream')
@@ -47,10 +49,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Stream error'
       res.write(`data: ${JSON.stringify({ type: 'error', data: { message } })}\n\n`)
-      updateSession(session.id, { status: 'error', updatedAt: new Date().toISOString() })
+      await updateSession(session.id, { status: 'error', updatedAt: new Date().toISOString() })
     }
 
-    updateSession(session.id, { status: 'idle', updatedAt: new Date().toISOString() })
+    await updateSession(session.id, { status: 'idle', updatedAt: new Date().toISOString() })
     res.end()
   } catch (err) {
     // If headers already sent (streaming started), just end
