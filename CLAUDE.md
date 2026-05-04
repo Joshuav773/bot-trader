@@ -8,7 +8,7 @@ Trading agent chat platform with two specialized AI personas (Options Analyst & 
 - **Backend**: Vercel serverless functions with Anthropic SDK (`agent_chat_ui/api/`)
 - **Agents**: Each persona lives in its own folder under `agents/` with a JSON definition and optional context markdown files. These are living documents that Claude updates via GitHub MCP.
 - **Streaming**: SSE from `POST /api/chat` — no polling
-- **State**: In-memory session store (conversations lost on cold start)
+- **State**: Sessions persist to Redis (via `REDIS_URL`) when configured, otherwise to a `/tmp` JSON file with atomic writes (see Session Storage below)
 
 ## Agent Directory Structure
 
@@ -76,6 +76,25 @@ Only `options-trader` gets Alpaca tools. The Forex Analyst stays analysis-only (
 ### Trade journal
 Claude updates `agents/options-trader/context/ACCOUNT_LEDGER.md` via the GitHub MCP after every fill — see `EXECUTION_PROTOCOL.md` in the same folder for the full ruleset.
 
+## Session Storage
+
+`api/_lib/sessions.ts` picks a backend at runtime based on env vars:
+
+- **Redis** (preferred for production): set when `REDIS_URL` is present. Uses the `redis` npm package over TCP, with the connection cached across warm Lambda invocations so cold starts pay the connect cost once. Stores sessions as JSON-encoded values in the hash `bot-trader:sessions`.
+- **Local JSON file** (fallback): `/tmp/bot-trader-sessions.json`, written atomically (write to `*.tmp`, rename). Survives in-process across requests for `vercel dev`. Lost on Vercel cold starts and not shared between Lambda instances — fine for local dev only.
+
+### Setting up Redis on Vercel
+1. In your Vercel dashboard → **Storage** → Create new database → pick **Redis** (Vercel marketplace)
+2. Connect it to the `agent_chat_ui` project — Vercel auto-injects `REDIS_URL` on deploys
+3. To use locally: `npx vercel env pull .env.local` to pull the new var
+4. Restart `vercel dev` — `sessions.ts` detects `REDIS_URL` on init and switches over
+5. If your Redis URL uses `rediss://` (TLS), it's auto-detected and TLS is enabled
+
+### Failure handling
+- **Atomic file writes** prevent partial-write corruption (the cause of the old "conversation not found" bug)
+- If a parse failure is ever detected, the corrupt file is renamed to `*.corrupt.<timestamp>` so we can inspect it instead of silently overwriting
+- Redis errors are logged but don't crash the function — a single failed save means the next message starts fresh, but doesn't take the rest of the app down
+
 ## Environment Variables
 - `ANTHROPIC_API_KEY` — Claude API key
 - `GITHUB_MCP_URL` — GitHub MCP server endpoint (`https://api.githubcopilot.com/mcp`). If unset, chat runs without GitHub tools.
@@ -86,6 +105,7 @@ Claude updates `agents/options-trader/context/ACCOUNT_LEDGER.md` via the GitHub 
 - `GITHUB_REPO_REF` — Target branch (default: `main`)
 - `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` — Alpaca paper account credentials (omit to disable trading tools)
 - `ALPACA_BASE_URL` — Must be `https://paper-api.alpaca.markets` (anything else is rejected)
+- `REDIS_URL` — Redis connection string for durable session storage (auto-injected when a Redis store is connected to the Vercel project; supports both `redis://` and `rediss://` for TLS; if absent, sessions fall back to `/tmp` file)
 
 ## Commands
 - `cd agent_chat_ui && npm run dev` — Vite dev server (frontend only, API routes won't work)

@@ -112,7 +112,7 @@ export function buildSystemPrompt(agentId: string): string {
     ? `
 ## Trade Execution (Alpaca Paper)
 
-You have access to Alpaca paper-trading tools (\`alpaca_get_account\`, \`alpaca_get_positions\`, \`alpaca_get_quote\`, \`alpaca_get_bars\`, \`alpaca_get_option_chain\`, \`alpaca_place_order\`, \`alpaca_cancel_order\`, \`alpaca_close_position\`).
+You have access to Alpaca paper-trading tools (\`alpaca_get_account\`, \`alpaca_get_positions\`, \`alpaca_get_orders\`, \`alpaca_get_quote\`, \`alpaca_get_bars\`, \`alpaca_get_option_chain\`, \`alpaca_place_order\`, \`alpaca_cancel_order\`, \`alpaca_close_position\`).
 
 **HARD RULE**: You must never call \`alpaca_place_order\` without **explicit user confirmation** of the trade ticket. The flow is always:
 1. Analyze using your full framework
@@ -235,7 +235,7 @@ export async function* runAgentLoop(
   }
 
   // Persist user message immediately so a mid-stream failure doesn't lose it
-  saveSession(session)
+  await saveSession(session)
 
   const systemPrompt = buildSystemPrompt(session.agentId)
   const model = process.env.CLAUDE_MODEL || DEFAULT_MODEL
@@ -359,7 +359,7 @@ export async function* runAgentLoop(
         })
       }
       session.messages.push({ role: 'user', content: toolResults })
-      saveSession(session)
+      await saveSession(session)
       continue // loop again so Claude can react to the tool results
     }
 
@@ -390,7 +390,7 @@ export async function* runAgentLoop(
 
   // Persist full assistant response so follow-ups see complete history
   session.updatedAt = new Date().toISOString()
-  saveSession(session)
+  await saveSession(session)
 
   yield { type: 'done', data: { status: 'finished' } }
 }
