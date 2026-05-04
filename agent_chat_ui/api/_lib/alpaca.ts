@@ -140,17 +140,14 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     description:
       'Place a paper order. ONLY call this AFTER the user has explicitly approved the trade. ' +
       'Never call on your own initiative — propose the trade in plain text first and wait for confirmation.\n\n' +
-      'STOCKS — TWO MODES:\n' +
-      '  1. Scale-out (preferred): provide take_profit_1_price + take_profit_2_price + trail_stop_to_price. ' +
-      'The tool splits the position into two bracket orders: half closes at TP1, the runner targets TP2. ' +
-      'After TP1 fills, call alpaca_advance_stop with the trail level to lock in profits on the runner.\n' +
-      '  2. Single target: provide take_profit_price (legacy single bracket). Use only when you do not want to scale out.\n\n' +
+      'STOCKS: provide stop_loss_price and take_profit_price. The tool submits a single bracket order (entry + stop + take-profit). ' +
+      'When either the stop or the take-profit fires, the other is canceled automatically (OCO) and the position closes.\n\n' +
       'OPTIONS (OCC symbol): bracket orders are not supported. Place the entry only and manage exits manually.',
     input_schema: {
       type: 'object' as const,
       properties: {
         symbol: { type: 'string', description: 'Ticker for stocks (e.g. "AAPL"), OCC symbol for options (e.g. "AAPL241220C00150000").' },
-        qty: { type: 'number', description: 'Total number of shares or contracts. For stocks with scale-out, this is split between the two brackets.' },
+        qty: { type: 'number', description: 'Number of shares or contracts.' },
         side: { type: 'string', enum: ['buy', 'sell'] },
         type: {
           type: 'string',
@@ -167,36 +164,15 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         stop_loss_price: {
           type: 'number',
           description:
-            'REQUIRED for stock buys: protective stop (bracket stop leg). Same stop is used for both halves on scale-out. ' +
-            'HARD RULE: dollar risk on the trade — (entry − stop) × qty × multiplier — must not exceed 2% of total account equity. ' +
+            'REQUIRED for stock buys: protective stop (bracket stop leg). ' +
+            'HARD RULE: dollar risk — (entry − stop) × qty × multiplier — must not exceed 2% of total account equity. ' +
             'Use alpaca_get_account first to check equity, then size qty so dollar risk stays within the 2% cap.',
         },
         take_profit_price: {
           type: 'number',
           description:
-            'Single-target mode: take-profit price for a single bracket. Use only if NOT scaling out. ' +
-            'TARGET (not enforced): aim for ~+20% from entry. If structural geometry only allows less, the trade can still be placed — but lower upside means lower priority.',
-        },
-        take_profit_1_price: {
-          type: 'number',
-          description:
-            'Scale-out mode: TP1 price for the first half. ' +
-            'TARGET (not enforced): aim for ~+20% from entry. We aim for high R/R but the rule layer no longer rejects below 20% — sizing is enforced by the 2% account-equity risk cap instead.',
-        },
-        take_profit_2_price: {
-          type: 'number',
-          description: 'Scale-out mode: TP2 price for the runner. Position closes fully when this fires.',
-        },
-        scale_out_qty: {
-          type: 'number',
-          description: 'Scale-out mode: how many shares/contracts to close at TP1. Defaults to floor(qty / 2).',
-        },
-        trail_stop_to_price: {
-          type: 'number',
-          description:
-            'Scale-out mode: where the runner stop moves once TP1 fills. ' +
-            'HARD RULE: must be >= take_profit_1_price (we always lock in TP1 profit on the runner — never give back gains). ' +
-            'Default to take_profit_1_price exactly unless there is a clear structural level just above TP1.',
+            'REQUIRED for stock buys: take-profit price (bracket TP leg). ' +
+            'TARGET (not enforced): aim for ~+20% from entry. When this fires, the position closes and the stop is auto-canceled.',
         },
         rationale: {
           type: 'string',
@@ -204,21 +180,6 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         },
       },
       required: ['symbol', 'qty', 'side', 'rationale'],
-    },
-  },
-  {
-    name: 'alpaca_advance_stop',
-    description:
-      'Move the protective stop to a new price after TP1 has filled (or to lock in profits during a runner trade). ' +
-      'Cancels the symbol\'s active stop order(s) and places a fresh stop at new_stop_price. ' +
-      'Call this when you observe TP1 has filled (use alpaca_get_orders or alpaca_get_positions to verify) and want to trail the stop on the remaining runner.',
-    input_schema: {
-      type: 'object' as const,
-      properties: {
-        symbol: { type: 'string', description: 'Stock ticker. Trails the stop on this symbol\'s open position.' },
-        new_stop_price: { type: 'number', description: 'New stop trigger price. Must be on the protective side of current price.' },
-      },
-      required: ['symbol', 'new_stop_price'],
     },
   },
   {
@@ -298,10 +259,6 @@ export async function executeAlpacaTool(
         const result = await placeOrder(input)
         return result
       }
-      case 'alpaca_advance_stop': {
-        const result = await advanceStop(input)
-        return result
-      }
       case 'alpaca_cancel_order': {
         await alpacaFetch(tradingBase(), `/v2/orders/${encodeURIComponent(String(input.order_id))}`, { method: 'DELETE' })
         return { content: `Canceled order ${input.order_id}` }
@@ -335,10 +292,6 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   const stopPrice = input.stop_price !== undefined ? Number(input.stop_price) : undefined
   const stopLossPrice = input.stop_loss_price !== undefined ? Number(input.stop_loss_price) : undefined
   const takeProfitPrice = input.take_profit_price !== undefined ? Number(input.take_profit_price) : undefined
-  const tp1 = input.take_profit_1_price !== undefined ? Number(input.take_profit_1_price) : undefined
-  const tp2 = input.take_profit_2_price !== undefined ? Number(input.take_profit_2_price) : undefined
-  const trailTo = input.trail_stop_to_price !== undefined ? Number(input.trail_stop_to_price) : undefined
-  const scaleOutQtyRaw = input.scale_out_qty !== undefined ? Number(input.scale_out_qty) : undefined
   const rationale = (input.rationale as string) ?? 'no rationale'
 
   if (!Number.isFinite(qty) || qty <= 0) {
@@ -350,59 +303,26 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
 
   const isOption = OCC_PATTERN.test(symbol)
   const isOpeningStock = !isOption && side === 'buy'
-  const wantsScaleOut = tp1 !== undefined && tp2 !== undefined
 
-  // Risk-management guardrail for stock buys
+  // Risk-management guardrail for stock buys: must have stop + target, must respect 2% account risk
   if (isOpeningStock) {
     if (stopLossPrice === undefined) {
-      return {
-        content: 'Trade rejected: stop_loss_price is required for stock entries. Define your invalidation before placing.',
-        is_error: true,
-      }
+      return { content: 'Trade rejected: stop_loss_price is required for stock entries. Define your invalidation before placing.', is_error: true }
     }
-    if (takeProfitPrice === undefined && !wantsScaleOut) {
-      return {
-        content:
-          'Trade rejected: provide either take_profit_price (single target) OR both take_profit_1_price + take_profit_2_price (scale-out). Scale-out is preferred.',
-        is_error: true,
-      }
+    if (takeProfitPrice === undefined) {
+      return { content: 'Trade rejected: take_profit_price is required for stock entries. Define your target before placing.', is_error: true }
     }
+
     const entry = limitPrice ?? stopPrice
     if (entry !== undefined) {
-      // Geometry sanity checks (not policy — just basic correctness)
       if (stopLossPrice >= entry) {
         return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be below entry ($${entry}) for a long.`, is_error: true }
       }
-      if (wantsScaleOut) {
-        if (tp1 !== undefined && tp1 <= entry) {
-          return { content: `Trade rejected: take_profit_1_price ($${tp1}) must be above entry ($${entry}).`, is_error: true }
-        }
-        if (tp2 !== undefined && tp1 !== undefined && tp2 <= tp1) {
-          return { content: `Trade rejected: take_profit_2_price ($${tp2}) must be above take_profit_1_price ($${tp1}).`, is_error: true }
-        }
-        if (trailTo !== undefined && tp1 !== undefined && tp2 !== undefined) {
-          // Hard rule: always secure profits. Trail must lock in at least TP1's gain on the runner.
-          if (trailTo < tp1) {
-            return {
-              content:
-                `Trade rejected: trail_stop_to_price ($${trailTo}) must be >= take_profit_1_price ($${tp1}). ` +
-                `We always secure TP1 profits on the runner — trailing below TP1 would risk giving them back.`,
-              is_error: true,
-            }
-          }
-          if (trailTo >= tp2) {
-            return {
-              content: `Trade rejected: trail_stop_to_price ($${trailTo}) must be < take_profit_2_price ($${tp2}) (otherwise the stop would fire before TP2 can).`,
-              is_error: true,
-            }
-          }
-        }
-      } else if (takeProfitPrice !== undefined && takeProfitPrice <= entry) {
+      if (takeProfitPrice <= entry) {
         return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be above entry ($${entry}).`, is_error: true }
       }
 
-      // ── Hard portfolio risk rule: never lose more than 2% of total account equity on a single trade ──
-      // Dollar risk = (entry − stop) × qty × multiplier. Compare against MAX_ACCOUNT_RISK_PCT % of equity.
+      // Hard rule: dollar risk on this trade <= 2% of total account equity
       try {
         const account = (await alpacaFetch(tradingBase(), '/v2/account')) as Record<string, unknown>
         const equity = Number(account.equity)
@@ -423,7 +343,7 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
           }
         }
       } catch {
-        // If we can't fetch equity, fall through — better to let the broker's buying-power check catch it
+        // Fall through if equity lookup fails — broker's buying-power check is the backstop
       }
     }
   }
@@ -445,71 +365,19 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
 
   const multiplier = isOption ? 100 : 1
   const notional = (estimatedPrice ?? 0) * qty * multiplier
-  const baseClientId = `bt-${Date.now()}-${rationale.slice(0, 24).replace(/[^a-zA-Z0-9]/g, '_')}`
+  const clientOrderId = `bt-${Date.now()}-${rationale.slice(0, 24).replace(/[^a-zA-Z0-9]/g, '_')}`
 
-  // ── SCALE-OUT: two bracket orders, half closes at TP1, runner targets TP2 ──
-  if (isOpeningStock && wantsScaleOut && stopLossPrice !== undefined && tp1 !== undefined && tp2 !== undefined) {
-    const traderQty = Number.isFinite(scaleOutQtyRaw) && scaleOutQtyRaw! > 0
-      ? Math.floor(scaleOutQtyRaw!)
-      : Math.floor(qty / 2)
-    const runnerQty = qty - traderQty
-    if (traderQty < 1 || runnerQty < 1) {
-      return {
-        content: `Trade rejected: qty=${qty} cannot be split (need at least 1 share per leg). Use a single-target order instead.`,
-        is_error: true,
-      }
-    }
-
-    const buildBracket = (legQty: number, takeProfit: number, suffix: string) => ({
-      symbol,
-      qty: String(legQty),
-      side,
-      type,
-      time_in_force: tif,
-      client_order_id: `${baseClientId}-${suffix}`,
-      ...(limitPrice !== undefined ? { limit_price: String(limitPrice) } : {}),
-      ...(stopPrice !== undefined ? { stop_price: String(stopPrice) } : {}),
-      order_class: 'bracket',
-      take_profit: { limit_price: String(takeProfit) },
-      stop_loss: { stop_price: String(stopLossPrice) },
-    })
-
-    const traderOrder = await alpacaFetch(tradingBase(), '/v2/orders', { method: 'POST', body: buildBracket(traderQty, tp1, 'tp1') })
-    let runnerOrder: unknown = null
-    try {
-      runnerOrder = await alpacaFetch(tradingBase(), '/v2/orders', { method: 'POST', body: buildBracket(runnerQty, tp2, 'tp2') })
-    } catch (err) {
-      // If the runner fails, surface it so the user can decide whether to roll the trader into a single bracket
-      const message = err instanceof Error ? err.message : String(err)
-      return {
-        content:
-          `Trader leg placed (qty=${traderQty}, TP1=$${tp1}) but runner leg failed: ${message}\n\n` +
-          `Trader order:\n${JSON.stringify(traderOrder, null, 2)}`,
-        is_error: true,
-      }
-    }
-
-    return {
-      content:
-        `Scale-out submitted (paper). Total qty=${qty} (${traderQty} → TP1, ${runnerQty} → TP2). Estimated notional $${notional.toFixed(2)}.\n` +
-        (trailTo !== undefined
-          ? `When TP1 fills, call alpaca_advance_stop with new_stop_price=${trailTo} to lock in profits on the runner.\n`
-          : `When TP1 fills, decide a trail level and call alpaca_advance_stop.\n`) +
-        `\nTRADER (TP1):\n${JSON.stringify(traderOrder, null, 2)}\n\nRUNNER (TP2):\n${JSON.stringify(runnerOrder, null, 2)}`,
-    }
-  }
-
-  // ── Single-target / non-stock path (existing behavior) ──
   const body: Record<string, unknown> = {
     symbol,
     qty: String(qty),
     side,
     type,
     time_in_force: tif,
-    client_order_id: baseClientId,
+    client_order_id: clientOrderId,
   }
   if (limitPrice !== undefined) body.limit_price = String(limitPrice)
   if (stopPrice !== undefined) body.stop_price = String(stopPrice)
+  // Single bracket order: entry + stop + take-profit. When either child fires, the other auto-cancels (OCO) and the position closes.
   if (isOpeningStock && stopLossPrice !== undefined && takeProfitPrice !== undefined) {
     body.order_class = 'bracket'
     body.take_profit = { limit_price: String(takeProfitPrice) }
@@ -519,92 +387,13 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   const data = await alpacaFetch(tradingBase(), '/v2/orders', { method: 'POST', body })
 
   const exitNote =
-    isOption && (stopLossPrice !== undefined || takeProfitPrice !== undefined || tp1 !== undefined || tp2 !== undefined)
+    isOption && (stopLossPrice !== undefined || takeProfitPrice !== undefined)
       ? `\n\nNote: Alpaca does not support bracket orders on options. Track these exits in conversation:\n` +
-        `  Stop loss:   ${stopLossPrice ?? 'n/a'}\n` +
-        `  Take profit: ${takeProfitPrice ?? tp1 ?? 'n/a'}${tp2 !== undefined ? ` then ${tp2}` : ''}`
+        `  Stop loss:   ${stopLossPrice ?? 'n/a'}\n  Take profit: ${takeProfitPrice ?? 'n/a'}`
       : ''
 
   return {
     content: `Order submitted (paper). Estimated notional $${notional.toFixed(2)}.${exitNote}\n\n${JSON.stringify(data, null, 2)}`,
-  }
-}
-
-// ── advance_stop: trail the stop after TP1 fills (or anytime you want to tighten) ─────
-
-async function advanceStop(input: Record<string, unknown>): Promise<ToolResult> {
-  const symbol = String(input.symbol).toUpperCase()
-  const newStop = Number(input.new_stop_price)
-  if (!Number.isFinite(newStop) || newStop <= 0) {
-    return { content: `Invalid new_stop_price: ${input.new_stop_price}`, is_error: true }
-  }
-
-  // Confirm the position exists and infer side / qty for the replacement stop
-  const positions = (await alpacaFetch(tradingBase(), '/v2/positions')) as Record<string, unknown>[]
-  const pos = positions.find((p) => String(p.symbol).toUpperCase() === symbol)
-  if (!pos) {
-    return { content: `No open position for ${symbol}. Cannot advance stop.`, is_error: true }
-  }
-  const positionQty = Math.abs(Number(pos.qty))
-  const positionSide = String(pos.side) // "long" or "short"
-  const closeSide = positionSide === 'long' ? 'sell' : 'buy'
-
-  // Sanity: trailing on a long means new stop should be below current price; warn if above
-  const currentPrice = Number(pos.current_price)
-  if (Number.isFinite(currentPrice)) {
-    if (positionSide === 'long' && newStop >= currentPrice) {
-      return {
-        content: `Trade rejected: new_stop_price ($${newStop}) is at/above current price ($${currentPrice}) on a long. That would trigger immediately.`,
-        is_error: true,
-      }
-    }
-    if (positionSide === 'short' && newStop <= currentPrice) {
-      return {
-        content: `Trade rejected: new_stop_price ($${newStop}) is at/below current price ($${currentPrice}) on a short.`,
-        is_error: true,
-      }
-    }
-  }
-
-  // Find and cancel any open stop orders on this symbol (bracket child stops show up here)
-  const openOrders = (await alpacaFetch(tradingBase(), `/v2/orders?status=open&symbols=${encodeURIComponent(symbol)}&limit=100`)) as Record<string, unknown>[]
-  const stopOrders = openOrders.filter((o) => {
-    const t = String(o.type ?? '')
-    const s = String(o.side ?? '')
-    return (t === 'stop' || t === 'stop_limit') && s === closeSide
-  })
-
-  const canceled: string[] = []
-  for (const order of stopOrders) {
-    const id = String(order.id)
-    try {
-      await alpacaFetch(tradingBase(), `/v2/orders/${encodeURIComponent(id)}`, { method: 'DELETE' })
-      canceled.push(id)
-    } catch (err) {
-      // Continue — we'll still try to place the new stop
-      const message = err instanceof Error ? err.message : String(err)
-      canceled.push(`${id} (cancel failed: ${message})`)
-    }
-  }
-
-  // Place the replacement stop for the remaining position size
-  const newOrder = await alpacaFetch(tradingBase(), '/v2/orders', {
-    method: 'POST',
-    body: {
-      symbol,
-      qty: String(positionQty),
-      side: closeSide,
-      type: 'stop',
-      time_in_force: 'gtc',
-      stop_price: String(newStop),
-      client_order_id: `bt-trail-${Date.now()}`,
-    },
-  })
-
-  return {
-    content:
-      `Trailed stop on ${symbol} to $${newStop} (qty=${positionQty}). ` +
-      `Canceled ${canceled.length} prior stop order(s).\n\n${JSON.stringify(newOrder, null, 2)}`,
   }
 }
 
