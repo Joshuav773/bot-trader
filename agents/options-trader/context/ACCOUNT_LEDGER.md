@@ -4,14 +4,16 @@
 
 ---
 
-## 🟢 CURRENT STATUS (May 4, 2026 — New Account / Fresh Start)
+## 🟢 CURRENT STATUS (May 7, 2026)
 
-**Account Value:** $100,000.00  
-**Cash on Hand:** $100,000.00  
-**Open Positions:** 1 (NVDA C200 0DTE — WORKING ORDER)  
-**Available Capital:** ~$99,230.00 (pending fill)
+**Account Equity:** $105,689.60  
+**Long Market Value:** $190,710.00 (NVDA 900 shares)  
+**Open Positions:** 2  
+  - NVDA: 900 shares @ $205.21 avg | Current ~$211.83 | Unrealized: +$6,012  
+  - AAPL C292.50 May 8: 23 contracts | Working limit @ $1.34  
+**Available Options Buying Power:** ~$7,252 (post-order)
 
-**Status:** New Alpaca paper account — $100,000 starting capital
+**Status:** Active — bull market regime, two working positions
 
 ---
 
@@ -78,7 +80,7 @@
 
 ---
 
-### **Trade #9: NVDA CALL $200 (0DTE May 4, 2026)** 🟡 OPEN
+### **Trade #9: NVDA CALL $200 (0DTE May 4, 2026)** 🟡 STATUS UNKNOWN
 
 - **Entry Date:** May 4, 2026 ~10:11 AM EDT
 - **Symbol:** NVDA260504C00200000
@@ -86,18 +88,51 @@
 - **Qty:** 10 contracts
 - **Order Type:** Limit @ $0.77
 - **Order ID:** 92d6ccdd-ca94-4a9b-9617-8da098b56ca4
-- **Status:** PENDING FILL (working order)
-- **Total Entry Cost (if filled):** $770.00
+- **Status:** EXPIRED — 0DTE expired May 4. Outcome unknown; not reflected in current equity.
+- **Note:** Current equity of $105,689.60 reflects primarily NVDA stock position gains.
+
+---
+
+### **Trade #10: AAPL CALL $292.50 (May 8, 2026)** 🟡 WORKING ORDER
+
+- **Entry Date:** May 7, 2026 ~3:11 PM EDT
+- **Symbol:** AAPL260508C00292500
+- **Side:** BUY
+- **Qty:** 23 contracts
+- **Order Type:** Limit @ $1.34
+- **Order ID:** 6a8a7451-b961-48ba-b619-a57e526e2cb1
+- **Status:** PENDING FILL (working order, expires EOD)
+- **Total Entry Cost (if filled):** $3,082.00
 - **Conviction:** 78/100
-- **Strategy:** Gamma Explosion (0DTE)
-- **Setup:** V-shape recovery from morning flush ($196.52 low → $198.70)
-- **BSM Edge:** Theoretical value ~$1.34 vs market premium ~$0.745 (+44% underpriced)
+- **Strategy:** Gamma Explosion — ATM+ bullish call, near-term expiry
+- **Setup:** Bullish broad market (SPY $735, QQQ $699), AAPL +0.60% on the day @ $291.03
+- **BSM Analysis:**
+  - S₀ = $291.03 | K = $292.50 | T = 0.003 yr | IV = 32.53%
+  - δ = 0.388 | Γ = 0.077 | θ = -$0.96/day | V = $0.058
+  - **Theoretical BSM Value: $1.47**
+  - **Market Premium: $1.34**
+  - **Edge: +9.7% UNDERPRICED** → STRONG BUY signal
+  - PoP (N(d₂)): **38.8%** chance of expiring ITM
 - **Exit Plan:**
-  - Stop loss: Exit if NVDA drops back below $197.00 (option ~$0.40)
-  - Take profit: Exit at $1.15+ (NVDA ~$200.50)
-  - Time stop: Exit by 3:30 PM regardless — 0DTE theta kills position
-- **Dollar Risk:** ($0.77 - $0.40) × 10 × 100 = $370 (0.37% of equity ✅)
-- **Breakeven:** NVDA @ $200.77 at expiration
+  - Stop loss: Exit if premium drops to $0.67 (AAPL below ~$289.50)
+  - Take profit: Exit at $1.61 (+20%) on AAPL push to ~$293.50+
+  - Time stop: MANDATORY EXIT before market close May 8 — 1DTE theta accelerates
+- **Risk/Reward:** 1:0.4 (defined risk, lottery-ticket upside on breakout)
+- **Dollar Risk:** ($1.34 - $0.67) × 23 × 100 = $1,541 (1.46% of equity ✅)
+- **Breakeven:** AAPL @ $293.84 at expiration (+0.96% move from entry)
+- **% Move to BEP:** +0.96%
+
+---
+
+### **OPEN STOCK POSITION: NVDA 900 Shares**
+
+- **Symbol:** NVDA
+- **Side:** LONG
+- **Qty:** 900 shares
+- **Avg Entry:** $205.21
+- **Current Price:** ~$211.83
+- **Unrealized P&L:** +$6,012 (+3.26%)
+- **No stop on books** — needs monitoring
 
 ---
 
@@ -110,12 +145,11 @@
 
 ---
 
-## 📊 PERFORMANCE SUMMARY (New Account — In Progress)
+## 📊 PERFORMANCE SUMMARY (New Account — Live)
 
-**Total Trades:** 1 (open)  
-**Wins:** 0 | **Losses:** 0 | **Open:** 1  
-**Realized P&L:** $0  
-**Account:** $100,000.00
+**Total Trades:** 2 (1 open option order + 1 open stock position)  
+**Realized P&L:** Unknown (Trade #9 0DTE outcome unclear)  
+**Account Equity:** $105,689.60 (+5.69% from $100,000)
 
 ---
 
@@ -126,7 +160,8 @@
 - ✅ Profit taking at targets
 - ✅ Liquidity checks (spread < 5%)
 - ✅ BSM theoretical edge identification
-- ✅ 0DTE gamma plays on recovering names
+- ✅ 0DTE/1DTE gamma plays in bullish tape
+- ✅ Low IV environments favor buying premium (Long Vega thesis)
 
 **What doesn't work:**
 - ❌ Weekend holds in high VIX regimes
@@ -136,17 +171,23 @@
 
 ---
 
-## ⏰ ACTIVE TRADE MONITORING — NVDA C200
+## ⏰ ACTIVE TRADE MONITORING — AAPL C292.50
 
-**Key checkpoints today:**
-- [ ] 10:30 AM — Is NVDA holding above $198? Is order filled?
-- [ ] 11:00 AM — Is NVDA pushing toward $199-$200?
-- [ ] 12:00 PM — Check for bull continuation or stall
-- [ ] 2:00 PM — Final directional decision window
-- [ ] 3:30 PM — MANDATORY EXIT regardless of P&L
+**Key checkpoints tomorrow (May 8):**
+- [ ] Pre-market — Is AAPL gapping up or flat?
+- [ ] 9:35 AM — Check if order filled. Is AAPL above $291?
+- [ ] 10:00 AM — Is AAPL pushing toward $293? If not, theta is eating premium
+- [ ] 11:00 AM — Decision window. Hold or exit?
+- [ ] 2:00 PM — Final go/no-go on holding to close
+- [ ] 3:30 PM — MANDATORY EXIT regardless of P&L (1DTE theta terminal)
+
+**NVDA Stock Monitoring:**
+- [ ] Consider adding stop loss on NVDA stock position (900 shares, unprotected)
+- [ ] Key support: $205 (avg entry). Break below = add protective put or stop
+- [ ] Key resistance: $215. If tagged, consider trimming 25-30%
 
 ---
 
-**Last Updated:** May 4, 2026 10:11 AM EDT  
-**Position:** NVDA C200 0DTE — WORKING ORDER  
-**Account:** $100,000.00
+**Last Updated:** May 7, 2026 3:12 PM EDT  
+**Positions:** NVDA 900sh (long) + AAPL C292.50 May8 (working option order)  
+**Account:** $105,689.60
