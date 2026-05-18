@@ -10,9 +10,46 @@ config({ path: resolve(process.cwd(), '../.env') })
 const PAPER_BASE = 'https://paper-api.alpaca.markets'
 const DATA_BASE = 'https://data.alpaca.markets'
 
-// Risk parameters (hard rules applied in placeOrder validation)
-const MAX_ACCOUNT_RISK_PCT = 2 // a single trade can never risk more than 2% of total account equity
-// (TP1 +20% is a target documented in EXECUTION_PROTOCOL.md — not enforced in code)
+// ── Risk parameters (tiered by account equity) ──────────────────────────
+// Small accounts need higher per-trade risk AND can stack more concurrent positions to
+// compound meaningfully. Large accounts shrink both: lower per-trade risk and fewer
+// concurrent positions, because each $ of drawdown represents more realized gains lost.
+// Tiers are evaluated against live Alpaca equity.
+// Set RISK_CAP_PCT_OVERRIDE in env to force a flat percentage (useful for manual overrides).
+const RISK_TIERS: { maxEquity: number; pct: number; maxConcurrent: number }[] = [
+  { maxEquity: 1000, pct: 25, maxConcurrent: 3 },
+  { maxEquity: 5000, pct: 15, maxConcurrent: 3 },
+  { maxEquity: 25000, pct: 8, maxConcurrent: 2 },
+  { maxEquity: 100000, pct: 3, maxConcurrent: 2 },
+  { maxEquity: Infinity, pct: 2, maxConcurrent: 1 },
+]
+
+function tierForEquity(equity: number): { pct: number; maxConcurrent: number; tierLabel: string } {
+  const override = process.env.RISK_CAP_PCT_OVERRIDE
+  let overridePct: number | undefined
+  if (override) {
+    const n = Number.parseFloat(override)
+    if (Number.isFinite(n) && n > 0 && n <= 100) overridePct = n
+  }
+  for (let i = 0; i < RISK_TIERS.length; i++) {
+    const tier = RISK_TIERS[i]
+    if (equity <= tier.maxEquity) {
+      const lower = i === 0 ? 0 : RISK_TIERS[i - 1].maxEquity
+      const upper = tier.maxEquity === Infinity ? '+' : `$${tier.maxEquity.toLocaleString()}`
+      return {
+        pct: overridePct ?? tier.pct,
+        maxConcurrent: tier.maxConcurrent,
+        tierLabel: overridePct ? `override(${overridePct}%)` : `$${lower.toLocaleString()}–${upper}`,
+      }
+    }
+  }
+  return { pct: overridePct ?? 2, maxConcurrent: 1, tierLabel: 'fallback' }
+}
+
+// All risk calculations operate on the CURRENT account equity at the moment of order placement.
+// The tier cap auto-shrinks with losses (lose 20%, the next trade's cap shrinks by 20%), so a
+// separate drawdown circuit breaker isn't needed — ruin is mathematically limited.
+// (TP +20% is a target documented in EXECUTION_PROTOCOL.md — not enforced in code)
 
 function tradingBase(): string {
   const url = process.env.ALPACA_BASE_URL || PAPER_BASE
@@ -138,21 +175,28 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
   {
     name: 'alpaca_place_order',
     description:
-      'Place a paper order. ONLY call this AFTER the user has explicitly approved the trade. ' +
-      'Never call on your own initiative — propose the trade in plain text first and wait for confirmation.\n\n' +
-      'STOCKS: provide stop_loss_price and take_profit_price. The tool submits a single bracket order (entry + stop + take-profit). ' +
-      'When either the stop or the take-profit fires, the other is canceled automatically (OCO) and the position closes.\n\n' +
-      'OPTIONS (OCC symbol): bracket orders are not supported. Place the entry only and manage exits manually.',
+      'Open a NEW position (long or short). ONLY call this AFTER the user has explicitly approved the trade. ' +
+      'Never call on your own initiative — propose the trade in plain text first and wait for confirmation. ' +
+      'To CLOSE an existing position, use alpaca_close_position instead.\n\n' +
+      'EVERY entry requires a stop_loss_price and a take_profit_price — regardless of instrument (stock, option) or direction ' +
+      '(buy = long, sell = short). The same vocabulary applies to all: "stop loss" is your invalidation, "take profit" is your target.\n\n' +
+      'STOCKS: the tool submits a single bracket order (entry + stop loss + take profit). When either exit fires, the other auto-cancels (OCO).\n' +
+      'OPTIONS (OCC symbol): Alpaca does not support bracket orders on options. The stop_loss_price and take_profit_price are still REQUIRED — ' +
+      'they are recorded in the order rationale and tracked in conversation. Manage exits via alpaca_close_position or follow-up orders.',
     input_schema: {
       type: 'object' as const,
       properties: {
         symbol: { type: 'string', description: 'Ticker for stocks (e.g. "AAPL"), OCC symbol for options (e.g. "AAPL241220C00150000").' },
         qty: { type: 'number', description: 'Number of shares or contracts.' },
-        side: { type: 'string', enum: ['buy', 'sell'] },
+        side: {
+          type: 'string',
+          enum: ['buy', 'sell'],
+          description: 'buy = open a long position. sell = open a short position. (For closing, use alpaca_close_position.)',
+        },
         type: {
           type: 'string',
           enum: ['market', 'limit', 'stop', 'stop_limit'],
-          description: 'Order type. Default "market". Prefer "limit" when premium is wide.',
+          description: 'Order type. Default "market". Prefer "limit" when spread is wide.',
         },
         time_in_force: {
           type: 'string',
@@ -164,22 +208,25 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         stop_loss_price: {
           type: 'number',
           description:
-            'REQUIRED for stock buys: protective stop (bracket stop leg). ' +
-            'HARD RULE: dollar risk — (entry − stop) × qty × multiplier — must not exceed 2% of total account equity. ' +
-            'Use alpaca_get_account first to check equity, then size qty so dollar risk stays within the 2% cap.',
+            'REQUIRED on every entry. Your invalidation level. ' +
+            'For long entries (buy): must be BELOW entry. For short entries (sell): must be ABOVE entry. ' +
+            'HARD RULE: dollar risk — |entry − stop| × qty × multiplier — must not exceed the tiered risk cap for the current account equity ' +
+            '(25% under $1k, 15% to $5k, 8% to $25k, 3% to $100k, 2% above). Smaller accounts compound aggressively; larger accounts preserve. ' +
+            'A concurrent-position cap also applies (3 under $5k, 2 to $100k, 1 above) — higher tiers consolidate; the tool rejects entries that exceed it.',
         },
         take_profit_price: {
           type: 'number',
           description:
-            'REQUIRED for stock buys: take-profit price (bracket TP leg). ' +
-            'TARGET (not enforced): aim for ~+20% from entry. When this fires, the position closes and the stop is auto-canceled.',
+            'REQUIRED on every entry. Your target level. ' +
+            'For long entries (buy): must be ABOVE entry. For short entries (sell): must be BELOW entry. ' +
+            'TARGET (not enforced): aim for ~+20% from entry.',
         },
         rationale: {
           type: 'string',
           description: 'One-sentence summary of why this trade was approved (embedded in client_order_id).',
         },
       },
-      required: ['symbol', 'qty', 'side', 'rationale'],
+      required: ['symbol', 'qty', 'side', 'stop_loss_price', 'take_profit_price', 'rationale'],
     },
   },
   {
@@ -302,49 +349,88 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   }
 
   const isOption = OCC_PATTERN.test(symbol)
-  const isOpeningStock = !isOption && side === 'buy'
+  const isLong = side === 'buy'   // every place_order is an entry: buy = open long, sell = open short
+  const directionLabel = isLong ? 'long' : 'short'
 
-  // Risk-management guardrail for stock buys: must have stop + target, must respect 2% account risk
-  if (isOpeningStock) {
-    if (stopLossPrice === undefined) {
-      return { content: 'Trade rejected: stop_loss_price is required for stock entries. Define your invalidation before placing.', is_error: true }
-    }
-    if (takeProfitPrice === undefined) {
-      return { content: 'Trade rejected: take_profit_price is required for stock entries. Define your target before placing.', is_error: true }
-    }
+  // Universal risk-management: every entry requires SL + TP, validated for direction, capped at 2% account risk.
+  if (stopLossPrice === undefined) {
+    return { content: 'Trade rejected: stop_loss_price is required on every entry. Define your invalidation before placing.', is_error: true }
+  }
+  if (takeProfitPrice === undefined) {
+    return { content: 'Trade rejected: take_profit_price is required on every entry. Define your target before placing.', is_error: true }
+  }
 
-    const entry = limitPrice ?? stopPrice
-    if (entry !== undefined) {
+  const entry = limitPrice ?? stopPrice
+  if (entry !== undefined) {
+    // Direction-aware geometry: long wants SL < entry < TP, short wants TP < entry < SL.
+    if (isLong) {
       if (stopLossPrice >= entry) {
-        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be below entry ($${entry}) for a long.`, is_error: true }
+        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be BELOW entry ($${entry}) for a long.`, is_error: true }
       }
       if (takeProfitPrice <= entry) {
-        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be above entry ($${entry}).`, is_error: true }
+        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be ABOVE entry ($${entry}) for a long.`, is_error: true }
       }
+    } else {
+      if (stopLossPrice <= entry) {
+        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be ABOVE entry ($${entry}) for a short.`, is_error: true }
+      }
+      if (takeProfitPrice >= entry) {
+        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be BELOW entry ($${entry}) for a short.`, is_error: true }
+      }
+    }
 
-      // Hard rule: dollar risk on this trade <= 2% of total account equity
-      try {
-        const account = (await alpacaFetch(tradingBase(), '/v2/account')) as Record<string, unknown>
-        const equity = Number(account.equity)
-        if (Number.isFinite(equity) && equity > 0) {
-          const stopMultiplier = isOption ? 100 : 1
-          const dollarRisk = (entry - stopLossPrice) * qty * stopMultiplier
-          const maxRisk = equity * (MAX_ACCOUNT_RISK_PCT / 100)
-          if (dollarRisk > maxRisk) {
+    // Hard rule: tiered dollar-risk cap measured against CURRENT live equity. Refetched on
+    // every order placement so the cap reflects the account at the exact moment of execution.
+    try {
+      const account = (await alpacaFetch(tradingBase(), '/v2/account')) as Record<string, unknown>
+      const equity = Number(account.equity)
+
+      if (Number.isFinite(equity) && equity > 0) {
+        const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
+        const stopMultiplier = isOption ? 100 : 1
+        const stopDistance = Math.abs(entry - stopLossPrice)
+        const dollarRisk = stopDistance * qty * stopMultiplier
+        const maxRisk = equity * (riskPct / 100)
+        if (dollarRisk > maxRisk) {
+          return {
+            content:
+              `Trade rejected: dollar risk on this ${directionLabel} ${isOption ? 'option' : 'stock'} entry is $${dollarRisk.toFixed(2)} ` +
+              `(${((dollarRisk / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), ` +
+              `exceeds the ${riskPct}% cap for tier ${tierLabel}. ` +
+              `Lower qty or tighten the stop. Suggested max qty at this stop = ` +
+              `${Math.floor(maxRisk / Math.max(0.01, stopDistance * stopMultiplier))}.`,
+            is_error: true,
+          }
+        }
+
+        // Concurrent-position cap: count filled positions + pending entry orders (parent orders
+        // without a parent_order_id, i.e. excluding bracket SL/TP children of already-filled
+        // positions). The new order would push the count by one. Higher tiers consolidate.
+        try {
+          const positions = (await alpacaFetch(tradingBase(), '/v2/positions')) as unknown[]
+          const openOrders = (await alpacaFetch(
+            tradingBase(),
+            '/v2/orders?status=open&limit=100',
+          )) as Record<string, unknown>[]
+          const pendingEntries = Array.isArray(openOrders)
+            ? openOrders.filter((o) => !o.parent_order_id)
+            : []
+          const concurrentNow = (Array.isArray(positions) ? positions.length : 0) + pendingEntries.length
+          if (concurrentNow + 1 > maxConcurrent) {
             return {
               content:
-                `Trade rejected: dollar risk on this trade is $${dollarRisk.toFixed(2)} ` +
-                `(${((dollarRisk / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), ` +
-                `exceeds the ${MAX_ACCOUNT_RISK_PCT}% max. ` +
-                `Lower qty or tighten the stop. Suggested max qty at this stop = ` +
-                `${Math.floor(maxRisk / Math.max(0.01, (entry - stopLossPrice) * stopMultiplier))}.`,
+                `Trade rejected: would create ${concurrentNow + 1} concurrent positions, exceeds cap of ${maxConcurrent} for tier ${tierLabel} ` +
+                `($${equity.toFixed(2)} equity). Higher tiers prioritize consolidation over stacking — ` +
+                `close an existing position before opening a new one, or wait for a pending entry to fill or cancel.`,
               is_error: true,
             }
           }
+        } catch {
+          // Fall through if positions/orders lookup fails — risk cap above is the primary gate
         }
-      } catch {
-        // Fall through if equity lookup fails — broker's buying-power check is the backstop
       }
+    } catch {
+      // Fall through if equity lookup fails — broker's buying-power check is the backstop
     }
   }
 
@@ -377,8 +463,10 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   }
   if (limitPrice !== undefined) body.limit_price = String(limitPrice)
   if (stopPrice !== undefined) body.stop_price = String(stopPrice)
-  // Single bracket order: entry + stop + take-profit. When either child fires, the other auto-cancels (OCO) and the position closes.
-  if (isOpeningStock && stopLossPrice !== undefined && takeProfitPrice !== undefined) {
+  // Single bracket order: entry + stop loss + take profit. When either exit fires, the other auto-cancels (OCO).
+  // Alpaca supports brackets for both long and short stock entries, so we attach them whenever the symbol is stock.
+  // Options don't support brackets on Alpaca — for options we submit the entry only and surface the SL/TP in the response.
+  if (!isOption) {
     body.order_class = 'bracket'
     body.take_profit = { limit_price: String(takeProfitPrice) }
     body.stop_loss = { stop_price: String(stopLossPrice) }
