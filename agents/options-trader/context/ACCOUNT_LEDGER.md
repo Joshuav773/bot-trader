@@ -4,164 +4,165 @@
 
 ---
 
-## 🔴 CURRENT STATUS (March 30, 2026 - Below Starting Capital)
+## 🟢 CURRENT STATUS (May 11, 2026 — 3:15 PM EDT)
 
-**Account Value:** $492.00  
-**Cash on Hand:** $492.00  
-**Open Positions:** None  
-**Available Capital:** $492.00
+**Account Equity:** $104,554.07  
+**Long Market Value:** $205,152.50 (AAPL 700 shares)  
+**Open Positions:** 2  
+  - AAPL: 700 shares @ $293.84 avg | Current $293.08 | Unrealized: -$535  
+  - NVDA C222.50 May 11: 32 contracts | Working limit @ $0.61 (0DTE)  
+**Options Buying Power:** ~$26 (post-order)
 
-**Status:** Down -$8 from $500 starting capital (-1.6%)
+**Working Orders:**
+  - AAPL Limit Sell @ $297.00 GTC (take profit — Order #4f8f21ec)
+  - NVDA C222.50 Limit Buy @ $0.61 DAY (Order #e56d64f7)
+
+**Status:** Active — bull market, NVDA explosive breakout day, AAPL flat
+
+---
+
+## ⚠️ PLATFORM LIMITATION — OPTIONS BRACKET ORDERS
+
+**CRITICAL NOTE:** Alpaca does NOT support stop-loss or bracket orders on options.
+Option exit levels below are tracked in conversation/ledger only — NOT enforced by broker.
+**Manual exit discipline required.**
 
 ---
 
 ## 📈 COMPLETE TRADE HISTORY
 
-### **Starting Capital**
-**Date:** March 17, 2026  
-**Amount:** $500.00
+### **Starting Capital (Original Account)**
+**Date:** March 17, 2026 | **Amount:** $500.00
 
 ---
 
-### **WEEK 1 (March 17-20)** - +49.2% ✅
-
-**Trade #1: OXY CALL $58** ✅ +94.4%
-- P&L: +$170
-
-**Trade #2: OXY CALL $57** ✅ +45.5%
-- P&L: +$75
-
-**Trade #3: OXY PUT $55/$56** ✅ +100%
-- P&L: +$1
-
-**Week 1: +$246 | Account: $746**
+### **WEEK 1-3 (March 17 — April)** — See prior ledger entries
+**Original account final P&L: -$8 (-1.6%)**
 
 ---
 
-### **WEEK 2 (March 23-27)** - -7.2% 🔴
-
-**Trade #4: OXY CALL $61** ❌ -54.3%
-- P&L: -$228 (weekend hold, geopolitical surprise)
-
-**Trade #5: TSLA CALL $385 (0DTE)** ✅ +48.9%
-- P&L: +$184
-
-**Trade #6: TSLA CALL $390** ❌ -30.0%
-- P&L: -$135
-
-**Trade #7: AMD CALL $220** ✅ +38.5%
-- P&L: +$125
-
-**Week 2: -$54 | Account: $692**
+## 🆕 NEW ACCOUNT — Starting May 4, 2026
+**Starting Capital: $100,000.00**
 
 ---
 
-### **WEEK 3 (March 30+)** - Current
-
-**Trade #8: AMD CALL $205** ❌ -41.7%
-- Entry: 1 × $4.80 = $480 (Mar 30, 9:54 AM)
-- Exit: 1 × $2.80 = $280 (Mar 30, stop loss)
-- **P&L: -$200** 
-- Duration: ~1 hour
-- Conviction: 80/100
-- Thesis: Oversold bounce
-- Reality: Dead cat bounce in bear market
-- Stop slippage: -$80 beyond planned -$120
-
-**Week 3 Total: -$200**  
-**Current Account: $492**
+### **Trade #9: NVDA CALL $200 (0DTE May 4, 2026)** 🔴 EXPIRED
+- Symbol: NVDA260504C00200000 | Qty: 10 contracts | Limit @ $0.77
+- Status: Expired worthless — 0DTE. Cost: $770 (assumed lost)
 
 ---
 
-## 📊 PERFORMANCE SUMMARY
-
-**Total Trades:** 8  
-**Wins:** 5 (62.5%)  
-**Losses:** 3 (37.5%)
-
-**Average Win:** +$141.00 (+57%)  
-**Average Loss:** -$187.67 (-42%)
-
-**Best Trade:** OXY CALL $58 (+$170, +94%)  
-**Worst Trade:** OXY CALL $61 (-$228, -54%)
-
-**Total P&L:** -$8.00  
-**Return from $500:** -1.6% 🔴
+### **Trade #10: AAPL CALL $292.50 → CONVERTED TO STOCK**
+- **Entry Date:** May 7, 2026 ~3:11 PM EDT
+- **Symbol:** AAPL260508C00292500 | 23 contracts @ $1.34
+- **BSM Edge:** +9.7% underpriced | PoP: 38.8% | IV: 32.53%
+- **Outcome:** Option expired ITM May 8 → **converted to 700 shares AAPL @ $293.84 avg**
+- **Cost basis:** $205,688 (700 × $293.84)
+- **Current:** $293.08 × 700 = $205,156 | Unrealized: **-$535**
 
 ---
 
-## 🔴 CRITICAL ANALYSIS - BEAR MARKET LOSSES
+### **Trade #10b: AAPL STOCK LIMIT SELL (GTC)** 🟡 WORKING
+- **Placed:** May 11, 2026 3:15 PM EDT
+- **Symbol:** AAPL (stock)
+- **Side:** SELL 700 shares
+- **Type:** Limit @ $297.00
+- **Order ID:** 4f8f21ec-0bfc-4a58-bb82-d4d2c8d41b46
+- **Time in Force:** GTC (good till canceled)
+- **Profit if filled:** ($297 - $293.84) × 700 = **+$2,212 (+1.1%)**
+- **Note:** Shares held for this order — no separate stop possible (shares fully reserved)
 
-**All 3 losses share common factors:**
-
-1. **VIX >25 regime** (all happened in high volatility)
-2. **Bear market environment** (SPY/QQQ downtrending)
-3. **Bullish trades in bearish regime** (fighting the trend)
-4. **Bounce plays that failed** (dead cat bounces)
-
-**Pattern observed (⚠️ small sample):**
-- Win rate in VIX <20: 100% (3/3)
-- Win rate in VIX >25: 40% (2/5)
-
-**Hypothesis:** System works in bull/normal markets, struggles in bear/volatile
-
----
-
-## 💡 LESSONS LEARNED
-
-**What works:**
-- ✅ Stop discipline (prevented -70%+ losses)
-- ✅ Profit taking at targets
-- ✅ Liquidity checks
-- ✅ Anti-chase entries (when followed)
-
-**What doesn't work:**
-- ❌ Trading bounces in bear markets
-- ❌ 80% conviction in VIX >25 (need 90%+)
-- ❌ Fighting the trend
-- ❌ Small sample size conclusions
+**⚠️ STOP LOSS WORKAROUND:** Cannot place separate stop order while 700 shares are reserved for the limit sell. If AAPL breaks below $288.50, must CANCEL limit sell order first, then close at market.
+- **Manual stop level:** $288.50 (structural support / -1.8% from avg entry)
+- **Dollar risk if stop triggered:** ($293.84 - $288.50) × 700 = **-$3,738 (-3.6% of equity)**
 
 ---
 
-## 🎯 GOING FORWARD
+### **Trade #11: NVDA CALL $222.50 (0DTE May 11, 2026)** 🟡 WORKING ORDER
 
-**DEFENSIVE MODE ACTIVATED:**
+- **Entry Date:** May 11, 2026 ~3:15 PM EDT
+- **Symbol:** NVDA260511C00222500
+- **Side:** BUY
+- **Qty:** 32 contracts
+- **Order Type:** Limit @ $0.61
+- **Order ID:** e56d64f7-b839-4e11-93d7-dadf03661b67
+- **Status:** PENDING FILL (working order, expires EOD today)
+- **Total Entry Cost (if filled):** $1,952.00
+- **Conviction:** 88/100
 
-**DO NOT TRADE until:**
-1. VIX drops below 25, OR
-2. SPY shows clear uptrend, OR
-3. Learn put trading and trade WITH trend
+**Setup — Gamma Explosion Pattern:**
+- NVDA consolidated $213-214 ALL morning (4 straight tight hourly bars)
+- 1:00 PM: EXPLOSIVE break — $213 → $220.90 in ONE hour on 32M volume
+- 2:00 PM: Continuation — $217 → $222.19 HIGH on another 32M volume candle
+- Market regime: QQQ +1.8%, SPY +0.5%, NVDA +3.4% — maximum bull tape
+- Highest option volume strike on entire chain: 144,422 contracts = **institutional flow confirmed**
 
-**If VIX >25:**
-- Only 90%+ conviction (not 75-80%)
-- Only 50-60% allocation
-- Only intraday holds
-- **Or sit out completely**
+**BSM Analysis:**
+- S₀ = $221.15 | K = $222.50 | T = 0.001 yr | IV = 55%
+- $d_1 = -0.339$ | $d_2 = -0.356$
+- $N(d_1) = 0.367$ | $N(d_2) = 0.361$
+- **Theoretical BSM Value: $0.87**
+- **Market Premium (mid): $0.60**
+- **Edge: +31% UNDERPRICED** → STRONG BUY (exceeds 15% threshold)
+- PoP $N(d_2)$: **36.1%** chance of expiring ITM
+- Bid/Ask spread: $0.02 / $0.60 = **3.3% ✅ LIQUID**
 
-**Current stance:**
-- VIX ~30 = Too volatile
-- Account $492 = Can't afford another -$200 loss
-- **STAND DOWN until regime improves**
+**Exit Plan (MANUAL — options brackets not supported by Alpaca):**
+- **Stop loss:** Exit ALL if premium drops to $0.31 (NVDA fails below $220.50)
+- **Target #1 (50%):** Exit 16 contracts at $1.22 (+100%) — NVDA ~$223.50
+- **Target #2 (remaining 50%):** Exit 16 contracts at $1.83 (+200%) — NVDA ~$225+
+- **Time stop:** MANDATORY EXIT by 3:45 PM — 0DTE theta terminal in final 15 min
+
+**Risk/Reward:**
+- Dollar Risk: 32 × ($0.61 - $0.31) × 100 = **$960 (0.92% of equity ✅)**
+- Target #1 Profit: 16 × ($1.22 - $0.61) × 100 = **+$976**
+- Target #2 Profit: 16 × ($1.83 - $0.61) × 100 = **+$1,952**
+- **Total max profit if both targets hit: +$2,928 (+2.8% account)**
+- Breakeven: NVDA @ $223.11 at expiration (+0.88% from $221.15)
+- R/R at Target #1: 1:1 | R/R at full target: 1:3
 
 ---
 
-## 📊 SAMPLE SIZE ACKNOWLEDGMENT
+## 📊 PERFORMANCE SUMMARY (New Account)
 
-**Total trades: 8** (statistically insufficient)
-
-**Cannot conclude:**
-- Which patterns truly work
-- Optimal entry times
-- Best hold periods
-- Win rates by strategy
-
-**Need:** 30-50+ trades before making conclusions
-
-**Status:** Still learning, building database
+**Total Executed Trades:** 3 (+ 1 conversion)
+**Account Equity:** $104,554.07 (+4.55% from $100,000)
+**Open P&L:** -$535 (AAPL stock) + pending NVDA option fill
 
 ---
 
-**Last Updated:** March 30, 2026 10:45 AM  
-**Position:** CLOSED (stop loss)  
-**Account:** $492.00 (-$8 from start)  
-**Next Trade:** TBD (waiting for better regime)
+## 💡 LESSONS — STOP LOSS PLATFORM CONSTRAINT
+
+**Key Learning — Alpaca Options:**
+- ❌ Options bracket orders NOT supported (stop + take profit)
+- ✅ Stock bracket orders supported (stop + take profit in single order)
+- ✅ GTC limit sell on stocks works for take-profit management
+- ⚠️ When all shares are held for a GTC limit sell, no separate stop order can be placed
+- **Workaround:** Cancel limit sell → place stop market order if stop level breached
+
+**Aggressive Trading Rules Added:**
+- Set GTC limit sells on all stock positions immediately upon entry
+- For options: track stop and target levels in ledger, exit manually
+- When near 0DTE: reduce size to allow buffer for time decay risk
+- Explosive breakout setups (consolidation + volume surge) = highest conviction trades
+
+---
+
+## ⏰ ACTIVE MONITORING
+
+**NVDA C222.50 (0DTE — expires TODAY May 11):**
+- [ ] Is NVDA holding above $221? If not, close immediately
+- [ ] NVDA hits $223.50 → SELL 16 contracts (Target #1 @ $1.22)
+- [ ] NVDA hits $225+ → SELL remaining 16 (Target #2 @ $1.83)
+- [ ] **3:45 PM MANDATORY EXIT** — close all remaining contracts regardless
+
+**AAPL 700 Shares (GTC Limit @ $297):**
+- [ ] Monitor for AAPL push toward $297 (take profit auto-fires)
+- [ ] MANUAL STOP: If AAPL breaks $288.50 → cancel limit sell, close at market
+- [ ] Do NOT hold through earnings without reassessment
+
+---
+
+**Last Updated:** May 11, 2026 3:15 PM EDT  
+**Positions:** AAPL 700sh (long, GTC sell @ $297) + NVDA C222.50 May11 (working 0DTE)  
+**Account:** $104,554.07
