@@ -256,10 +256,19 @@ export async function* runAgentLoop(
   let fullText = ''
   let thinkingText = ''
 
+  // System prompt is large (persona + all context .md files) and stable across a tool loop —
+  // mark it as a cache breakpoint so iterations 2..N read it from cache at ~10% of fresh cost
+  // instead of re-billing the full ~30K tokens on every roundtrip.
   const baseParams = {
     model,
     max_tokens: 16000,
-    system: systemPrompt,
+    system: [
+      {
+        type: 'text' as const,
+        text: systemPrompt,
+        cache_control: { type: 'ephemeral' as const },
+      },
+    ],
   }
 
   const MAX_ITERATIONS = 8
