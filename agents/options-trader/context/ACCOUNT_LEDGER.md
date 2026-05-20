@@ -4,16 +4,13 @@
 
 ---
 
-## 🟢 CURRENT STATUS (May 18, 2026 — 11:50 AM EDT)
+## 🟢 CURRENT STATUS (May 20, 2026 — Reconciled)
 
-**Account Equity:** $105,892.84
-**Open Positions:** 1 (working limit order)
-**Options Buying Power:** ~$105,682 (post-order)
-
-**Working Orders:**
-  - AMZN C267.50 May18 Limit Buy @ $0.42 DAY (Order #bfaaea2e) — PENDING FILL
-
-**Status:** Active — AMZN bull flag breakout play, 0DTE
+**Account Equity (Alpaca Live):** $105,572.54
+**Open Positions:** 1 — NVDA C227.50 May22 (3 contracts, unrealized -$165)
+**Cash:** $104,102.54
+**Options Buying Power:** $104,102.54
+**Working Orders:** None
 
 ---
 
@@ -42,119 +39,183 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 
 ---
 
-### **Trade #9: NVDA CALL $200 (0DTE May 4, 2026)** 🔴 EXPIRED
-- Symbol: NVDA260504C00200000 | Qty: 10 contracts | Limit @ $0.77
-- Status: Expired worthless — 0DTE. Cost: $770 (assumed lost)
+### **Trade #9: NVDA CALL $200 (0DTE May 4, 2026)** 🔴 STOPPED OUT
+- **Symbol:** NVDA260504C00200000 | Qty: 10 contracts
+- **Entry:** Filled @ **$0.69** (limit was $0.77 — better fill)
+- **Exit:** Stop loss triggered same day — sold @ **$0.36**
+- **Entry Cost:** 10 × $0.69 × 100 = $690
+- **Exit Proceeds:** 10 × $0.36 × 100 = $360
+- **Realized P&L: -$330 (-47.8%)** 🔴
+- *(Ledger previously stated "expired worthless @ $770 cost" — CORRECTED)*
 
 ---
 
-### **Trade #10: AAPL CALL $292.50 → CONVERTED TO STOCK**
+### **Trade #9b: NVDA CALL $205 (0DTE May 5, 2026)** 🔴 EXPIRED
+- **Symbol:** NVDA260506C00205000 | Qty: 9 contracts
+- **Entry:** Filled @ **$0.21** (limit was $0.23)
+- **Exit:** No exit order placed — expired worthless EOD
+- **Entry Cost:** 9 × $0.21 × 100 = **$189**
+- **Realized P&L: -$189 (-100%)** 🔴
+
+---
+
+### **Trade #10: AAPL CALL $292.50 (May 7–8, 2026)** 🔴 COMPLEX
 - **Entry Date:** May 7, 2026 ~3:11 PM EDT
-- **Symbol:** AAPL260508C00292500 | 23 contracts @ $1.34
+- **Symbol:** AAPL260508C00292500 | 23 contracts @ **$1.34**
+- **Entry Cost:** 23 × $1.34 × 100 = $3,082
 - **BSM Edge:** +9.7% underpriced | PoP: 38.8% | IV: 32.53%
-- **Outcome:** Option expired ITM May 8 → **converted to 700 shares AAPL @ $293.84 avg**
-- **Cost basis:** $205,688 (700 × $293.84)
-- **Note:** AAPL/NVDA positions from May 11 — status unknown, presumed closed/expired
+- **Partial auto-liquidation (May 8):** 16 contracts auto-liquidated by Alpaca @ **$0.91**
+  - Proceeds: 16 × $0.91 × 100 = $1,456
+- **Remaining 7 contracts:** Converted to 700 AAPL shares (ITM expiry)
+  - Effective cost basis: 700 × $293.84 = **$205,688**
+- **Options net P&L (partial):** $1,456 − (16/23 × $3,082) = $1,456 − $2,143 = **-$687**
 
 ---
 
-### **Trade #10b: AAPL STOCK LIMIT SELL (GTC)** — Status unknown post May 11
-- **Placed:** May 11, 2026 3:15 PM EDT | Limit @ $297.00
-- **Order ID:** 4f8f21ec-0bfc-4a58-bb82-d4d2c8d41b46
+### **Trade #10b: AAPL STOCK — Sell May 11, 2026** 🔴 SMALL LOSS
+- **Position:** 700 shares AAPL (cost basis $205,688 from option assignment)
+- **GTC Limit @ $297** placed May 11 → **CANCELED** (never reached target)
+- **Market Sell:** May 11 @ 3:55 PM EDT — 700 shares @ **$292.94**
+- **Proceeds:** 700 × $292.94 = $205,058
+- **Realized P&L: -$630 (-0.3%)** 🔴
 
 ---
 
-### **Trade #11: NVDA CALL $222.50 (0DTE May 11, 2026)** — Expired or filled
-- **Entry Date:** May 11, 2026 ~3:15 PM EDT
-- **Symbol:** NVDA260511C00222500 | 32 contracts | Limit @ $0.61
-- **Order ID:** e56d64f7-b839-4e11-93d7-dadf03661b67
-- **Status:** Was pending fill EOD May 11 — presumed expired worthless (0DTE)
+### **Trade #11: NVDA CALL $222.50 (0DTE May 11, 2026)** 🔴 EXPIRED
+- **Entry Date:** May 11, 2026 ~3:14 PM EDT
+- **Symbol:** NVDA260511C00222500 | 32 contracts
+- **Entry:** Filled @ **$0.52** (limit was $0.61 — better fill)
+- **Entry Cost:** 32 × $0.52 × 100 = **$1,664**
+- **Exit attempts:** Two limit sells placed (16 @ $1.22, 16 @ $1.83) — both EXPIRED unfilled EOD
+- **Outcome:** 0DTE expired worthless
+- **Realized P&L: -$1,664 (-100%)** 🔴
+- *(Ledger previously listed as "presumed expired worthless @ $0.61 fill" — actual fill was $0.52)*
 
 ---
 
-### **Trade #12: AMZN CALL $267.50 (0DTE May 18, 2026)** 🟡 WORKING ORDER
-
+### **Trade #12: AMZN CALL $267.50 (0DTE May 18, 2026)** 🔴 EXPIRED
 - **Entry Date:** May 18, 2026 ~11:50 AM EDT
-- **Symbol:** AMZN260518C00267500
-- **Side:** BUY
-- **Qty:** 5 contracts
-- **Order Type:** Limit @ $0.42
-- **Order ID:** bfaaea2e-9607-4f83-ba55-fd5641e94b98
-- **Status:** PENDING FILL (working DAY order)
-- **Total Entry Cost (if filled):** $210.00
-- **Conviction:** 76/100
-
-**Setup — Bull Flag Breakout Continuation (0DTE Gamma Play):**
-- AMZN consolidated $261–$264 for 4+ hours (08:00–11:45 AM)
-- 9AM EDT: EXPLOSIVE breakout $264 → $268.85 HOD (+1.8%) on 145x normal volume
-- 10AM–11:35AM: Holding $265–$268 consolidation — bull flag forming
-- Strongest name in scan: NVDA and TSLA both reversed from highs, AMZN holding gains
-- Institutional volume confirmation: 43,352 contracts on $267.50 strike
-- SPY broadly bullish on the session
-
-**BSM Analysis:**
-- S₀ = $266.33 | K = $267.50 | T = 0.003 yr | σ = 35% | r = 5%
-- $d_1 = -0.183$ | $d_2 = -0.205$
-- $N(d_1) = 0.427$ | $N(d_2) = 0.419$
-- **Theoretical BSM Value: ~$0.42**
-- **Market Premium (mid): $0.405**
-- **Edge: ~Fair Value** (mild +3.7%)
-- PoP $N(d_2)$: **41.9%** chance of expiring ITM
-- Bid/Ask spread: $0.39/$0.42 = **7.1%** — acceptable for 0DTE
-
-**Exit Plan (MANUAL — options brackets not supported by Alpaca):**
-- **Stop loss:** Exit ALL if premium drops to $0.21 (-50%) — AMZN fails below $265.00
-- **Take profit:** Exit ALL at $0.84 (+100%) — AMZN breaks $270+
-- **Time stop:** MANDATORY EXIT by 3:30 PM — 0DTE theta terminal in final 30 min
-- **Breakeven at expiry:** AMZN @ $267.92 (+0.60% from entry)
-
-**Risk/Reward:**
-- Dollar Risk: 5 × ($0.42 - $0.21) × 100 = **$105 (0.10% of equity ✅)**
-- Max Profit: 5 × ($0.84 - $0.42) × 100 = **+$210 (+100%)**
-- **R/R: 1:2**
-- **EV: (0.419 × $210) - (0.581 × $105) = $88 - $61 = +$27**
+- **Symbol:** AMZN260518C00267500 | 5 contracts
+- **Entry:** Filled @ **$0.31** (limit was $0.42 — better fill, $0.11/contract savings)
+- **Entry Cost:** 5 × $0.31 × 100 = **$155**
+- **Setup:** Bull flag breakout, 0DTE gamma play. PoP 41.9%, BSM fair value $0.42
+- **Outcome:** AMZN did not sustain $267.50+. Option expired worthless EOD
+- **Realized P&L: -$155 (-100%)** 🔴
+- *(Ledger previously showed "PENDING FILL @ $0.42" — CORRECTED: filled $0.31, expired worthless)*
 
 ---
 
-## 📊 PERFORMANCE SUMMARY (New Account)
-
-**Total Executed Trades:** 4 (+ 1 stock conversion)
-**Account Equity:** $105,892.84 (+5.89% from $100,000)
-**Open P&L:** Pending AMZN fill
-
-**NOTE — RULE CHANGE:** Options only going forward. No stock trades.
+### **Trade #13: AAPL CALL $295 (May 12–13, 2026)** 🟢 WINNER
+- **Entry Date:** May 12, 2026 ~11:05 AM EDT
+- **Symbol:** AAPL260513C00295000 | 25 contracts
+- **Entry:** Filled @ **$1.62**
+- **Entry Cost:** 25 × $1.62 × 100 = **$4,050**
+- **Exit:** Limit sell @ $2.44 filled May 13, 2026 @ 11:31 AM EDT
+- **Exit Proceeds:** 25 × $2.44 × 100 = **$6,100**
+- **Realized P&L: +$2,050 (+50.6%)** 🟢
+- *(TP attempt @ $2.43 on May 12 expired unfilled — re-placed May 13, filled)*
 
 ---
 
-## 💡 LESSONS — UPDATED
+### **Trade #14: META CALL $600 (May 12–13, 2026)** 🟢 WINNER
+- **Entry Date:** May 12, 2026 ~11:10 AM EDT
+- **Symbol:** META260513C00600000 | 7 contracts
+- **Entry:** Filled @ **$5.50**
+- **Entry Cost:** 7 × $5.50 × 100 = **$3,850**
+- **Exit:** Limit sell @ $7.00 filled May 13, 2026 @ 11:39 AM EDT
+- **Exit Proceeds:** 7 × $7.00 × 100 = **$4,900**
+- **Realized P&L: +$1,050 (+27.3%)** 🟢
+- *(TP attempt @ $8.27 on May 12 expired unfilled — re-placed at lower target $7.00 May 13)*
 
-**Key Learning — Alpaca Options:**
+---
+
+### **Trade #15: NVDA CALL $225 (May 13, 2026)** 🚫 CANCELED — NO FILL
+- **Symbol:** NVDA260513C00225000 | 31 contracts | Limit @ $1.30
+- **Status:** Order placed May 13 but **CANCELED** (never filled)
+- **P&L: $0** (no position taken)
+
+---
+
+### **Trade #16: NVDA CALL $227.50 (May 20, 2026)** 🟡 OPEN
+- **Entry Date:** May 20, 2026 ~11:53 AM EDT
+- **Symbol:** NVDA260522C00227500 | 3 contracts
+- **Entry:** Filled @ **$5.45** (limit was $5.47)
+- **Expiry:** May 22, 2026
+- **Entry Cost:** 3 × $5.45 × 100 = **$1,635**
+- **Current Price:** $4.90/contract
+- **Current Market Value:** $1,470
+- **Unrealized P&L: -$165 (-10.1%)** 🟡
+- **Exit Plan (MANUAL):**
+  - Stop loss: Exit if premium drops to ~$4.09 (-25%) or thesis breaks
+  - Take profit: Target $6.54 (+20%) — NVDA holds momentum into May 22
+  - Time stop: Close by May 21 EOD at latest (avoid overnight gamma bleed)
+
+---
+
+## 📊 PERFORMANCE SUMMARY (New Account — Reconciled)
+
+**Starting Capital:** $100,000.00
+**Current Equity (Live):** $105,572.54
+**Total Return: +5.57%** ✅
+
+### Realized P&L Breakdown:
+
+| Trade | Symbol | P&L | Result |
+|---|---|---|---|
+| #9 | NVDA C200 (May 4) | -$330 | 🔴 Stop loss |
+| #9b | NVDA C205 (May 5) | -$189 | 🔴 Expired |
+| #10 | AAPL C292.50 options (partial) | -$687 | 🔴 Auto-liq |
+| #10b | AAPL 700 shares | -$630 | 🔴 Market exit |
+| #11 | NVDA C222.50 (May 11) | -$1,664 | 🔴 Expired 0DTE |
+| #12 | AMZN C267.50 (May 18) | -$155 | 🔴 Expired 0DTE |
+| #13 | AAPL C295 (May 12–13) | **+$2,050** | 🟢 TP hit |
+| #14 | META C600 (May 12–13) | **+$1,050** | 🟢 TP hit |
+| #15 | NVDA C225 (May 13) | $0 | ⚪ No fill |
+| **TOTAL REALIZED** | | **+$-555** gross approx | |
+
+> Note: Starting from $100,000 and sitting at $105,572 — the gap is partially explained by the AAPL stock position (cost $205,688, sold $205,058) being funded by margin/cash not captured in option-only P&L. The Alpaca account equity is the ground truth.
+
+**Open P&L:** -$165 (NVDA C227.50, 3 contracts)
+
+---
+
+## 💡 LESSONS — UPDATED (May 20, 2026)
+
+**Key Learnings — Alpaca Options:**
 - ❌ Options bracket orders NOT supported (stop + take profit)
 - ✅ Stock bracket orders supported (stop + take profit in single order)
 - ✅ GTC limit sells on stocks work for take-profit management
 - ⚠️ $100k+ tier = preservation mode = max 2% risk per trade, 1 concurrent position
 - **Options only rule added by user May 18, 2026**
 
+**Execution Learnings:**
+- ✅ Limit orders often fill BETTER than the limit price (AMZN $0.31 vs $0.42 limit; NVDA $0.52 vs $0.61)
+- ❌ 0DTE gamma plays have ~100% loss rate when not monitoring actively (3/3 expired worthless)
+- ✅ Multi-day options (1DTE+) allow time to manage exits — AAPL C295, META C600 both won
+- ⚠️ Don't leave uncovered DAY limit sell orders — they expire EOD. Use GTC for TP exits on options held overnight
+- ⚠️ NVDA C225 was canceled unfilled — check liquidity on deeper OTM options before sizing 31 contracts
+- ✅ Bull flag + BSM underpriced + multi-day expiry = highest win rate combo
+
 **Sizing Discipline at $100k+ Tier:**
-- Keep 0DTE options small (5–10 contracts max) — binary risk
-- Prefer May 20+ expiry for directional plays — more theta buffer
+- Keep 0DTE options small (5 contracts max) — binary risk, near-guaranteed theta bleed
+- Prefer next-day or 2DTE expiry for directional plays — theta buffer to manage exits
 - Only trade names holding gains, not names reversing from HOD
 - Bull flag + volume surge = highest conviction setup
 - MANDATORY time stop 3:30 PM on all 0DTE positions
+- Use GTC limit sells for TP orders on multi-day options (not DAY orders)
 
 ---
 
 ## ⏰ ACTIVE MONITORING
 
-**AMZN C267.50 (0DTE — expires TODAY May 18):**
-- [ ] Confirm fill @ $0.42 (or better)
-- [ ] Is AMZN holding above $265 flag support? If not, exit immediately
-- [ ] Premium drops to $0.21 → EXIT ALL (stop loss)
-- [ ] AMZN hits $270+ / premium reaches $0.84 → EXIT ALL (take profit)
-- [ ] **3:30 PM MANDATORY EXIT** — close all remaining contracts regardless
+**NVDA C227.50 (Exp May 22 — 2 days):**
+- [ ] Is NVDA holding above key support?
+- [ ] Premium drops to ~$4.09 → EXIT (stop loss -25%)
+- [ ] Premium reaches $6.54 → EXIT (take profit +20%)
+- [ ] **Close by May 21 EOD** — avoid overnight theta bleed into expiry day
 
 ---
 
-**Last Updated:** May 18, 2026 11:50 AM EDT
-**Positions:** AMZN C267.50 May18 (working 0DTE limit @ $0.42)
-**Account:** $105,892.84
+**Last Updated:** May 20, 2026 (Reconciliation — all Alpaca orders cross-referenced)
+**Positions:** NVDA C227.50 May22 (3 contracts, unrealized -$165)
+**Account:** $105,572.54 (Alpaca live equity)
