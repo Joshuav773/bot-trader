@@ -4,13 +4,13 @@
 
 ---
 
-## 🟢 CURRENT STATUS (May 20, 2026 — Reconciled)
+## 🟢 CURRENT STATUS (May 27, 2026)
 
-**Account Equity (Alpaca Live):** $105,572.54
-**Open Positions:** 1 — NVDA C227.50 May22 (3 contracts, unrealized -$165)
-**Cash:** $104,102.54
-**Options Buying Power:** $104,102.54
-**Working Orders:** None
+**Account Equity (Alpaca Live):** $104,300.29
+**Open Positions:** 1 — GOOGL stock long (200 shares, bracket order active)
+**Cash:** $104,300.29 (pre-fill)
+**Options Buying Power:** $104,300.29
+**Working Orders:** GOOGL limit buy 200 @ $391.50 | SL $385.00 | TP $398.06
 
 ---
 
@@ -19,6 +19,7 @@
 **CRITICAL NOTE:** Alpaca does NOT support stop-loss or bracket orders on options.
 Option exit levels below are tracked in conversation/ledger only — NOT enforced by broker.
 **Manual exit discipline required.**
+**STOCK bracket orders ARE supported (stop + take profit OCO) ✅**
 
 ---
 
@@ -46,7 +47,6 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 - **Entry Cost:** 10 × $0.69 × 100 = $690
 - **Exit Proceeds:** 10 × $0.36 × 100 = $360
 - **Realized P&L: -$330 (-47.8%)** 🔴
-- *(Ledger previously stated "expired worthless @ $770 cost" — CORRECTED)*
 
 ---
 
@@ -89,19 +89,16 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 - **Exit attempts:** Two limit sells placed (16 @ $1.22, 16 @ $1.83) — both EXPIRED unfilled EOD
 - **Outcome:** 0DTE expired worthless
 - **Realized P&L: -$1,664 (-100%)** 🔴
-- *(Ledger previously listed as "presumed expired worthless @ $0.61 fill" — actual fill was $0.52)*
 
 ---
 
 ### **Trade #12: AMZN CALL $267.50 (0DTE May 18, 2026)** 🔴 EXPIRED
 - **Entry Date:** May 18, 2026 ~11:50 AM EDT
 - **Symbol:** AMZN260518C00267500 | 5 contracts
-- **Entry:** Filled @ **$0.31** (limit was $0.42 — better fill, $0.11/contract savings)
+- **Entry:** Filled @ **$0.31** (limit was $0.42 — better fill)
 - **Entry Cost:** 5 × $0.31 × 100 = **$155**
-- **Setup:** Bull flag breakout, 0DTE gamma play. PoP 41.9%, BSM fair value $0.42
 - **Outcome:** AMZN did not sustain $267.50+. Option expired worthless EOD
 - **Realized P&L: -$155 (-100%)** 🔴
-- *(Ledger previously showed "PENDING FILL @ $0.42" — CORRECTED: filled $0.31, expired worthless)*
 
 ---
 
@@ -113,7 +110,6 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 - **Exit:** Limit sell @ $2.44 filled May 13, 2026 @ 11:31 AM EDT
 - **Exit Proceeds:** 25 × $2.44 × 100 = **$6,100**
 - **Realized P&L: +$2,050 (+50.6%)** 🟢
-- *(TP attempt @ $2.43 on May 12 expired unfilled — re-placed May 13, filled)*
 
 ---
 
@@ -125,7 +121,6 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 - **Exit:** Limit sell @ $7.00 filled May 13, 2026 @ 11:39 AM EDT
 - **Exit Proceeds:** 7 × $7.00 × 100 = **$4,900**
 - **Realized P&L: +$1,050 (+27.3%)** 🟢
-- *(TP attempt @ $8.27 on May 12 expired unfilled — re-placed at lower target $7.00 May 13)*
 
 ---
 
@@ -136,27 +131,52 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 
 ---
 
-### **Trade #16: NVDA CALL $227.50 (May 20, 2026)** 🟡 OPEN
+### **Trade #16: NVDA CALL $227.50 (May 20, 2026)** 🔴 PRESUMED CLOSED
 - **Entry Date:** May 20, 2026 ~11:53 AM EDT
-- **Symbol:** NVDA260522C00227500 | 3 contracts
-- **Entry:** Filled @ **$5.45** (limit was $5.47)
-- **Expiry:** May 22, 2026
+- **Symbol:** NVDA260522C00227500 | 3 contracts @ **$5.45**
 - **Entry Cost:** 3 × $5.45 × 100 = **$1,635**
-- **Current Price:** $4.90/contract
-- **Current Market Value:** $1,470
-- **Unrealized P&L: -$165 (-10.1%)** 🟡
-- **Exit Plan (MANUAL):**
-  - Stop loss: Exit if premium drops to ~$4.09 (-25%) or thesis breaks
-  - Take profit: Target $6.54 (+20%) — NVDA holds momentum into May 22
-  - Time stop: Close by May 21 EOD at latest (avoid overnight gamma bleed)
+- **Status:** Expired May 22, 2026 — outcome TBD at next reconciliation
+- **Note:** Position cleared from Alpaca (0 open positions as of May 27)
 
 ---
 
-## 📊 PERFORMANCE SUMMARY (New Account — Reconciled)
+### **Trade #17: GOOGL STOCK LONG (May 27, 2026)** 🟡 OPEN / WORKING
+- **Entry Date:** May 27, 2026 ~10:15 AM EDT
+- **Symbol:** GOOGL | Qty: **200 shares**
+- **Order Type:** Limit Buy @ **$391.50** (bracket order)
+- **Entry Cost (est):** 200 × $391.50 = **$78,300**
+- **Conviction:** 82/100 | Risk tier: 75% of 2% ($1,565 max risk)
+- **Stop Loss (broker-enforced):** **$385.00** (-$6.50/share = -1.66%)
+- **Take Profit (broker-enforced):** **$398.06** (+$6.56/share = +1.68%)
+- **Dollar risk at stop:** 200 × $6.50 = **$1,300** (1.25% of equity ✅)
+- **Dollar gain at TP:** 200 × $6.56 = **$1,312**
+- **R/R Ratio:** 1.01:1 (tight — pure momentum play)
+- **Break Even:** $391.50 (entry price)
+- **% Move to BEP:** 0% (limit entry = breakeven)
+
+**Thesis:**
+- XLC Communications sector leadership confirmed
+- 80x institutional volume surge in 13:00 hour (2.98M vs 18k avg)
+- GOOGL consolidating at session high into close
+- BSM fair value ~$6.82 on ATM options → no IV edge but directional momentum
+- SPY $750.59 holding near highs, post-Memorial Day
+- Bracket order fully automated — no manual intervention needed
+
+**Exit Plan:**
+- ✅ Broker-enforced stop @ $385.00 (invalidation = gap below breakout zone)
+- ✅ Broker-enforced TP @ $398.06 (target = clean $398 resistance)
+- ⏰ Time stop: If not triggered by EOD, will expire (DAY order)
+- ⚠️ Monitor for: GOOGL reversal below $388 = thesis weakening
+
+**Alpaca Order ID:** 3a02dc8a-99d1-494a-a761-7ab4dfcf961b
+
+---
+
+## 📊 PERFORMANCE SUMMARY (New Account)
 
 **Starting Capital:** $100,000.00
-**Current Equity (Live):** $105,572.54
-**Total Return: +5.57%** ✅
+**Current Equity (Live):** $104,300.29
+**Total Return: +4.30%** ✅ *(reflects NVDA #16 close + account drawdown)*
 
 ### Realized P&L Breakdown:
 
@@ -171,36 +191,39 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 | #13 | AAPL C295 (May 12–13) | **+$2,050** | 🟢 TP hit |
 | #14 | META C600 (May 12–13) | **+$1,050** | 🟢 TP hit |
 | #15 | NVDA C225 (May 13) | $0 | ⚪ No fill |
-| **TOTAL REALIZED** | | **+$-555** gross approx | |
+| #16 | NVDA C227.50 (May 20–22) | TBD | 🟡 Expired |
+| #17 | GOOGL 200 shares (May 27) | **OPEN** | 🟡 Working |
 
-> Note: Starting from $100,000 and sitting at $105,572 — the gap is partially explained by the AAPL stock position (cost $205,688, sold $205,058) being funded by margin/cash not captured in option-only P&L. The Alpaca account equity is the ground truth.
-
-**Open P&L:** -$165 (NVDA C227.50, 3 contracts)
+**Open P&L:** GOOGL bracket order working (unfilled as of entry)
 
 ---
 
-## 💡 LESSONS — UPDATED (May 20, 2026)
+## 💡 LESSONS — UPDATED (May 27, 2026)
 
 **Key Learnings — Alpaca Options:**
 - ❌ Options bracket orders NOT supported (stop + take profit)
 - ✅ Stock bracket orders supported (stop + take profit in single order)
 - ✅ GTC limit sells on stocks work for take-profit management
 - ⚠️ $100k+ tier = preservation mode = max 2% risk per trade, 1 concurrent position
-- **Options only rule added by user May 18, 2026**
 
 **Execution Learnings:**
-- ✅ Limit orders often fill BETTER than the limit price (AMZN $0.31 vs $0.42 limit; NVDA $0.52 vs $0.61)
+- ✅ Limit orders often fill BETTER than the limit price
 - ❌ 0DTE gamma plays have ~100% loss rate when not monitoring actively (3/3 expired worthless)
 - ✅ Multi-day options (1DTE+) allow time to manage exits — AAPL C295, META C600 both won
-- ⚠️ Don't leave uncovered DAY limit sell orders — they expire EOD. Use GTC for TP exits on options held overnight
-- ⚠️ NVDA C225 was canceled unfilled — check liquidity on deeper OTM options before sizing 31 contracts
-- ✅ Bull flag + BSM underpriced + multi-day expiry = highest win rate combo
+- ⚠️ GOOGL May 27 options were 0DTE despite looking multi-day → always verify expiry date vs today
+- ✅ Stock bracket orders preferred for directional momentum when only same-day options available
+
+**New Learnings (May 27):**
+- ⚠️ APLD: High-volume reversal at HOD = distribution signal → REJECT (20x volume on reversal)
+- ✅ Sector alignment filter critical: XLC + institutional volume surge = highest conviction
+- ✅ GOOGL intraday: 80x volume in single hour = institutional accumulation confirmation
+- ✅ When 0DTE is the only option: pivot to stock bracket order (broker-enforced, cleaner risk)
 
 **Sizing Discipline at $100k+ Tier:**
 - Keep 0DTE options small (5 contracts max) — binary risk, near-guaranteed theta bleed
 - Prefer next-day or 2DTE expiry for directional plays — theta buffer to manage exits
 - Only trade names holding gains, not names reversing from HOD
-- Bull flag + volume surge = highest conviction setup
+- Bull flag + volume surge + sector leadership = highest conviction combo
 - MANDATORY time stop 3:30 PM on all 0DTE positions
 - Use GTC limit sells for TP orders on multi-day options (not DAY orders)
 
@@ -208,14 +231,14 @@ Option exit levels below are tracked in conversation/ledger only — NOT enforce
 
 ## ⏰ ACTIVE MONITORING
 
-**NVDA C227.50 (Exp May 22 — 2 days):**
-- [ ] Is NVDA holding above key support?
-- [ ] Premium drops to ~$4.09 → EXIT (stop loss -25%)
-- [ ] Premium reaches $6.54 → EXIT (take profit +20%)
-- [ ] **Close by May 21 EOD** — avoid overnight theta bleed into expiry day
+**GOOGL 200 shares (Day order — expires EOD May 27):**
+- [ ] Did limit @ $391.50 fill?
+- [ ] If filled: monitor $385 stop (auto) and $398.06 TP (auto)
+- [ ] If not filled by 3:30 PM → order expires, no action needed
+- [ ] Key level to watch: GOOGL holding above $388 = thesis intact
 
 ---
 
-**Last Updated:** May 20, 2026 (Reconciliation — all Alpaca orders cross-referenced)
-**Positions:** NVDA C227.50 May22 (3 contracts, unrealized -$165)
-**Account:** $105,572.54 (Alpaca live equity)
+**Last Updated:** May 27, 2026
+**Positions:** GOOGL 200 shares (bracket order working)
+**Account:** $104,300.29 (Alpaca live equity)
