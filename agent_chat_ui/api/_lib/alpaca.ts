@@ -64,10 +64,34 @@ function tradingBase(): string {
   return url
 }
 
-function authHeaders(): Record<string, string> {
-  const key = process.env.ALPACA_API_KEY
-  const secret = process.env.ALPACA_SECRET_KEY
-  if (!key || !secret) throw new Error('ALPACA_API_KEY and ALPACA_SECRET_KEY must be set')
+export type AccountId = 'basic' | 'mid' | 'advanced'
+
+const ACCOUNT_LABELS: Record<AccountId, string> = {
+  advanced: '[Advanced (~$104k+)]',
+  mid: '[Mid (~$20k)]',
+  basic: '[Basic (~$2.5k)]',
+}
+
+function authHeaders(account: AccountId = 'advanced'): Record<string, string> {
+  let key: string | undefined
+  let secret: string | undefined
+  if (account === 'basic') {
+    key = process.env.ALPACA_BASIC_API_KEY
+    secret = process.env.ALPACA_BASIC_SECRET_KEY
+  } else if (account === 'mid') {
+    key = process.env.ALPACA_MID_API_KEY
+    secret = process.env.ALPACA_MID_SECRET_KEY
+  } else {
+    key = process.env.ALPACA_API_KEY
+    secret = process.env.ALPACA_SECRET_KEY
+  }
+  if (!key || !secret) {
+    throw new Error(
+      account === 'advanced'
+        ? 'ALPACA_API_KEY and ALPACA_SECRET_KEY must be set'
+        : `ALPACA_${account.toUpperCase()}_API_KEY and ALPACA_${account.toUpperCase()}_SECRET_KEY must be set`,
+    )
+  }
   return {
     'APCA-API-KEY-ID': key,
     'APCA-API-SECRET-KEY': secret,
@@ -80,10 +104,11 @@ async function alpacaFetch(
   base: string,
   path: string,
   init?: { method?: string; body?: Record<string, unknown> },
+  account: AccountId = 'advanced',
 ): Promise<unknown> {
   const res = await fetch(`${base}${path}`, {
     method: init?.method ?? 'GET',
-    headers: authHeaders(),
+    headers: authHeaders(account),
     ...(init?.body ? { body: JSON.stringify(init.body) } : {}),
   })
   const text = await res.text()
@@ -100,17 +125,26 @@ async function alpacaFetch(
 
 // ── Tool schemas (passed to Claude) ─────────────────────────────────────
 
+const ACCOUNT_PARAM = {
+  account: {
+    type: 'string' as const,
+    enum: ['advanced', 'mid', 'basic'],
+    description:
+      'Which paper account to target. "advanced" (~$104k+, options-only), "mid" (~$20k, options preferred), "basic" (~$2.5k, stocks and options). Defaults to "advanced".',
+  },
+}
+
 export const ALPACA_TOOLS: Anthropic.Tool[] = [
   {
     name: 'alpaca_get_account',
     description:
-      'Get the paper-trading account snapshot: equity, cash, buying power, and day P&L. Call this whenever you need to know how much capital is available before sizing a trade.',
-    input_schema: { type: 'object' as const, properties: {}, required: [] },
+      'Get the paper-trading account snapshot: equity, cash, buying power, and day P&L. Call this for each account (advanced/mid/basic) at session open.',
+    input_schema: { type: 'object' as const, properties: { ...ACCOUNT_PARAM }, required: [] },
   },
   {
     name: 'alpaca_get_positions',
-    description: 'List all currently open positions in the paper account, including unrealized P&L per position.',
-    input_schema: { type: 'object' as const, properties: {}, required: [] },
+    description: 'List all currently open positions in a paper account, including unrealized P&L per position.',
+    input_schema: { type: 'object' as const, properties: { ...ACCOUNT_PARAM }, required: [] },
   },
   {
     name: 'alpaca_get_orders',
@@ -118,6 +152,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
+        ...ACCOUNT_PARAM,
         status: {
           type: 'string',
           enum: ['open', 'closed', 'all'],
@@ -135,6 +170,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
+        ...ACCOUNT_PARAM,
         symbol: { type: 'string', description: 'Stock ticker, e.g. AAPL or SPY.' },
       },
       required: ['symbol'],
@@ -146,6 +182,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
+        ...ACCOUNT_PARAM,
         symbol: { type: 'string', description: 'Stock ticker.' },
         timeframe: {
           type: 'string',
@@ -163,6 +200,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
+        ...ACCOUNT_PARAM,
         underlying: { type: 'string', description: 'Underlying stock symbol, e.g. AAPL.' },
         expiration: {
           type: 'string',
@@ -186,6 +224,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
+        ...ACCOUNT_PARAM,
         symbol: { type: 'string', description: 'Ticker for stocks (e.g. "AAPL"), OCC symbol for options (e.g. "AAPL241220C00150000").' },
         qty: { type: 'number', description: 'Number of shares or contracts.' },
         side: {
@@ -201,7 +240,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         time_in_force: {
           type: 'string',
           enum: ['day', 'gtc', 'ioc', 'fok'],
-          description: 'Order duration. Default "day".',
+          description: 'Order duration. Default "day" for stocks. For options TP limit sells, always use "gtc".',
         },
         limit_price: { type: 'number', description: 'Required for limit / stop_limit orders.' },
         stop_price: { type: 'number', description: 'Required for stop / stop_limit orders.' },
@@ -235,6 +274,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
+        ...ACCOUNT_PARAM,
         order_id: { type: 'string', description: 'Alpaca order UUID.' },
       },
       required: ['order_id'],
@@ -246,6 +286,7 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
+        ...ACCOUNT_PARAM,
         symbol: { type: 'string', description: 'Ticker or OCC option symbol.' },
         qty: { type: 'number', description: 'Optional partial close size.' },
       },
@@ -265,26 +306,30 @@ export async function executeAlpacaTool(
   name: string,
   input: Record<string, unknown>,
 ): Promise<ToolResult> {
+  const account = (input.account as AccountId | undefined) ?? 'advanced'
+  const label = ACCOUNT_LABELS[account]
+  const prefix = (content: string) => `${label}\n${content}`
+
   try {
     switch (name) {
       case 'alpaca_get_account': {
-        const data = await alpacaFetch(tradingBase(), '/v2/account')
-        return { content: JSON.stringify(data, null, 2) }
+        const data = await alpacaFetch(tradingBase(), '/v2/account', undefined, account)
+        return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'alpaca_get_positions': {
-        const data = await alpacaFetch(tradingBase(), '/v2/positions')
-        return { content: JSON.stringify(data, null, 2) }
+        const data = await alpacaFetch(tradingBase(), '/v2/positions', undefined, account)
+        return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'alpaca_get_orders': {
         const status = (input.status as string) ?? 'open'
         const limit = (input.limit as number) ?? 50
-        const data = await alpacaFetch(tradingBase(), `/v2/orders?status=${status}&limit=${limit}`)
-        return { content: JSON.stringify(data, null, 2) }
+        const data = await alpacaFetch(tradingBase(), `/v2/orders?status=${status}&limit=${limit}`, undefined, account)
+        return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'alpaca_get_quote': {
         const symbol = String(input.symbol).toUpperCase()
         const data = await alpacaFetch(DATA_BASE, `/v2/stocks/${encodeURIComponent(symbol)}/quotes/latest`)
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'alpaca_get_bars': {
         const symbol = String(input.symbol).toUpperCase()
@@ -294,34 +339,34 @@ export async function executeAlpacaTool(
           DATA_BASE,
           `/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=${encodeURIComponent(timeframe)}&limit=${limit}`,
         )
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'alpaca_get_option_chain': {
         const underlying = String(input.underlying).toUpperCase()
         const expQuery = input.expiration ? `?expiration=${encodeURIComponent(String(input.expiration))}` : ''
         const data = await alpacaFetch(DATA_BASE, `/v1beta1/options/snapshots/${encodeURIComponent(underlying)}${expQuery}`)
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'alpaca_place_order': {
-        const result = await placeOrder(input)
-        return result
+        const result = await placeOrder(input, account)
+        return { ...result, content: prefix(result.content) }
       }
       case 'alpaca_cancel_order': {
-        await alpacaFetch(tradingBase(), `/v2/orders/${encodeURIComponent(String(input.order_id))}`, { method: 'DELETE' })
-        return { content: `Canceled order ${input.order_id}` }
+        await alpacaFetch(tradingBase(), `/v2/orders/${encodeURIComponent(String(input.order_id))}`, { method: 'DELETE' }, account)
+        return { content: prefix(`Canceled order ${input.order_id}`) }
       }
       case 'alpaca_close_position': {
         const symbol = String(input.symbol).toUpperCase()
         const qtyQuery = input.qty ? `?qty=${input.qty}` : ''
-        const data = await alpacaFetch(tradingBase(), `/v2/positions/${encodeURIComponent(symbol)}${qtyQuery}`, { method: 'DELETE' })
-        return { content: JSON.stringify(data, null, 2) }
+        const data = await alpacaFetch(tradingBase(), `/v2/positions/${encodeURIComponent(symbol)}${qtyQuery}`, { method: 'DELETE' }, account)
+        return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       default:
         return { content: `Unknown Alpaca tool: ${name}`, is_error: true }
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    return { content: `Alpaca error: ${message}`, is_error: true }
+    return { content: `${label} Alpaca error: ${message}`, is_error: true }
   }
 }
 
@@ -329,7 +374,7 @@ export async function executeAlpacaTool(
 
 const OCC_PATTERN = /^[A-Z]+\d{6}[CP]\d{8}$/
 
-async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
+async function placeOrder(input: Record<string, unknown>, account: AccountId = 'advanced'): Promise<ToolResult> {
   const symbol = String(input.symbol).toUpperCase()
   const qty = Number(input.qty)
   const side = String(input.side)
@@ -382,8 +427,8 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
     // Hard rule: tiered dollar-risk cap measured against CURRENT live equity. Refetched on
     // every order placement so the cap reflects the account at the exact moment of execution.
     try {
-      const account = (await alpacaFetch(tradingBase(), '/v2/account')) as Record<string, unknown>
-      const equity = Number(account.equity)
+      const accountData = (await alpacaFetch(tradingBase(), '/v2/account', undefined, account)) as Record<string, unknown>
+      const equity = Number(accountData.equity)
 
       if (Number.isFinite(equity) && equity > 0) {
         const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
@@ -407,10 +452,12 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
         // without a parent_order_id, i.e. excluding bracket SL/TP children of already-filled
         // positions). The new order would push the count by one. Higher tiers consolidate.
         try {
-          const positions = (await alpacaFetch(tradingBase(), '/v2/positions')) as unknown[]
+          const positions = (await alpacaFetch(tradingBase(), '/v2/positions', undefined, account)) as unknown[]
           const openOrders = (await alpacaFetch(
             tradingBase(),
             '/v2/orders?status=open&limit=100',
+            undefined,
+            account,
           )) as Record<string, unknown>[]
           const pendingEntries = Array.isArray(openOrders)
             ? openOrders.filter((o) => !o.parent_order_id)
@@ -472,7 +519,7 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
     body.stop_loss = { stop_price: String(stopLossPrice) }
   }
 
-  const data = await alpacaFetch(tradingBase(), '/v2/orders', { method: 'POST', body })
+  const data = await alpacaFetch(tradingBase(), '/v2/orders', { method: 'POST', body }, account)
 
   const exitNote =
     isOption && (stopLossPrice !== undefined || takeProfitPrice !== undefined)
