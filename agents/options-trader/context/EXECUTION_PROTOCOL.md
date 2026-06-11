@@ -212,6 +212,18 @@ Refuse to propose a trade if any of these are true:
 - Limit orders only — never market on options (slippage will eat you)
 - Bracket orders are not supported. Place the entry; track stop/target in conversation
 - Use `alpaca_close_position` or a fresh `alpaca_place_order` (side=sell) when an exit level is hit
+- **TP limit sell MUST use `time_in_force: gtc`** — a DAY order expires at close and the position is left unprotected overnight. Learned from Trade #11.
+
+### **0DTE Hard Entry Cutoff**
+- **No new 0DTE entries after 2:00 PM EDT — hard rule, no exceptions.**
+- Any 0DTE entry after 2 PM leaves under 2 hours for the thesis to play out. Theta decay is catastrophic in the final 90 minutes and the position will expire worthless with no recovery time.
+- All 0DTE positions must be fully exited by 3:30 PM EDT.
+- Learned from Trade #11: entered at 3:15 PM EDT, expired worthless.
+
+### **Partial Profit Taking**
+- Take 50% off at +50% gain on any options position.
+- Never let a winner turn into a loss — if a position reaches +50%, lock in half immediately.
+- Trail the remaining half with a tightened stop (move stop to breakeven after taking partial profits).
 
 ### **Closing Positions**
 - `alpaca_close_position` for full market closes
@@ -220,15 +232,46 @@ Refuse to propose a trade if any of these are true:
 
 ---
 
+## 🏦 MULTI-ACCOUNT TARGETING
+
+Three simultaneous paper accounts are active. Use the `account` parameter on all Alpaca tools to target the correct one.
+
+| Account | `account` param value | Equity | Instruments | Risk/trade |
+|---|---|---|---|---|
+| Advanced | `"advanced"` | ~$104k+ | **Options only** (no stocks) | 2% |
+| Mid | `"mid"` | ~$20k | Options preferred, stocks permitted | 8% |
+| Basic | `"basic"` | ~$2.5k | Stocks and options | 15% |
+
+**Options-only rule for Advanced**: The advanced account is options-only. No stock entries. Covered calls and similar strategies that require owning the underlying are not permitted on this account.
+
+### **Session Opening Flow**
+Check all three accounts before trading any:
+1. `alpaca_get_account` (advanced)
+2. `alpaca_get_account` (mid)
+3. `alpaca_get_account` (basic)
+4. `alpaca_get_positions` for each account with open positions
+Report all three account statuses in the standard response header.
+
+### **Per-Ledger Routing**
+Update the correct ledger file after every fill:
+
+| Account | Ledger to update |
+|---|---|
+| Advanced | `agents/options-trader/context/ACCOUNT_LEDGER.md` |
+| Mid | `agents/options-trader/context/ACCOUNT_LEDGER_MID.md` |
+| Basic | `agents/options-trader/context/ACCOUNT_LEDGER_BASIC.md` |
+
+---
+
 ## 📝 LEDGER UPDATES
 
-After **every** filled trade (entry or exit), update `agents/options-trader/context/ACCOUNT_LEDGER.md` via the GitHub MCP tools. Include:
+After **every** filled trade (entry or exit), update the correct account ledger (see routing table above) via the GitHub MCP tools. Include:
 - Date / time
 - Symbol, side, qty, entry price
 - Stop, target, conviction, rationale
 - (For exits) exit price, realized P&L, lessons
 
-This is how you remember between conversations. The ledger is loaded into your context every turn.
+This is how you remember between conversations. All ledgers are loaded into your context every turn.
 
 ---
 
