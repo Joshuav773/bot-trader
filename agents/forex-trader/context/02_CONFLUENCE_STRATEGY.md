@@ -1,0 +1,205 @@
+# Confluence Trading Strategy — Master Reference
+**Instructor:** Quillan Black | **Course:** WSA Trading — Phase Three (9 lessons, canonical evolution v1.0 → RAW)
+
+---
+
+## 1. Core Philosophy
+
+**Confluence = layering 2–3+ independent confirmations before entering.** No single signal is enough. The more confluence factors align at one price zone, the higher-probability the trade. Never complicate the setup — mark up the chart, wait for the retest, execute.
+
+> "One confirmation is good, two is better, three is where you print."
+
+---
+
+## 2. Market Structure Analysis
+
+### Step 1 — Mark Wicks First (Always)
+- Wicks represent the highest/lowest price the market *attempted* to reach before rejection
+- Draw horizontal levels from **wick to wick**, not candle bodies
+- The market **always retests wicks** — this is the primary entry trigger
+- Do this on the higher timeframe (H4/Daily) first, then zoom to 5M for execution
+
+### Step 2 — Identify Trend Bias
+- **Uptrend:** Higher highs + higher lows
+- **Downtrend:** Lower highs + lower lows
+- Use H4 or Daily for directional bias; 5M/15M for entries
+- Do NOT trade against the higher timeframe bias unless all confluence agrees
+
+### Step 3 — Draw Support & Resistance
+- S/R levels come from wick extremes, not candle bodies
+- A level is valid until a candle **fully closes** above/below it
+- Half-closes do NOT constitute a break — wait for full close confirmation
+- Once broken, the level flips (resistance becomes support, vice versa)
+
+### Step 4 — Supply & Demand Zones
+- Draw from: **previous wick → body of breakout candle**
+- The zone represents where price was indecisive before the strong move
+- Price respects these zones on retest — look for rejection candles inside them
+- Stronger the breakout candle, stronger the zone
+
+---
+
+## 3. The 5 Confluence Factors
+
+Stack as many of these as possible at the same price zone:
+
+| # | Factor | How to Apply |
+|---|--------|-------------|
+| 1 | **Wick S/R** | Previous wick high/low aligns with entry zone |
+| 2 | **Supply/Demand Zone** | Zone from prior wick to breakout candle body overlaps |
+| 3 | **Fibonacci PRZ** | 38.2, 61.8, 78.6, or 88.6% retracement aligns with zone |
+| 4 | **Trend Line** | Diagonal support/resistance (especially triple-touch) at same level |
+| 5 | **Harmonic Pattern** | XABCD completion point (Gartley/Bat/Butterfly) at zone |
+
+2 factors = acceptable. 3+ factors = high-conviction. Never enter on 1 factor alone.
+
+---
+
+## 4. Fibonacci Rules
+
+- **Uptrend:** Draw fib from **swing low → swing high**
+- **Downtrend:** Draw fib from **swing high → swing low**
+- Key PRZ (Price Reversal Zones): **38.2%, 61.8%, 78.6%, 88.6%**
+  - 61.8% = most common reversal in trending markets
+  - 78.6% = deeper correction, still valid in strong trends
+  - 88.6% = last line before invalidation, used in harmonic completions
+- First take-profit target after bounce = 38.2% of the leg
+- If price retraces to 50% first, it's still valid for harmonic patterns (A-leg retracement)
+
+---
+
+## 5. Harmonic Patterns (XABCD)
+
+### Bullish/Bearish Bat & Gartley
+- **X→A:** Initial impulse leg
+- **A→B:** Retracement (38.2–61.8% of XA)
+- **B→C:** Continuation (38.2–88.6% of AB)
+- **C→D:** Final leg completing at PRZ (78.6% or 88.6% of XA)
+- **Entry:** At D completion point, with additional confluence confirmation
+- **Target:** 38.2% of AD leg first, then 61.8%
+
+---
+
+## 6. Trend Lines
+
+- Connect minimum 2 swing points; **3 touches = confirmed and high-value**
+- Triple-touch trend line + wick S/R at same level = very high conviction
+- Diagonal support in uptrend = buy the touch with retest confirmation
+- Break of a 3-touch trend line = potential reversal signal
+
+---
+
+## 7. Entry Rules
+
+### Required Before Any Entry:
+1. Higher TF bias identified (bullish or bearish)
+2. Price has reached a confluence zone (2+ factors)
+3. **Retest confirmed** — price touched the level, pulled back, came back to retest
+4. Entry candle does NOT close fully through the level
+
+### Entry Types (ECN Account Required for Tight Spread):
+
+**Limit Order (Reversal)**
+- Set limit buy/sell AT the confluence zone
+- A few pips/micros away from the exact level
+- Best for precision entries at S/R or Supply/Demand zones
+- Executes when price touches zone; benefits from tight ECN spread
+
+**Stop Order (Continuation/Breakout)**
+- Buy stop ABOVE resistance / Sell stop BELOW support
+- Used when you want confirmation of the break before entering
+- Market must break level and continue — not reverse back
+
+> "No retest = no entry. Always wait for the retest."
+
+---
+
+## 8. Stop Loss Placement
+
+- Place stop **beyond the wick** that defines the level, not just beyond the body
+- Give it room — if stop is too tight it gets hunted
+- Stop goes on the other side of the full confluence zone
+- For harmonic patterns: stop beyond X point (invalidates the pattern)
+
+---
+
+## 9. Take Profit / Exit Rules
+
+- **TP1:** Nearest opposing wick / S/R level
+- **TP2:** 38.2% fib of the prior swing (when in confluent trend)
+- **TP3:** 61.8% fib extension for trending markets
+- Watch for new wick formations near targets — they signal possible reversal
+- Exit if candle fully closes through a key S/R level in wrong direction
+- US30 specific: targets are larger — 100–200+ point moves common
+
+---
+
+## 10. Risk Management
+
+- Use ECN account — tight spreads matter for limit order execution
+- Risk per trade: defined by stop distance, not arbitrary lot size
+- Minimum R:R = 1:2 before entering (ideally 1:3+)
+- High-conviction setups (3+ confluence) justify larger size
+- Do not average into losing positions
+
+---
+
+## 11. Multi-Timeframe Workflow
+
+```
+Daily / H4  →  Identify trend bias, mark major S/R wicks, draw fibs
+H1          →  Confirm S/D zones, identify harmonic patterns forming
+15M / 5M    →  Wait for retest of the zone, execute with limit/stop order
+```
+
+Never enter on 5M alone without H4 alignment.
+
+---
+
+## 12. US30 (Dow Jones) Specific Notes — v3.0 / 30.0
+
+- Far more volatile than forex pairs — moves in hundreds of points
+- Same confluence rules apply but levels are wider
+- Session bias matters more: pre-market levels and overnight gaps are key S/R
+- Use daily bias (bullish/bearish) from gap fills and prior day high/low
+- Do NOT over-trade US30 — fewer but higher-quality setups
+- R:R potential much larger than forex: 1:5–1:10 common on clean setups
+
+---
+
+## 13. Timing & Session Filters
+
+- Best sessions: **London open (3–5am EST)** and **NY open (8–10am EST)**
+- Avoid: Asian session for most pairs (low volatility, fake breakouts)
+- Avoid: 30 min before and after major news (NFP, FOMC, CPI)
+- NFP trades: wait for initial spike + retest, then enter on confluence
+- Do not hold positions through unknown news events
+
+---
+
+## 14. Strategy Evolution Summary (v1.0 → RAW)
+
+| Version | Key Addition |
+|---------|-------------|
+| 1.0 | Core: Wicks, S/R, fibs, confluence concept |
+| 2.0 | Supply/Demand zones added, ECN order types |
+| 2.5 | Harmonic patterns (Bat/Gartley) integrated |
+| 2.9 | Multi-TF alignment, session filters emphasized |
+| 3.0 | Refined entry confirmation, candle close rules |
+| XXX | Advanced live examples, tick precision |
+| 30.0 | US30-specific application, volatility sizing |
+| Tick by Tick | Granular entry timing, spread management |
+| RAW | Unfiltered real-trade breakdown of all rules |
+
+---
+
+## 15. Quick Checklist Before Every Trade
+
+- [ ] Higher TF trend direction identified
+- [ ] At least 2 confluence factors present at entry zone
+- [ ] Retest of zone confirmed (not just first touch)
+- [ ] Entry candle has NOT fully closed through the level
+- [ ] Stop placed beyond the wick extreme
+- [ ] R:R is minimum 1:2
+- [ ] No major news in next 30 minutes
+- [ ] Using ECN account for limit order execution

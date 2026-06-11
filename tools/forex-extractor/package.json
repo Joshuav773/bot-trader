@@ -1,0 +1,21 @@
+{
+  "name": "forex-course-extractor",
+  "version": "1.0.0",
+  "description": "WSA Training course scraper → Claude forex persona builder",
+  "scripts": {
+    "extract": "ts-node src/extractor.ts",
+    "extract:reset": "rm -f auth_state.json && ts-node src/extractor.ts",
+    "build": "tsc",
+    "start": "node dist/extractor.js",
+    "postinstall": "playwright install chromium"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "playwright": "^1.44.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.4.5"
+  }
+}

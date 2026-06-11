@@ -96,6 +96,43 @@ function loadContextFiles(agentId: string): { name: string; content: string }[] 
   }
 }
 
+function buildForexContextSection(
+  files: { name: string; content: string }[],
+  agentId: string,
+): string {
+  // Label each file by its role so the agent knows exactly when to reach for it
+  const labels: Record<string, string> = {
+    '01_FUNDAMENTALS.md': 'FIBONACCI & MARKET STRUCTURE — Core mechanics: how to draw fibs, identify BOS, place stops at 110/120%, timeframe-specific structure rules.',
+    '02_CONFLUENCE_STRATEGY.md': 'CONFLUENCE TRADING STRATEGY — The primary trading system. Apply the 5-factor confluence checklist and pre-trade checklist on EVERY analysis.',
+    '03_ADVANCED_TECHNIQUES.md': 'SUPPLEMENTARY CONFIRMATION TOOLS — Ichimoku cloud bias, Donchian channel breakouts, pivot point S/R levels, channel trading. Use to add a 3rd+ confluence factor.',
+  }
+
+  const fileBlocks = files
+    .map((f) => {
+      const label = labels[f.name] ?? `Context: ${f.name}`
+      return `<file name="${f.name}" role="${label}">\n${f.content}\n</file>`
+    })
+    .join('\n\n')
+
+  return `
+<knowledge_base>
+${fileBlocks}
+</knowledge_base>
+
+## How to use your knowledge base
+
+Every trade analysis MUST follow this sequence:
+1. **Structure first** (01_FUNDAMENTALS): Identify trend on H4/Daily. Is structure intact or broken? Where is the nearest swing high/low?
+2. **Confluence zone** (02_CONFLUENCE_STRATEGY): Find a price zone with 2+ factors (wick S/R, supply/demand, fib PRZ, trend line, harmonic). No zone = no trade.
+3. **Checklist** (02_CONFLUENCE_STRATEGY): Run the Quick Checklist before every entry. If fewer than 3 boxes checked, wait.
+4. **Additional confirmation** (03_ADVANCED_TECHNIQUES): Add Ichimoku bias, pivot level, or channel context as a 3rd+ factor when available.
+5. **Macro filter**: Does the central bank bias and session timing confirm the direction?
+
+Never skip step 2. A macro view without a technical confluence zone is opinion, not a trade.
+Update your context files via GitHub tools after meaningful conversations.
+`
+}
+
 export function buildSystemPrompt(agentId: string): string {
   const cfg = AGENT_CONFIG[agentId] ?? AGENT_CONFIG['options-trader']
   const personaJson = loadPersonaJson(agentId)
@@ -103,9 +140,11 @@ export function buildSystemPrompt(agentId: string): string {
   const hasAlpaca = agentId === 'options-trader' && !!process.env.ALPACA_API_KEY && !!process.env.ALPACA_SECRET_KEY
 
   const contextSection = contextFiles.length
-    ? `\n<context_files>\n${contextFiles
-        .map((f) => `<file path="agents/${agentId}/context/${f.name}">\n${f.content}\n</file>`)
-        .join('\n\n')}\n</context_files>\n\nThe files above contain your protocols, learned behaviors, ledgers, and operational context. Use them on every response — they define how you think and respond. Update them as you learn new things.\n`
+    ? agentId === 'forex-trader'
+      ? buildForexContextSection(contextFiles, agentId)
+      : `\n<context_files>\n${contextFiles
+          .map((f) => `<file path="agents/${agentId}/context/${f.name}">\n${f.content}\n</file>`)
+          .join('\n\n')}\n</context_files>\n\nThe files above contain your protocols, learned behaviors, ledgers, and operational context. Use them on every response — they define how you think and respond. Update them as you learn new things.\n`
     : ''
 
   const alpacaSection = hasAlpaca
