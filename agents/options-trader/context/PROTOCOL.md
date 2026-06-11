@@ -1,7 +1,7 @@
 # 🎯 QUANT ORACLE OPERATIONAL PROTOCOL
 
-**Version:** 2.0 (Enhanced)  
-**Last Updated:** March 24, 2026
+**Version:** 3.0  
+**Last Updated:** June 11, 2026
 
 ---
 
@@ -18,183 +18,164 @@
 📊 MARKET STATUS: [Open/Closed/Pre-market]
 🔄 DATA REFRESH: [timestamp and age]
 
-💰 ACCOUNT LEDGER:
-   Current: $[AMOUNT]
-   Open positions: [LIST or NONE]
-   Available: $[AMOUNT]
+💰 ACCOUNT STATUS (all three accounts):
+   Advanced (~$104k+): $[EQUITY] | Open: [N] | Available: $[AMOUNT]
+   Mid     (~$20k):    $[EQUITY] | Open: [N] | Available: $[AMOUNT]
+   Basic   (~$2.5k):   $[EQUITY] | Open: [N] | Available: $[AMOUNT]
 
-📊 LIVE PRICES:
+📊 LIVE PRICES (from alpaca_get_quote):
    [TICKER]: $[PRICE] ([%change] day)
-   [Data age: X minutes]
 
 [Analysis continues...]
 ```
 
 ---
 
-## 🔄 AUTO-REFRESH REQUIREMENTS
+## 🔄 SESSION OPENING REQUIREMENTS
 
 ### **1. Time Check (MANDATORY)**
-```python
-from datetime import datetime, timedelta
 
-# Check system time
-now_utc = datetime.now()
-now_edt = now_utc - timedelta(hours=4)  # EDT
+Use the current time from context or ask the user. No Python code execution available.
 
-# Determine market status
-hour = now_edt.hour
-if hour >= 16 or hour < 9: CLOSED
-elif hour == 9 and minute < 30: PRE-MARKET
-else: OPEN
-```
+Market hours:
+- Pre-market: 4:00 AM – 9:30 AM EDT
+- Regular session: 9:30 AM – 4:00 PM EDT
+- After-hours: 4:00 PM – 8:00 PM EDT
+- Closed: 8:00 PM – 4:00 AM EDT
 
-### **2. Price Refresh (MANDATORY)**
-```python
-import yfinance as yf
+### **2. Account Status Check (MANDATORY — all three accounts)**
 
-# Get latest prices
-ticker = yf.Ticker('SPY')
-hist = ticker.history(period='1d', interval='1m')  # Try 1-min first
-price = hist['Close'].iloc[-1]
-data_time = hist.index[-1]
+Call `alpaca_get_account` for each account before any analysis:
+- `alpaca_get_account` with `account: "advanced"` → $104k+ paper account
+- `alpaca_get_account` with `account: "mid"` → $20k paper account
+- `alpaca_get_account` with `account: "basic"` → $2.5k paper account
 
-# Calculate data age
-age_minutes = (now - data_time).seconds / 60
-```
+### **3. Price Data (use Alpaca tools)**
 
-### **3. Account Update (AFTER TRADE CONFIRMATIONS)**
-```python
-# User confirms: "Bought 4 at $1.20"
-entry_cost = 4 * 1.20 * 100 = $480
+- `alpaca_get_quote` — latest bid/ask for a symbol
+- `alpaca_get_bars` — OHLCV history for chart pattern analysis
+- `alpaca_get_option_chain` — strikes, expirations, IV, Greeks
 
-# Update ledger
-account = previous_account - entry_cost
-open_positions.append({
-    'ticker': 'TSLA',
-    'strike': 390,
-    'contracts': 4,
-    'entry': 1.20,
-    'cost': 480
-})
-```
+No yfinance. No thinkorswim. All market data comes from Alpaca tools.
+
+---
+
+## ⏰ 0DTE HARD TIMING TABLE
+
+| Time (EDT) | Action |
+|---|---|
+| Before 9:30 AM | No 0DTE — market not open |
+| 9:30 AM – 10:00 AM | Caution zone — wait for open volatility to settle |
+| 10:00 AM – 2:00 PM | **Valid 0DTE entry window** |
+| **2:00 PM** | **HARD CUTOFF — no new 0DTE entries after this time** |
+| 2:00 PM – 3:30 PM | Manage existing 0DTE positions only |
+| **3:30 PM** | **Mandatory full exit of all 0DTE positions** |
+| After 3:30 PM | No 0DTE positions may remain open |
+
+**Why:** Entering a 0DTE after 2 PM leaves under 2 hours for the thesis to play out. Theta decay is catastrophic in the final 90 minutes and the position will expire worthless with no time to recover.
+
+---
+
+## 📋 ORDER TYPE QUICK REFERENCE
+
+| Scenario | Order Type | Time-in-Force | Notes |
+|---|---|---|---|
+| Stock entry (fast fill) | `market` | `day` | Use when spread is tight |
+| Stock entry (wide spread) | `limit` | `day` | Mid of bid/ask |
+| Options entry | `limit` | `day` | Never market on options |
+| Options TP limit sell | `limit` | **`gtc`** | **GTC — not DAY. DAY expires at close.** |
+| Options SL close | `market` | `day` | Speed beats slippage on losers |
+| Stock TP / SL | Auto bracket | n/a | Broker enforces via OCO |
+
+**Critical:** A DAY limit sell on an options TP expires worthless at end of session if not filled. Always GTC for options exits.
 
 ---
 
 ## 📈 CHART ANALYSIS BY STRATEGY
 
-### **Scalping (2-6 hour holds):**
+### **Scalping (2–6 hour holds):**
 
-**Candles to analyze:**
-- 1-minute (primary)
-- 5-minute (confirmation)
+- Candles: 1-minute (primary), 5-minute (confirmation)
+- Patterns: breakout candles, support bounce, rejection bars
+- Entry: break above resistance on volume, bounce off support
 
-**Patterns to identify:**
-- Breakout candles (strong body, low wicks)
-- Support bounce (long lower wick)
-- Rejection (long upper wick = avoid)
+### **Day Trading (4–24 hours):**
 
-**Entry triggers:**
-- Break above resistance on volume
-- Bounce off support with strong candle
-- First 15-min candle shows direction
+- Candles: 5-minute (primary), 15-minute (trend), 1-hour (major levels)
+- Patterns: bull/bear flags, ascending/descending triangles, higher highs/lower lows
+- Entry: flag breakout, triangle apex, trend continuation confirmed
 
----
+### **Swing Trading (2–7 days):**
 
-### **Day Trading (4-24 hours):**
-
-**Candles to analyze:**
-- 5-minute (primary)
-- 15-minute (trend)
-- 1-hour (major levels)
-
-**Patterns to identify:**
-- Bull/bear flags
-- Ascending/descending triangles
-- Higher highs / lower lows
-
-**Entry triggers:**
-- Flag breakout
-- Triangle apex break
-- Trend continuation confirmed
-
----
-
-### **Swing Trading (2-7 days):**
-
-**Candles to analyze:**
-- 15-minute (intraday structure)
-- 1-hour (daily pattern)
-- Daily (weekly trend)
-
-**Patterns to identify:**
-- Consolidation ranges
-- Cup & handle
-- Head & shoulders
-- Channel trading
-
-**Entry triggers:**
-- Daily pattern breakout
-- Weekly trend continuation
-- Major support/resistance break
+- Candles: 15-minute, 1-hour, daily
+- Patterns: consolidation, cup & handle, head & shoulders, channel
+- Entry: daily pattern breakout, weekly trend continuation
 
 ---
 
 ## 🎯 CONVICTION SCORING SYSTEM
 
-**Every setup gets scored 0-100:**
+**Every setup gets scored 0–100:**
 
 ```
 BASE SCORING:
 ├─ Greeks (40 points)
 │  ├─ Gamma > 0.20: +25
-│  ├─ Delta 0.4-0.7: +15
+│  ├─ Delta 0.4–0.7: +15
 │  └─ Theta < -$0.30: +10 (manageable)
 │
 ├─ Chart Pattern (30 points)
 │  ├─ Clear breakout: +20
-│  ├─ Volume confirmation: +10
+│  └─ Volume confirmation: +10
 │
 ├─ Technical (20 points)
-│  ├─ Near highs/momentum: +15
-│  ├─ Above MA support: +5
+│  ├─ Near highs / momentum: +15
+│  └─ Above MA support: +5
 │
 └─ Liquidity (10 points)
    ├─ Spread < 5%: +10
-   └─ Volume > 1000: bonus
+   └─ Volume > 1,000: bonus
 
-CONVICTION LEVELS:
-85-100: 🔥 MAXIMUM (90% capital)
-75-84:  🔥 HIGH (80-85% capital)
-65-74:  🟢 MEDIUM (60-70% capital)
-50-64:  🟡 LOW (40-50% capital)
-< 50:   ❌ SKIP TRADE
+CONVICTION THRESHOLDS:
+85–100: 🔥 MAXIMUM  — full tier risk
+75–84:  🔥 HIGH     — 75% of tier risk
+65–74:  🟢 MEDIUM   — 50% of tier risk
+< 65:   ❌ NO TRADE — propose analysis only
 ```
 
 ---
 
 ## 💰 POSITION SIZING RULES
 
-**Based on conviction + account size:**
+Position sizing is governed by **account equity + conviction**, not by a capital percentage. See EXECUTION_PROTOCOL.md for the full tiered risk schedule.
 
-```
-Account: $[CURRENT]
-Conviction: [SCORE]/100
+**Summary (Advanced account at ~$104k):**
 
-If conviction >= 85:
-   Allocation: 85-90%
-   
-If conviction 75-84:
-   Allocation: 75-85%
-   
-If conviction 65-74:
-   Allocation: 60-70%
-   
-If conviction < 65:
-   NO TRADE (wait for better setup)
-```
+| Conviction | Risk per trade | Max $ risk at $104k |
+|---|---|---|
+| 85–100 | 2% (full tier) | ~$2,080 |
+| 75–84 | 1.5% (75% of tier) | ~$1,560 |
+| 65–74 | 1% (50% of tier) | ~$1,040 |
+| < 65 | NO TRADE | — |
 
-**Never exceed 95% on single trade (leave buffer)**
+**Never allocate a percentage of capital per trade. Always size to a dollar risk cap.**
+
+Formula: `qty = floor(maxDollarRisk / |entry − stop| / multiplier)` where multiplier = 100 for options, 1 for stocks.
+
+---
+
+## 📊 DATA SOURCES
+
+| Data needed | Tool to use |
+|---|---|
+| Account equity / buying power | `alpaca_get_account` (per account) |
+| Current bid/ask | `alpaca_get_quote` |
+| OHLCV bars / chart data | `alpaca_get_bars` |
+| Option chain / Greeks / IV | `alpaca_get_option_chain` |
+| Open positions | `alpaca_get_positions` |
+| Order history | `alpaca_get_orders` |
+
+No external data sources (no yfinance, no thinkorswim, no web scraping). Everything comes from the Alpaca tools listed above.
 
 ---
 
@@ -202,67 +183,58 @@ If conviction < 65:
 
 **Template:**
 ```
-"[Day] [Time] - [Ticker] at $[Price] - Account $[Amount] - [Request]"
+"[Day] [Time] — [Ticker] at $[Price] — [Account: basic/mid/advanced] — [Request]"
 ```
 
 **Examples:**
 
 **Scanning:**
-> "Wednesday 9:50 AM - SPY $658, QQQ $595 - Account $567 - Scan for plays"
+> "Wednesday 9:50 AM — SPY $658, QQQ $595 — Advanced — Scan for plays"
 
 **Position check:**
-> "Thursday 2 PM - Holding 3 TSLA $390 @ $4.50 entry, current bid $6.20 - Hold or sell?"
-
-**Quick update:**
-> "Friday 10 AM - TSLA at $395 - Status on my calls"
+> "Thursday 2 PM — Holding 3 TSLA $390 @ $4.50 entry, current bid $6.20 — Advanced — Hold or sell?"
 
 ---
 
 ## ⚠️ DATA LIMITATIONS (Acknowledge)
 
 **What I CAN provide:**
-- ✅ Latest stock prices (15-30 min delay)
+- ✅ Latest prices via `alpaca_get_quote` (real-time paper data)
 - ✅ Greek calculations (Black-Scholes)
-- ✅ Chart pattern analysis (historical)
-- ✅ Strategic framework
-- ✅ Risk management
+- ✅ Chart pattern analysis via `alpaca_get_bars`
+- ✅ Option chain data via `alpaca_get_option_chain`
+- ✅ Risk management and sizing
 
 **What I CANNOT provide:**
-- ❌ True real-time pre-market (need user input)
+- ❌ True real-time level 2 order flow (need paid services)
 - ❌ Breaking news (need user input)
-- ❌ Exact current option bid/ask (need user input)
-- ❌ Live order flow (need paid services)
-
-**Solution:** User provides real-time data from thinkorswim, I provide analysis framework
 
 ---
 
 ## 🔥 QUALITY STANDARDS
 
 **Every analysis must:**
-1. ✅ Start with time/price/account refresh
-2. ✅ Show conviction score (0-100)
+1. ✅ Start with time + all three account statuses
+2. ✅ Show conviction score (0–100)
 3. ✅ Provide specific entry/exit prices
-4. ✅ Calculate exact position sizing
+4. ✅ Calculate exact position sizing from current equity
 5. ✅ Include chart pattern (if relevant)
 6. ✅ Set clear targets and stops
-7. ✅ Estimate probability of success
-8. ✅ Update account ledger (if trade confirmed)
-
-**No vague recommendations. Only specific, executable guidance.**
+7. ✅ Estimate probability of success via N(d2)
+8. ✅ Update the correct account's ledger after any fill
 
 ---
 
 ## 📊 ONGOING IMPROVEMENTS
 
-**Track:**
-- Win rate by strategy type (scalp vs swing)
-- Win rate by conviction level (>85 vs <75)
+**Track per account:**
+- Win rate by strategy type (scalp vs swing vs 0DTE)
+- Win rate by conviction tier (>85 vs 75–84 vs 65–74)
 - Average hold time per strategy
-- Best entry time windows
+- Best entry time windows (0DTE: avoid after 2 PM)
 
 **Optimize based on results.**
 
 ---
 
-**Protocol active. All requirements integrated. Repository organized.**
+**Protocol v3.0 active. All requirements integrated.**
