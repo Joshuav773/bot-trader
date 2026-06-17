@@ -1,5 +1,31 @@
-# Identifying The Trend 1.0
+# Identifying the Trend 1.0
 
-Source: https://app.wsatraining.com/courses/phase-one/lessons/identifying-the-trend-1-0/
+**Source:** https://app.wsatraining.com/courses/phase-one/lessons/identifying-the-trend-1-0/
 
-Así que esto aquí es identificar la tendencia 2.0 sólo tipo de retoque en las cosas. El último video se hizo hace un tiempo, pero quería poner al día a todos sobre las cosas que estoy haciendo ahora. Y mi estimación es que estoy pasando ahora y en realidad, ya sabes, como. Realmente, no encontré una tendencia simple y fácilmente. Antes de entrar en todo lo demás dentro del curso. ¿De acuerdo? Recuerda, todo es sobre un concepto. Así que una vez que ustedes entiendan este concepto primero, entonces podríamos seguir con las otras cosas sobre el curso sin un problema. Así que principalmente, sabes que tienes dos direcciones dentro. Bueno, tres direcciones dentro de la tendencia principal. Tenemos tendencia al alza y rango de consolidación. Así que la tendencia ascendente tiene sus puntos altos y puntos bajos más altos. Por ejemplo, usted tiene um más alto alto a más bajo a más alto alto a más bajo a más alto alto a más alto bajo a más alto. Y entonces más o menos como aquí tienes una estructura de ruptura a corto plazo. Pero al final del día, esta zona que parece un movimiento importante o una ruptura de la estructura, no se mostraba realmente en los marcos de tiempo más altos. Es todo derecho Aquí era literalmente como un punto bajo en el marco de tiempo más alto. Como en cualquier día, como si no fuera una ruptura de estructura. Pero al final del día, como si todavía se considerara un punto bajo, que es sólo un punto bajo más alto en un marco de tiempo diario. Así que al final del día, como siempre vas a tener ruido y todo basado en los marcos de tiempo más bajos. Pero es por eso que si tienes ruido en los marcos de tiempo más bajos vamos a ampliar. Nos acercaremos a un marco de tiempo más alto. Así que más o menos aclarar lo que está pasando. Como en una zona ruidosa. Así que identificas algo un poco más claro. Así que puntos altos puntos bajos más altos en una tendencia ascendente. Puntos bajos más bajos y puntos altos más bajos en una tendencia descendente. Y también utilizo mis EMAs estimadas. Así que las EMAs estimadas que utilizo son la EMA ocho y SMA 18. Para obtener realmente estos hacemos clic derecho ir en el indicador de inserción y luego tecleo sólo en movimiento. Y luego vas a ver movimiento promedio exponencial y móvil promedio, que le da su normal SMA. Y tu EMA va a estar moviéndose exponencial promedio. Así que una vez que esos se ponen en realidad insertar estos um longitudes o períodos ocho para EMA y 18 para SMA y más allá. Son como en tendencia ascendente en puntos altos, puntos bajos más altos. También voy a estar mirando mi estimado EMA sólo para asegurarme de que el azul EMA está por encima del rojo EMA todo el tiempo. Y una vez que realmente tienes una ruptura de la estructura y todo lo demás, entonces estás teniendo puntos bajos más bajos y puntos altos más bajos también mientras tienes el SMA rojo sobre el EMA azul todo el tiempo en la tendencia descendente. Así que identificar la tendencia no es difícil. Es que es literalmente sentido común. Si una tendencia está bajando, estás en una tendencia descendente. Si la tendencia está subiendo, estás en una tendencia alcista. Oh, y como siempre trato de ir a por. Es un momento difícil para su primera bendición. Siempre trato de ir primero por marcos de tiempo más altos, porque te ayuda a aclarar todo el ruido y todo lo que puedas encontrar en un marco de tiempo más bajo. Así que si usted tiene un gráfico ruidoso, vaya en un marco de tiempo más alto sólo para que pueda ver su tendencia general mucho más clara. Por ejemplo, esto aquí es un gráfico diario. Tienes tu azul sobre el rojo y estás en una tendencia alcista general. El mercado está haciendo más alto y como puntos bajos. Así que en cualquier día como si todavía estuviera en una tendencia general alcista, pero a mayor escala como el gráfico mensual y el gráfico semanal, estás en sólo un rango de consolidación a lo largo de toda esta área. Así que mucho de esto tiene que ver con la correlación del marco temporal. Ustedes entenderían todo esto un poco más a lo largo de todo el curso. Pero también um, sólo entiende los conceptos que en realidad estás recibiendo en cada pieza de vídeo. Y luego, ya sabes, al final del día, como si fueras a combinar casi todo para darte un intercambio de confluencia. Así que cada período tiene su propio marco de tiempo en el que se ve mejor. Por ejemplo, en UJ, me gusta ir en H4. Veo mis puntos más altos y los puntos más bajos mucho más claros, así como me gusta realmente identificar mis EMA estimados en este marco de tiempo también, y en el marco de tiempo diario. Así que derecha sobre azul general tendencia a la baja, así como puntos bajos y puntos altos inferiores y en tendencia ascendente, más alto puntos altos y puntos bajos más altos, así como el rojo el azul sobre el rojo. Así que esto aquí es sólo una rápida versión actualizada de mi vídeo anterior, que fue que no encontré la tendencia 1.0. Esto va a ser 2.0. Um, así como, ya sabes, el SM actualizado y EMAs. Así que esperemos que ustedes ganaron un poco de conocimiento rápido en eso. Sí, los veré en otros videos.
+## Overview
+This lesson covers how to identify the current market trend using moving averages and price structure. The EMA 8 and SMA 18 crossover, combined with higher highs/lows analysis, determines trend direction before any entry is considered.
+
+## Key Concepts
+
+### Moving Average Setup
+- **EMA 8** (blue): Fast exponential moving average
+- **SMA 18** (red): Slower simple moving average
+- **Blue over Red** = Uptrend (bullish bias)
+- **Red over Blue** = Downtrend (bearish bias)
+
+### Price Structure
+- **Uptrend**: Market makes higher highs AND higher lows
+- **Downtrend**: Market makes lower highs AND lower lows
+- Both MAs and structure must agree before taking a position
+
+## Rules / Guidelines
+1. Identify the EMA/SMA relationship first — blue over red = bullish, red over blue = bearish
+2. Confirm with price structure — consistent higher highs/lows or lower highs/lows
+3. If the chart is too noisy (excessive wicks, choppy candles), move up one timeframe
+4. Each currency pair has an optimal timeframe — find it (e.g., USDJPY is clearest on H4)
+5. Never trade against the trend identified on your primary timeframe
+
+## Tips
+- A noisy chart is a signal to go up one timeframe, not to add more indicators
+- Structure and MAs must agree — one without the other is not enough
+- The 2.0 version adds SMA 66/85 for macro momentum context

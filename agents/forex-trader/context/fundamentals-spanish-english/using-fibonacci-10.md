@@ -1,5 +1,37 @@
 # Using Fibonacci 1.0
 
-Source: https://app.wsatraining.com/courses/phase-two/lessons/using-fibonacci-1-0/
+**Source:** https://app.wsatraining.com/courses/phase-two/lessons/using-fibonacci-1-0/
 
-En este video, vamos a estar hablando de retroceso Fibonacci y cómo se podría utilizar en su comercio todos los días. Así que el retroceso de Fibonacci es el nivel de retroceso que hace un mercado después de un gran movimiento, ya sea un gran movimiento hasta una tendencia alcista o una tendencia descendente. Que ese movimiento tiene que ser uno como un movimiento, como un movimiento, como un empujón. Prácticamente no puede ser un mercado consolidado. No es así como se puede utilizar esta herramienta justo aquí. Así que casi para llegar a la herramienta de retroceso Fibonacci, tienes que ir en su vista de trading y haga clic en este icono aquí. Va a estar justo aquí, el retroceso de Fibonacci. Así que haz clic en él. ¿Quieres abrirla? Aquí están los porcentajes, um, nivel de retroceso que voy a mostrarles cómo usar. Y permítanme mostrarles chicos, asegúrense de que tengan el mismo formato que yo. Así que haga clic derecho en él, haga clic en el formato y asegúrese de tener estos números aquí. Así que voy a dejar esta pantalla para unos 30. Y luego asegúrate de tener todas estas herramientas aquí que se han comprobado. Vale, así que ahora deberías estar bien. Los principales que no estaban ahí antes son creo que era 78.6, y 88.6 no fueron revisados, principalmente por lo que recuerdo. Entonces, ¿cómo usar esto aquí? Y cuando digo empuje, me refiero a uno como un empujón como ver cómo esto es una tendencia alcista. Y luego se retiró. Esta tendencia ascendente aquí habría sido como un empujón. Por el lado positivo. Estaba bajando entonces. Más o menos lo usarás así aquí. Como si cayera bien. Y volvió a subir. Así que esto es como un movimiento. Este es un movimiento. Esto podría ser como un movimiento. Um, esto de aquí, un movimiento. Así que, siempre tiene que ser un movimiento hacia lo que estás tratando de ver el nivel de retroceso. Así que cómo identificar realmente la herramienta de retroceso Fibonacci está básicamente en una tendencia ascendente. Lo haces desde el relativo bajo hasta el relativo alto que uno. Muévase aquí a la derecha en una tendencia descendente. Como por ejemplo aquí. Lo haces de lo alto a lo bajo. Y eso te va a dar el nivel de retroceso para este punto aquí bien. Así que los puntos principales en los que te enfocas hasta el nivel de retroceso, son algunos en los que realmente tienes que centrarte. Así que los puntos de retroceso mayor son 38.2. 61,8%. 78,6% y a veces 88,6%. Um, a veces en ciertas ocasiones, pero principalmente se centra en los 38.2 a 61.8, 78.6 y 88.6. Así que más o menos si un mercado. Se rechaza en la marca 38.2. Ahora déjame ir en una pantalla grande. Antes de empezar nada. Así que esto está bien verde. Esto también te va a dar una buena visión de ciertas cosas. Así que si el mercado está empujando hacia arriba a la derecha, y se remonta a 38.2, normalmente te da como un pico dramático hacia abajo. Es muy, muy duro, muy, muy fuerte, muy, muy volátil empuje de nuevo a la parte inferior derecha ya que sube a 61.8. Ese empujón es más lento. Así que es más agresivo hacia los niveles de retroceso más bajos en el mercado a medida que va. Hasta 78.6 es aún más lento. Así que aún más lento y 88.6 es justo más allá de lento. Es como un tipo a largo plazo. Pero el principal que es muy, muy agresivo es el 38.2. Si se remonta a 38.2 y va en la dirección opuesta, um, es un fuerte empuje. Así que vamos a tener cuidado con eso también. Um, una vez que se rompe la marca 38.2, el siguiente nivel de retroceso que usted debe ser De acuerdo, vamos, intentándolo. Así que permítanme mostrarles cómo usar esto ahora mismo. Así, por ejemplo, se ve esta tendencia alcista este fuerte empuje hacia el lado positivo. Así que lo que haría cuando todo es más o menos sacar sus herramientas de Fibonacci. Bajo a lo alto. Y ver dónde volvió el mercado. 38.2. ¿Qué pasó? Se disparó dramáticamente. Eso es en 38.2. Eso como te dije antes, ese es el punto principal que buscarás como un movimiento muy agresivo más allá de eso va a ser muy, muy lento. Si vuelves sobre ese 61.8 será un movimiento muy, muy lento. De vuelta al lado positivo, viendo que esto de aquí está en una tendencia ascendente, lo que significa que tienes niveles más altos bien. Otro ejemplo aquí sería digamos que si llevo de aquí arriba a abajo. Lo que pasó aquí en el mercado surgió. Dónde volver a rastrear ese 61.8. Eso es como el número dorado justo ahí. 61.8. Um, como puedes ver, tiro de nuevo a la parte baja. Muy, muy lento. No fue tan agresivo como esto de aquí. Pero lentamente se fue abajo creando un bajo bajo. Y usted podría utilizar esto en su estilo de comercio diario. Honestamente, siempre lo hago de alto a bajo. Vamos a ver cómo se mueve. Retraen hasta el 100% y luego bajan. Así que eso fue trágico. Viendo que esto de aquí también es resistencia. Así que podrías combinar esto con apoyo y resistencia también. Solo asegúrate de concentrarte en los números primarios. El 38.2, 61.8, 78.6 y 88.6 y usted podría detectar estos puntos de inversión en el mercado. Solo asegúrate de que estás haciendo todo correctamente. Asegúrese de que lo está haciendo realmente, um, señalando el alto y el bajo correctamente. Así que en realidad se pueden ver los puntos altos y los puntos bajos del mercado. Así que esto de aquí prácticamente se detuvo en 50%, 50%. En realidad no sucede demasiado a menudo. Um, probablemente todavía podría volver al revés hasta como 61.8 viendo que esto también está en una tendencia ascendente. Así que sé consciente de eso. Um, pero en general era cómo usar la herramienta Fibonacci y cómo utilizar las zonas de precios para su ventaja. Así que los veo en el siguiente video.
+## Overview
+Fibonacci retracement is used to identify Price Reversal Zones (PRZ) — areas where a counter-trend move is likely to stall and the main trend resumes. This lesson covers the basic setup and the four key reversal levels.
+
+## Key Concepts
+
+### Drawing Fibonacci
+- **Uptrend**: Draw from the relative **low to high** (0% at low, 100% at high)
+- **Downtrend**: Draw from the relative **high to low** (0% at high, 100% at low)
+- You are measuring the counter-trend retracement against the main impulse move
+
+### Key Fibonacci Levels
+| Level | Classification | Behavior |
+|-------|---------------|----------|
+| 23.6% | Continuation zone | Very shallow pullback — strong momentum, not a PRZ |
+| 38.2% | PRZ | Most aggressive, most volatile reversal zone |
+| 50.0% | Indecision | Neither PRZ nor continuation — unpredictable |
+| 61.8% | PRZ | Golden ratio — moderate, reliable reversal zone |
+| 78.6% | PRZ | Slower reversal — deep pullback still within structure |
+| 88.6% | PRZ | Very slow, very deep — structure still valid |
+
+> **Setup note:** Enable 78.6 and 88.6 in your Fibonacci settings — they are off by default in most platforms.
+
+## Rules / Guidelines
+1. Draw Fibonacci on the main impulse move — not on counter-trend legs
+2. The 50% level is NOT a PRZ — market can reverse there but it is not a reliable zone
+3. 38.2% is the most aggressive level — entries here carry higher risk but faster moves
+4. 61.8% (golden ratio) is the most commonly and reliably respected level
+5. Never use Fibonacci in isolation — confirm with an S/R level or a candlestick reversal pattern
+
+## Tips
+- Enable 78.6 and 88.6 in platform settings — these levels are critical for identifying deep pullbacks
+- A Fibonacci level that aligns with an S/R level = confluence = highest probability setup
+- 38.2% produces the fastest moves but also the highest rate of false reversals

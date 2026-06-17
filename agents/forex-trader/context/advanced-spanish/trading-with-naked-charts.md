@@ -2,4 +2,93 @@
 
 Source: https://app.wsatraining.com/courses/phase-four/lessons/trading-with-naked-charts/
 
-Bienvenidos al tercer video en la fase cuatro de la Academia Wall Street. En este video, vamos a estar cubriendo cómo leer gráficos desnudos sin indicadores en absoluto. Ahora hay tres tipos de velas alcistas, bajistas e indecisos. Voy a anotarlos aquí para ti. Como será importante recordar a medida que avancemos. Al leer gráficos desnudos, sólo tengo tres señales alcistas que utilizo para buscar, y tengo tres señales bajistas que uso y busco. Así que en esencia, hay tres señales para comprar y tres señales para vender. Voy a cubrir esas tres señales ahora para cada uno. Ahora, la primera señal para comprar que busco es conocida como una estrella matutina. Y lo opuesto a vender es conocido como una estrella de la noche. Ahora una estrella matutina. Es un patrón de candelabro alcista que consiste en tres velas que han demostrado las siguientes características. Número uno, la primera barra es un candelabro rojo grande. La segunda barra es una vela pequeña o sin cuerpo que se cierra por debajo de la primera barra roja. La última barra es una vela grande que se abre por encima de la segunda o media vela, y se cierra cerca del centro del cuerpo de las primeras barras. Encontré un ejemplo. Y Euro USD. Una estrella matutina había terminado aquí. Por las razones que hay. Había una gran vela bajista o grande vela roja que se había formado, seguida por una vela de indecisión con cuerpo estrecho o poco cuerpo. Seguido por una vela que cerró al menos el 50% en la primera vela. Esto de aquí es conocido como una estrella matutina. Habrías buscado oportunidades de compra aquí. Y en última instancia habrías cogido la tendencia de 1,0836. Todo el camino hasta alrededor del área 1.1022 antes de invertir. Así que volvamos al oro. Y la estrella de la noche es todo lo contrario. Va a ser un gran cuerpo verde. Seguido de una vela indecisión, seguido de una tercera vela que será alcista, o una vela roja que cierra por lo menos 50 a 60% en la primera vela. La segunda señal a comprar. Se conoce como una pinza. En el opuesto a la celda se conoce como una pinza superior. Entonces vamos a encontrar un ejemplo aquí. Ahora las pinzas superiores son patrones bajistas de inversión vistos en la parte superior de Uptrends. Y las pinzas inferiores son patrones de inversión alcista vistos en la parte inferior de Downtrends. Así que vamos a seguir adelante y ver si podemos encontrar algunos aquí. Este es un buen ejemplo. Aquí vemos una pinza de abajo. Ir desde el área 1050. Hasta el final. A la zona 1086. Antes de formar una pinza superior. Y va desde el área de ish 1086. Todo el camino hasta la zona de 1068 ish. Esos son conocidos como pinzas y pinzas. Ahora la tercera señal para comprar se conoce como un engullimiento. En la tercera señal para vender. Es conocido como un bajista engullidor. Ahora veamos si puedo encontrar un alcista engullidor para ti. Aquí hay un ejemplo. Esta vela de aquí se envuelve completamente. Ahora que es una vela alcista, va a envolver completamente la vela anterior. Habrías buscado una oportunidad de compra en la próxima vela, que habría sido justo alrededor del 1068 área, y usted lo habría seguido todo el camino hasta la zona de ish 1086. Habrías cerrado. Habrías visto que se formó una pinza superior. Así que ahora vas a buscar oportunidades de venta. Forma la pinza superior. Entras alrededor del área 1085. Usted lo sigue todo el camino hasta la zona de ish 1068 antes de formar una pinza inferior. Síguelo. Habrías salido una vez que formara la pinza superior. Pero en última instancia se nota que continúa. Déjame ver si puedo encontrar un patrón bajista para ti. Este es un buen ejemplo para ti. Esto de aquí. Esta vela roja es una vela bajista y se envuelve completamente. La vela anterior y lo que usted nota una vez que habría buscado oportunidades de venta en la próxima vela es que parece que va desde alrededor del área 1091 hasta abajo. Por el área de 1078. Y luego, en última instancia, se reduce a alrededor de la zona ish 1069. Así que ahí lo tienes. Muy simple de seguir. Tres señales para comprar. Tres señales para vender. Esta es una de las principales maneras en que comercio los mercados. Simplemente buscando una estrella matutina, una pinza en el fondo o un alcista envolvente para que las señales se compren. Y una estrella de la noche. Una pinza superior o un bajista envolvente para tres señales de venta. Eso completa el final de este video, y espero que esto te ayude a medida que avanzas e intentas esto en una cuenta demo. Primero, mira cómo funciona para ti. Póngase cómodo con el comercio de los mercados desnudo y luego recomiendo mudarse a una cuenta en vivo. Pero eso completa el video. El tercer video para la fase cuatro de la Academia Wall Street. Muchas gracias.
+## Overview
+
+Naked chart trading means reading the market using candlestick patterns alone — no indicators. There are three types of candles: **bullish**, **bearish**, and **indecision**. From these, six patterns form the complete signal set: three to buy, three to sell.
+
+---
+
+## The Three Candle Types
+
+| Type | Description |
+|---|---|
+| Bullish | Large green/white body; closes higher than it opened |
+| Bearish | Large red/black body; closes lower than it opened |
+| Indecision | Small or no body; long wicks on both sides |
+
+---
+
+## 3 Buy Signals
+
+### 1. Morning Star (Bullish Reversal)
+Forms at the bottom of a downtrend. Three-candle pattern:
+
+1. **Large bearish candle** — strong sell move
+2. **Indecision candle** — small or no body, closes below the first candle
+3. **Large bullish candle** — opens above the middle candle, closes at least 50% into the body of the first candle
+
+**Entry:** Look for buy opportunities after the third candle closes.
+
+### 2. Tweezer Bottom (Bullish Reversal)
+Forms at the bottom of a downtrend. Two or more candles with matching low wicks touching the same support level — the market attempted to push lower, failed, and reversed.
+
+**Entry:** Look for buy opportunities after the pattern forms at support.
+
+### 3. Bullish Engulfing
+A bullish candle that **completely wraps** the previous bearish candle — the body of the green candle is larger than the entire previous red candle.
+
+**Entry:** Enter on the next candle after the engulfing candle closes.
+
+---
+
+## 3 Sell Signals
+
+### 1. Evening Star (Bearish Reversal)
+The mirror of the Morning Star. Forms at the top of an uptrend. Three-candle pattern:
+
+1. **Large bullish candle** — strong buy move
+2. **Indecision candle** — small or no body
+3. **Large bearish candle** — closes at least 50–60% into the body of the first candle
+
+**Entry:** Look for sell opportunities after the third candle closes.
+
+### 2. Tweezer Top (Bearish Reversal)
+Forms at the top of an uptrend. Two or more candles with matching high wicks rejecting the same resistance level.
+
+**Entry:** Look for sell opportunities after the pattern forms at resistance.
+
+### 3. Bearish Engulfing
+A bearish candle that **completely wraps** the previous bullish candle.
+
+**Entry:** Enter short on the next candle after the engulfing candle closes.
+
+---
+
+## How to Use These Patterns
+
+These patterns are most powerful when they form at:
+- A confirmed support or resistance level
+- A supply or demand zone
+- A Fibonacci retracement level (38.2, 61.8, 78.6)
+- A trend line touch point
+
+A single pattern on its own is a signal. A pattern that aligns with a key structural level is a high-confidence trade.
+
+---
+
+## Progression: Demo First, Then Live
+
+Practice these patterns on a demo account before going live. Get comfortable identifying all six in real-time before committing capital.
+
+---
+
+## Key Rules Summary
+
+| Pattern | Direction | Key Characteristic |
+|---|---|---|
+| Morning Star | Buy | 3 candles; third closes 50%+ into first |
+| Tweezer Bottom | Buy | Matching low wicks at support |
+| Bullish Engulfing | Buy | Green candle fully wraps previous red |
+| Evening Star | Sell | 3 candles; third closes 50%+ into first |
+| Tweezer Top | Sell | Matching high wicks at resistance |
+| Bearish Engulfing | Sell | Red candle fully wraps previous green |

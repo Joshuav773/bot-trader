@@ -1,73 +1,41 @@
-# Additional Information
+# Additional Information — Sessions, Pairs & Risk Management
 
-Source: https://app.wsatraining.com/courses/phase-one/lessons/additional-information/
+**Source:** https://app.wsatraining.com/courses/phase-one/lessons/additional-information/
 
-Back to Course
-Phase One
-100% Complete
-Last activity on May 30, 2026 8:07 pm
-Identifying The Trend 1.0
-Moving Averages AKA I.T.T 2.0
-Support and Resistance
-Support and resistance 2.0
-Supply and demand
-Drawing Trendlines
-Drawing Trendlines 2.0
-Additional Information
-Save These and Print Them Out
-Phase One  Additional Information
-LESSON 8 OF 9
-Complete
-←
-Previous
-Next
-→
-Additional Information
-Quillan May 18, 2018
-Click To Subscribe To Future Lesson & Webinar Releases
+## Overview
+Key reference sheet covering trading sessions, which currencies are most active in each session, the main pairs to focus on, and core risk management rules from Quillan Black (Q Banks).
 
-What Session Does a Certain Currency Move?
+## Trading Sessions
 
-Main sessions you are looking to trade is around London and New York Session.
+| Session | Time (EST) | MT4 Time | Primary Currencies |
+|---------|-----------|----------|--------------------|
+| London | 3:00 AM | 10:00 | EUR, GBP |
+| New York | 8:00 AM | 15:00 | USD |
+| Asian | Overnight | — | JPY |
+| Sydney | Overnight | — | AUD |
 
-London Session = 3:00 AM EST or (10:00 MT4 TIME)
-New York Session = 8:00 AM EST or (15:00 MT4 TIME)
+Focus on **London and New York sessions** — these produce the highest volume and clearest moves.
 
-We focus on these sessions because London Session EUR and GBP pairs increase in volume causing pairs with that currency to increase in volatility. In New York Session USD pairs increase in volume causing pairs with that currency to increase in volatility.
+## Main Pairs to Focus On
 
-In what session does a certain currency move?
+- **EUR group**: EURUSD (very volatile), EURCAD, EURGBP, EURAUD
+- **USD group**: USDJPY (Q's main pair), USDCAD, AUDUSD, GBPUSD
+- **Commodity**: XAUUSD (Gold)
 
-NEW YORK SESSION – USD
-LONDON SESSION – EUR , GBP
-ASIAN SESSION – JPY
-SYDNEY SESSION – AUD
+## Risk Management
 
- 
+- **0.50 lot per $500** in account
+- **1.00 lot per $1,000** in account
+- Scale proportionally as account grows
 
-Main Pairs To Focus On
+## Rules / Guidelines
+1. Trade during the session where your pair's primary currency is most active
+2. **Master one pair completely** — jumping between pairs prevents pattern recognition and consistency
+3. Choose a pair that fits your schedule based on which session it is most volatile in
+4. Spread × lot size = the negative you start each trade with — factor this into entry decisions
+5. Smaller lot sizes require larger pip moves for meaningful profit; scale up responsibly
 
-EURUSD (Very Volatile) , EURCAD, EURGBP, EURAUD
-USDJPY (My Main Pair), USDCAD, AUDUSD, GBPUSD, XAUUSD (GOLD)
-
- 
-
-Helpful Notes
-spread x lot size = the amount you start off negative
-spread x lots size + commission = the amount you start off negative
-volume x micro-pips = profits
-Cues Risk Management – .50 Lot per $500 in your account , 1.00 Lot per $1000 in your account …… etc (disclaimer)
-FOCUS AND MASTER ONE PAIR. WHY ? YOU CAN MASTER THAT ONE PAIR AND MAKE PROFIT FROM THAT ONE PAIR EVERY DAY FOR THE REST OF YOUR LIFE. JUMPING FROM PAIR TO PAIR ISNT GOING TO HELP YOU WITH BEING CONSISTENT AND BE ABLE TO CATCH MAJOR MOVES FROM A PAIR. CHOOSE A PAIR THAT SUITES YOUR LIFESTYLE WITH THE TIMES THAT THE PAIR IS THE MOST VOLATILE (SESSIONS).
-Keep in mind that the smaller your volume the more you are going to want to stay in the market to see some substantial amount of profits. Higher volume means that you will be seeing a larger amount of profits in a smaller amount of pip gain. Once you learn how to manage you risk then you can definitely take advantage of this.
-34 Comments
-Collapse Comments
-Leave a Comment!
- Subscribe 
-You are logged in as Joshua | Log out
-
-
-
-
-{}
-[+]
-34 COMMENTS
-Oldest
+## Tips
+- USDJPY is Q's primary pair — active during both Asian and New York sessions
+- Consistency on one pair beats occasional wins on many pairs every time
+- As your account grows, scale lot size proportionally — never jump ahead of your edge

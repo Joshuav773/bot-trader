@@ -1,5 +1,6 @@
 import { useState, memo } from 'react'
 import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import type { Message } from '../types'
 import { agents } from '../agents'
 
@@ -49,7 +50,7 @@ function MessageBubbleInner({ message, streaming }: Props) {
 
         <div className="text-[14px] leading-[1.7] text-text">
           <div className="prose-agent">
-            <Markdown>{message.content}</Markdown>
+            <Markdown remarkPlugins={[remarkGfm]}>{message.content}</Markdown>
             {streaming && <span className="inline-block w-[2px] h-[1em] bg-blue-400 animate-pulse align-text-bottom ml-0.5" />}
           </div>
         </div>

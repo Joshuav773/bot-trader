@@ -2,4 +2,82 @@
 
 Source: https://app.wsatraining.com/courses/phase-four/lessons/using-channels-to-catch-breakouts/
 
-En este segmento de vídeo de la Academia Wall Street, voy a estar cubriendo cómo crear un canal y cómo utilizar ese canal para atrapar potenciales fugas. Así que para empezar, hay tres tipos diferentes de canales a buscar en el mercado. El primer tipo de canal se llama un canal ascendente. O puedes referirte a él como un canal ascendente. El segundo tipo de canal se llama un canal descendente. Y usted puede referirse a él como un canal hacia abajo. Y el tercer tipo de canal a buscar se llama simplemente un canal lateral. Y aquí es donde el precio está simplemente variando. Así que para fines de demostración, tengo a Silver en un gráfico por hora, y he visto tres canales ascendentes que resultaron en grandes rupturas. El primero está aquí. La segunda está aquí. Y la tercera está aquí. Muy bien, así que si nos acercamos. A esta área de aquí. Vamos a seguir adelante y fingir que nada de esta acción de precios. Ha tenido lugar. Así que vamos a estar aquí. Ahora cuando creo mis líneas de tendencia. Usé los cuerpos y las mechas. La mayoría de las veces uso el Wix, pero también usaré los cuerpos. Ahora nunca lo haré. Utilice tanto como una mecha y un cuerpo para crear una línea de tendencia. Pero usaré todas las mechas o todos los cuerpos. Así que si todos ustedes saben sobre líneas de tendencia. Usted sabrá que dos puntos crean una línea de tendencia y tres puntos lo confirman. Así que vamos a seguir adelante. Y crear una línea de tendencia. Y te darás cuenta. Que podemos ir un punto aquí. Un punto aquí, que realmente habría creado nuestra línea de tendencia. Así que vamos a seguir adelante y crearlo. Y luego te darás cuenta. Ese precio toca de nuevo, justo aquí, otra vez. De nuevo, aquí y así sucesivamente. Así que tocó esa línea de tendencia varias veces. Pero después de tocar la tercera vez, eso habría confirmado nuestra línea de tendencia. Así que aquí mismo habría empezado otra. Ese habría sido nuestro segundo punto. Así que eso realmente crearía la línea de tendencia. Y entonces notarán que este tercer punto aquí habría confirmado nuestra línea de tendencia. Ahora esto de aquí se considera un canal. Sin embargo, hay una herramienta en TradingView que puedes usar para crear ese mismo canal. Está justo debajo del canal paralelo. Así que usando esos mismos puntos. Voy a crear ese canal. Así que esto aquí es conocido como un canal ascendente porque es alcista. Ahora cuando los canales de intercambio, vamos a utilizar la parte superior del canal. Cuando es alcista actuar como resistencia, y vamos a utilizar el fondo para actuar como apoyo. Lo mismo pasa cuando estamos intercambiando canales descendentes y canales laterales. Así que aquí. De nuevo, este punto habría creado nuestra línea de tendencia. Este punto lo habría confirmado. Así que vamos a centrarnos desde este punto en. Así que notamos que este punto aquí, la parte superior de nuestra línea de tendencia. La parte superior del canal no es sólo. Actúa como resistencia, pero nuestra línea de tendencia también está confirmada. ¿Y el precio hace qué? Se invierte justo aquí. Los malos de la cima del canal bajan. Y aquí es donde realmente tenemos una fuga. Y el precio va todo el camino de 13 a 853. Entre 14 y 23 años. Así que ese habría sido el primer canal. Ahora, el segundo canal habría estado aquí. Y una vez más tenemos uno, dos, tres puntos que habrían confirmado nuestra línea de tendencia. Y uno dos puntos justo aquí que lo habría creado. En los primeros 1 o 2 puntos que habrían creado nuestra línea de tendencia. El tercer punto aquí lo habría confirmado. Así que voy a seguir adelante y usar. La herramienta de canal paralelo de nuevo para crear ese canal. Así que la parte inferior del canal actúa como soporte. Como notamos aquí. El precio se invierte y rebota aquí y aquí también. La parte superior actúa como resistencia. Y aquí es donde realmente atrapamos nuestra fuga. Notamos que el precio estaciona desde 13 alrededor de la zona de 13 830 ish hasta aproximadamente 14 110. Así que ese habría sido nuestro segundo canal ascendente. Nuestra tercera habría estado aquí. Notamos múltiples mechas aquí donde podríamos crear una línea de tendencia. Y luego en la parte superior también. Así que voy a seguir adelante y utilizar la herramienta de canal paralelo. Para crearlo. ¿Y entonces qué notamos? Atrapamos nuestra fuga aquí mismo. Ahora la ruptura va de aproximadamente 14 a 80 ish área, todo el camino hasta alrededor del 13, ocho, 64 área. Ahora, como tengo estos canales ascendentes creados, lo que quiero hacer es si ya han visto el video. Pivot punto estándar que creé. Sabrán de lo que hablo cuando use terminología y saque este indicador. Pero para las fugas así es como mido cuánto tiempo quiero mantener esa orden abierta después de que atrape la fuga. Así que voy a seguir adelante e ir a los indicadores. Voy a tirar hacia arriba punto pivote estándar. Oh, ya lo he hecho subir. Déjame encontrar mis tres canales. Discúlpate. Errores técnicos con TradingView. Posiblemente errores de usuario. Así que en esta primera fuga, yo habría estado buscando el objetivo desde que era una ruptura alcista, Yo habría estado buscando para apuntar este punto de pivote aquí. Que nos damos cuenta de que golpeó. En el segundo canal ascendente. Una vez más, ya que era alcista, habría estado buscando el objetivo del punto de pivote. Y la única razón por la que estoy apuntando al punto de pivote es porque ese es el más cercano. Línea en cuanto al uso de resistencia de soporte o puntos pivote que, um. Sabes, esta ruptura va en el área del punto de pivote. Por eso lo habría apuntado. Te daré un ejemplo aquí mismo. Um, el precio era uh, tuvo una ruptura bajista. Así que aquí mismo habría buscado no sólo el punto de pivote sino el primer nivel de apoyo. Porque de nuevo, si hubieras visto el video en punto pivote estándar, um, recordarías que dije que un punto pivote es un área donde el precio puede cambiar de alcista a bajista y bajista a alcista, y sólo te da una idea que no siempre es necesariamente lo que sucede. Pero ese punto de pivote te da una idea de dónde puede suceder. Um, por ejemplo, se verá aquí fue todo el camino hasta el punto de pivote y luego volvió aquí abajo, sin embargo, no sólo estalló. Pero alcanzó el punto de pivote y rompió a través de dos niveles de soporte. Así que así es como apunto donde voy a ir. Y por lo que sabes, cuánto tiempo voy a mantener mi orden abierta. Cuando atrape estas fugas. Muy bien, así que tengo un canal descendente para arriba en oro. Todo el mundo sabe que me encanta intercambiar oro. Y a veces voy a crear estos canales sólo para darme una idea de, de dónde el precio se extiende y donde puede estallar. Ahora, si quieres crear un canal correctamente, entonces crearás dos líneas de tendencia una que será actuar como apoyo, uno que actúe como resistencia, y tienen que ser líneas de tendencia que se confirmen. A veces me sentaré allí y tomaré la herramienta de canal paralelo. Y yo iría así. Ya sabes, algo así. Sólo para darme una idea de dónde va el precio y dónde puede estallar. Así que esta área de aquí. Habría sido un área en la que habría buscado precio para salir. Y lo hizo. Déjame ver. Sabes, de nuevo, aquí mismo, habría creado uno. Algo que va así. Este habría sido un buen canal lateral. Y no tienen una herramienta para un canal lateral. Así que solo tienes que usar dos elevaciones horizontales. Usted notará que en el canal lateral, el precio era de rango y luego estalló aquí desde alrededor del área 1235 hasta aproximadamente 1262 por casi 300 pips. Y literalmente puedes hacer esto todo el día. Algunos de ellos serían más pequeños, no necesariamente los que yo tomaría, pero. Puedes hacer algo así. Ya sabes, y atrapar esa fuga justo ahí. Justo aquí, probablemente crearía un canal lateral. Y de nuevo, el precio eventualmente va a tener una ruptura. Ya sea por encima o debajo de este canal. Por lo que justo allí sería un buen canal lateral. Pero esto le da una idea de cómo intercambiar canales y cómo utilizar los canales para atrapar potenciales fugas. Espero que este video ayude, espero. Ya sabes, a lo largo de tu viaje comercial. Puedes usar estos canales para encontrar y atrapar fugas. Um, he cogido una tonelada de ellos. Um, esta es, ya sabes, una de mis principales estrategias de ruptura que uso. Um, algo muy simple. Eso no es complicado en absoluto. Que básicamente cualquiera puede usar si entiendes cómo dibujar líneas de tendencia y como trazarlas. Pero muchas gracias. Y espero con interés el próximo video de la Academia Wall Street. Que tengas un buen día.
+## Overview
+
+Channels are two parallel trend lines that define where price is ranging. When price breaks out of a channel, it often delivers large pip moves. This technique is about identifying channels early, confirming them, and positioning for the breakout.
+
+---
+
+## Three Channel Types
+
+| Channel | Direction | Description |
+|---|---|---|
+| Ascending | Upward slope | Higher highs and higher lows; top = resistance, bottom = support |
+| Descending | Downward slope | Lower highs and lower lows; top = resistance, bottom = support |
+| Lateral (Sideways) | Flat | Price ranging between horizontal support and resistance |
+
+---
+
+## Drawing a Channel
+
+### Trend Line Rules
+- **Two points create a trend line; three points confirm it**
+- Use either wicks OR candle bodies — never mix them in the same line
+- Most of the time, draw from wicks; bodies are acceptable when wicks are inconsistent
+
+### Steps
+1. Identify two price rejection points on the same side (two highs or two lows)
+2. Draw the first trend line through those points
+3. Use the **Parallel Channel** tool (TradingView) to mirror the line on the other side
+4. Wait for a third touch to confirm the channel
+
+### Channel Boundaries
+- **Top of channel** → acts as resistance
+- **Bottom of channel** → acts as support
+- Trade reversals inside the channel; trade breakouts when price exits
+
+---
+
+## Catching the Breakout
+
+A breakout occurs when price closes outside the channel with momentum. Signals to watch for:
+- Price tests the top/bottom of the channel multiple times, building pressure
+- A strong candle closes cleanly outside the boundary
+- Volume or momentum accelerates on the break
+
+### Lateral Channel Breakout
+Draw two horizontal lines at the range's support and resistance. Price will eventually break above or below. Enter in the direction of the break.
+
+---
+
+## Targeting Breakouts with Pivot Points
+
+After a breakout, use **pivot point levels** to define your profit target:
+
+- **Bullish breakout from ascending channel:** target the nearest pivot point or R1 above
+- **Bearish breakout from descending channel:** target the nearest pivot point or S1 below
+- If price reaches the pivot and breaks through, the next support/resistance level becomes the new target
+
+This removes guesswork on how long to hold the trade.
+
+---
+
+## Practical Example (Silver, H1)
+
+Three ascending channels were identified. In each case:
+1. Channel was drawn with 2 points, confirmed on the 3rd touch
+2. Price rode the bottom of the channel as support, reversed at the top
+3. Breakout occurred — the move from channel to first pivot target yielded 200–400 pips
+
+---
+
+## Key Rules Summary
+
+| Rule | Detail |
+|---|---|
+| Confirmation | 3 touches confirm a trend line |
+| Drawing style | Wicks OR bodies — never mixed |
+| Tool | Parallel Channel (TradingView) |
+| Breakout entry | After price closes outside the channel |
+| Profit target | Nearest pivot point in the breakout direction |
+| Best combo | Channels + Pivot Points |

@@ -177,23 +177,7 @@ Never enter on 5M alone without H4 alignment.
 
 ---
 
-## 14. Strategy Evolution Summary (v1.0 → RAW)
-
-| Version | Key Addition |
-|---------|-------------|
-| 1.0 | Core: Wicks, S/R, fibs, confluence concept |
-| 2.0 | Supply/Demand zones added, ECN order types |
-| 2.5 | Harmonic patterns (Bat/Gartley) integrated |
-| 2.9 | Multi-TF alignment, session filters emphasized |
-| 3.0 | Refined entry confirmation, candle close rules |
-| XXX | Advanced live examples, tick precision |
-| 30.0 | US30-specific application, volatility sizing |
-| Tick by Tick | Granular entry timing, spread management |
-| RAW | Unfiltered real-trade breakdown of all rules |
-
----
-
-## 15. Quick Checklist Before Every Trade
+## 14. Quick Checklist Before Every Trade
 
 - [ ] Higher TF trend direction identified
 - [ ] At least 2 confluence factors present at entry zone

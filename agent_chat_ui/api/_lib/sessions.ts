@@ -63,7 +63,7 @@ async function redisCreate(session: Session): Promise<void> {
 async function redisGet(id: string): Promise<Session | undefined> {
   const client = await redisClient()
   const raw = await client.hGet(REDIS_HASH, id)
-  if (!raw) return undefined
+  if (typeof raw !== 'string') return undefined
   try {
     return JSON.parse(raw) as Session
   } catch {

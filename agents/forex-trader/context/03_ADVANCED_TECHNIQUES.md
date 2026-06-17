@@ -138,13 +138,3 @@ Always combine Ichimoku with at least one other tool (Donchian, Pivot Points, or
 ### Key Insight
 > The more times price touches a channel boundary, the stronger the eventual breakout. A 3-touch channel boundary breaking is a high-conviction signal.
 
----
-
-## Quick Confluence Checklist — Phase 4 Additions
-
-When adding Phase 4 tools to a Confluence Trade:
-- [ ] Ichimoku cloud confirms bias direction (price above/below cloud)
-- [ ] Donchian channel not at extreme (avoid chasing breakouts already extended)
-- [ ] Naked chart pattern present at entry zone (engulfing, star, or tweezer)
-- [ ] Pivot S1/R1 aligns with or is near entry/target zone
-- [ ] No channel boundary directly opposing the trade direction

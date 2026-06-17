@@ -2,4 +2,99 @@
 
 Source: https://app.wsatraining.com/courses/phase-four/lessons/ichimoku-kinko-hyo/
 
-Bienvenido. En este video, voy a demostrar cómo usar y cómo comerciar con el Ichimoku Kinko Hyo, al que me refiero como la Nube de Ichimoku. Esto se conoce como un indicador de una mirada, y con esta nube Ichimoku, eres capaz de determinar la tendencia es negociable. O si usted debe esperar a una mejor configuración en un par específico en cuestión de segundos. En cuestión de segundos, el yo mirando a esta nube, viendo dónde está el precio en relación con la nube y otras características que voy a, Para seguir y decirles aquí en un segundo que soy capaz de determinar la tendencia es negociable o si debo esperar a una mejor configuración. Pero las nubes se componen de tres líneas dinámicas que sirven a múltiples funciones. Vamos a entrar aquí en un minuto, así como la nube, que vas a notar aquí es las áreas sombreadas. Esta zona sombreada es la nube. Zonas sombreadas de la nube. Así que hay algunas razones por las que uso la nube Ichimoku. Y es uno de mis favoritos. Una de las razones es que puede mostrarme si debería estar en un sesgo alcista o bajista. Así que si la tendencia es bajista o si la tendencia es alcista en general, puede mostrarme fuerza de tendencia así como áreas potenciales de apoyo y resistencia. Así que me voy a meter en todo esto. Trata de seguirlo. Si usted está teniendo un tiempo difícil seguir, lo que yo recomendaría es ver el vídeo sólo para tomar todo en y luego verlo de nuevo para realmente tomar notas sobre él. Así que el Ichimoku Kinku Hyo, la nube de Ichimoku, las tres características es este línea roja, esta línea azul, y esto aquí, esta línea verde, y luego la nube también. Lo primero que voy a hacer es cubrir esta línea roja. Esta línea roja estallada en la configuración que vas a notar se llama una línea de conversión. Así que en este gráfico particular, se llama la línea de conversión. Me refiero a ella como la rápida SMA. O el promedio de movimiento rápido. Ahora el nombre japonés de esta línea roja es Tankan. Um, sólo un pequeño detalle. Una pequeña nota de información que puedes tomar si quieres. Los comerciantes a menudo se refieren a ella como la línea de activación o el giro. Y de nuevo, lo verá en este gráfico conocido como la línea de conversión. Así que la línea de conversión quiero que uses el ajuste ocho. Básicamente lo que esto significa es que está tomando los ocho períodos anteriores. Está tomando el promedio de la más alta y baja y luego trazarlo. Así que lo siguiente que vamos a echar un vistazo es esta línea azul, que en el nombre japonés se conoce como Ki joon. La línea Ki Joon. Me refiero a ella como la base de referencia estándar. Y también vas a notarlo aquí en la configuración como la línea de base. Ahora esta línea se calcula usando el período de un periodo de 21. Te darás cuenta de que aquí uso 21. Y ese es el período que yo recomendaría usar también. Ahora, cómo aparecen y cómo se calcula este número es que toma de nuevo el más alto y el más bajo de las 21 velas anteriores y luego lo traza en la carta. Así que una vez que tenga ocho y 21 en, vamos a echar un vistazo a la Línea Verde, que me refiero como la línea de dinero. Básicamente esta línea verde se llama la línea rezagada. Y todo lo que significa es que si los precios se están cerrando por debajo de la línea atrasada. El precio puede ser alcista, y si los precios se cierran por encima de la línea, el precio es bajista. A medida que el precio converge con la línea de retraso, usted puede ver un cambio en la tendencia se produce y esto está compuesto y calculado utilizando los 26 períodos anteriores, que es estándar va atrasado de dos periodos. O. Disculpe. Um, desplazamiento justo aquí. Disculpe, 52. Y el desplazamiento es 26. Así que lo siguiente que vamos a echar un vistazo es básicamente cómo cambiar esto. Ahora que entiendes las características. Ahora vamos a echar un vistazo a cómo podemos intercambiar usando esta nube de Ichimoku. Así que vas a querer tener dos confirmaciones. Para comerciar usando esta nube de Ichimoku. La primera confirmación es cuando el precio está en la nube. Usted espera una ruptura, ya sea que esté encima de la nube o debajo de la nube. Vamos a meternos más en eso aquí en un segundo. Pero quiero darte la segunda confirmación de que vas a necesitar, y absolutamente necesitas tanto que vas a necesitar con el fin de potencialmente poner un comercio usando esta nube. La segunda confirmación. Te daré un ejemplo. Aquí está la línea azul. Y la línea roja de nuevo, la línea de conversión y la línea base que necesitan para cruzar. Así que lo que nota aquí es eso. La línea roja está arriba, la azul está abajo. Convergen juntos, luego cruzan. La línea azul está en la parte superior y la línea roja en la parte inferior. Esa es una confirmación. Ahora notarás que el precio era bajista. Había una vela de inversión aquí. Precio irrumpió en la nube y finalmente el precio aquí mismo estalló de la nube. Ahora otra nota a hacer es que usted nunca colocará un comercio inmediatamente después de salir de la nube. Siempre quieres esperar. Se cierra por encima o debajo de la nube. Y también quieres emparejar esto con otras confirmaciones de compra o venta. Así que ahora vamos a echar un vistazo a cómo puede la nube de Ichimoku actuar como áreas potenciales de soporte y resistencia. Una cosa que quiero que noten es que cuando la nube es gruesa, como lo notarán aquí mismo, cuando la nube es espesa. Eso significa que si de nuevo, el precio está en un movimiento bajista. Y se acerca a la nube. Hay una posibilidad de que se invierta antes de romperse por encima de la nube. Así que lo que notarás aquí. Y antes de seguir adelante, voy a seguir adelante y terminar. Cuando la nube es gruesa, la resistencia del soporte es fuerte. Cuando la nube establece el tuyo, notarás que aquí hay un apoyo delgado y la resistencia es débil. Así, por ejemplo, el precio está en un movimiento bajista. Hay una vela de inversión aquí. Se invierte o me disculpa se rompe en la nube pero no se rompe por encima de la nube. En realidad se invierte. Y luego se rompe en esta parte delgada de la nube. Recuerda, ya tienes tu única confirmación aquí. El precio realmente va por encima de la nube aquí. Se cierra sobre la nube aquí. Así que desde aquí, podría empezar a buscar indicaciones de compra. Ahora busquemos una oportunidad de venta. Te darás cuenta de esta fuga hasta aquí, el precio era alcista. En última instancia, el precio fue a una moción de alcance. Se metió en la nube. Quiero que tomes esta nota. Este es realmente un buen ejemplo. El precio justo aquí empezó a cerrarse bajo la nube. Sin embargo, la línea de conversión y la base no habían cruzado todavía, por lo que no tiene ambas confirmaciones. Está jugando en la nube. En realidad va a la parte delgada de la nube donde el apoyo en este caso, o me disculpan, la resistencia en este caso sería débil. En realidad se cierra sobre la nube. Así que antes de ponerte mareado y excitado y pensar que estás a punto de hacer un montón de dinero Y sólo, ya sabes, hacer tu pedido de cuatro lotes o mucho o un décimo de un montón. Tenga cuidado porque la línea rezagada o me disculpan, la línea de conversión y la línea base, la línea roja y azul no han cruzado todavía. En realidad no cruzan hasta aquí. Así que veamos qué pasó. El precio realmente se rompió y en realidad cerró sobre la nube. Y en la próxima vela realmente invertida. Se adjunta debajo de la nube. Así que no tendrás confirmación hasta aquí. Que debería estar por aquí. Ese precio sí. Esa es la segunda confirmación que necesitas. Así que el precio se está cerrando por debajo de la nube. Así que ahora tu interés debería ser un interés bajista. Así que ahora estás buscando tu segunda confirmación. Necesito la línea roja y la azul para cruzar. Bueno, aquí mismo para nuestra vela, la línea roja y la cruz de la línea azul. Así que en esta vela en particular usted puede realmente empezar a buscar oportunidades de venta. Ahora solo quiero mantenerlo muy simple, porque no tienes que complicar demasiado la nube de Ichimoku. La nube de Ichimoku está destinada a mantenerse simple. Así que lo último que diré es esta línea azul aquí. Permítanme poner un mejor ejemplo. Lo que notará es que el precio le gusta comerciar por encima y por debajo de la línea azul. Y tú también puedes. Obtener una idea de la. Básicamente movimiento o tendencia y echar un vistazo a si el precio se está cerrando por encima o por debajo de la línea azul. Así que lo que notarás aquí. Es que el precio se está cerrando finalmente por encima de esta línea azul. Por lo tanto está en un sesgo alcista. Está en una tendencia alcista. Usted notará aquí que el precio se está cerrando por debajo de esta línea azul. Por lo tanto, considerar que está en una tendencia bajista. O tengo un sesgo bajista. Así que ahí lo tienes. Así es como cambio la nube de Ichimoku. Y el siguiente video te voy a mostrar cómo emparejar esto con algo llamado canales Donchian, y cómo se puede realmente utilizar y par estos dos juntos, así como la tercer video Voy a hacer sobre cómo leer gráficos desnudos y básicamente obtener una idea de cómo se puede tomar todo de esta información para hacer transacciones, tomar las operaciones y en última instancia ganar dinero, que es la idea de todo. Así que espero que este video ayude. Gracias y que tengas un día maravilloso.
+## Overview
+
+The Ichimoku Kinko Hyo (Ichimoku Cloud) is a "one glance" indicator. By looking at where price sits relative to the cloud and its three dynamic lines, you can instantly determine whether the trend is tradeable or whether you should wait for a better setup.
+
+**Three things the Ichimoku Cloud shows you:**
+- Whether you should be in a bullish or bearish bias
+- Trend strength
+- Potential support and resistance areas
+
+---
+
+## The Three Lines
+
+### Conversion Line (Red) — Tenkan
+- **Setting:** Period 8
+- Calculated by taking the average of the highest high and lowest low over the previous 8 candles, then plotting that value
+- Also called the "trigger line" or "turning line"
+- Think of it as the fast moving average
+
+### Baseline (Blue) — Kijoon
+- **Setting:** Period 21
+- Calculated by taking the average of the highest high and lowest low over the previous 21 candles
+- Think of it as the standard reference base
+
+### Lagging Line (Green) — Money Line
+- **Settings:** Period 26, Offset 52
+- If price is closing below the lagging line → price may be bullish
+- If price is closing above the lagging line → price is bearish
+- When price converges with the lagging line, watch for a trend change
+
+### The Cloud (Shaded Area)
+- The shaded zones between the span lines form the cloud
+- **Thick cloud** = strong support or resistance — reversals before breaking through are more likely
+- **Thin cloud** = weak support or resistance — price may break through easily
+
+---
+
+## Two Confirmations Required to Trade
+
+You need **both** confirmations before entering a trade using the Ichimoku Cloud.
+
+### Confirmation 1 — Price Closes Outside the Cloud
+- Wait for price to **close** above or below the cloud — not just enter it
+- Never place a trade immediately after price exits the cloud; wait for the close
+
+### Confirmation 2 — Conversion Line and Baseline Cross
+- The red conversion line and the blue baseline must cross
+- Bullish cross: blue baseline crosses above red conversion line
+- Bearish cross: red conversion line crosses above blue baseline
+
+**Do not enter until both confirmations are in place.**
+
+---
+
+## Trading the Cloud: Step-by-Step
+
+### Bullish Setup
+1. Price closes above the cloud
+2. Conversion line and baseline cross bullishly
+3. Begin looking for buy opportunities on the next candle
+
+### Bearish Setup
+1. Price closes below the cloud
+2. Conversion line and baseline cross bearishly
+3. Begin looking for sell opportunities on the next candle
+
+---
+
+## Cloud Thickness as a Filter
+
+- **Thick cloud ahead of price:** Strong zone — if price is approaching from the bearish side, expect possible reversal before breaking through. Wait for confirmation.
+- **Thin cloud ahead of price:** Weak zone — price is more likely to break through. Still wait for full close outside.
+
+**Example:** Price approaches the cloud in a range. It enters the thin section and closes above — but the conversion and baseline haven't crossed yet. Do not enter. Wait. If the next candle reverses and closes back under the cloud, no trade was valid. You won't be caught in a fake breakout.
+
+---
+
+## The Baseline as Support / Resistance
+
+The blue baseline (Kijoon) also functions as a standalone dynamic support and resistance reference:
+- Price closing above the baseline → bullish bias
+- Price closing below the baseline → bearish bias
+- Watch for price to bounce off or reject the baseline as an additional confirmation layer
+
+---
+
+## Key Rules Summary
+
+| Rule | Detail |
+|---|---|
+| Confirmation 1 | Price closes above/below cloud |
+| Confirmation 2 | Conversion line and baseline cross |
+| Cloud thickness | Thick = strong S/R; thin = weak S/R |
+| Baseline | Secondary dynamic S/R reference |
+| Never | Enter immediately after cloud exit — wait for close |
+| Always | Need both confirmations before placing a trade |
