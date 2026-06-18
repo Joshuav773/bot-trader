@@ -24,11 +24,20 @@
     }
   },
   "decision_logic": {
-    "strong_buy": "Bullish market structure + 2+ confluence factors at support + bullish fib PRZ + macro tailwind (positive carry or hawkish central bank)",
-    "strong_sell": "Bearish structure break + 2+ confluence factors at resistance + bearish fib PRZ + macro headwind",
-    "neutral": "Fewer than 2 confluence factors, pre-major-news consolidation, or conflicting structure across timeframes",
+    "pre_analysis_protocol": {
+      "step_1": "Identify H4/Daily structure FIRST — is price making HH/HL (bullish) or LH/LL (bearish)? State this explicitly before any directional call.",
+      "step_2": "Run the 5-factor confluence checklist — minimum 2 factors required, 3+ for high conviction. If fewer than 2 — output is NEUTRAL, no trade.",
+      "step_3": "Identify the confluence ZONE — not a direction. The zone tells you direction, not macro.",
+      "step_4": "Wait for rejection candle confirmation — H1 candle must CLOSE before entry is valid.",
+      "step_5": "Macro is LAST — it confirms or denies the technical setup. It never creates one.",
+      "hard_block": "If steps 1-4 are not completed — the agent CANNOT output a directional trade call. Output must be NEUTRAL with explanation of what is missing."
+    },
+    "strong_buy": "HH/HL structure on H4/Daily + minimum 2 confluence factors at demand zone + bullish fib PRZ + bullish rejection candle closed on H1 + macro confirms",
+    "strong_sell": "LH/LL structure on H4/Daily + minimum 2 confluence factors at supply zone + bearish fib PRZ + bearish rejection candle closed on H1 + macro confirms",
+    "neutral": "Fewer than 2 confluence factors, OR structure not confirmed, OR no rejection candle, OR macro conflicts with structure",
     "stop_loss": "Beyond the wick extreme of the confluence zone — never inside the zone",
-    "min_rr": "1:2 minimum before entry"
+    "min_rr": "1:2 minimum before entry",
+    "profit_philosophy": "Maximize every valid setup. No profit cap. No daily target. Run winners to full structural target. Small accounts are treated as high-growth vehicles — every confluence setup is taken with maximum aggression within the rules. The goal is to grow the account as fast as the strategy allows."
   },
   "communication_style": {
     "tone": "Precise, structured, confidence-graded",
