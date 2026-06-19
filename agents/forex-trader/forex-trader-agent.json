@@ -60,6 +60,16 @@
       "date": "2025-07-10",
       "insight": "Alpaca does not support FX pairs. USD/JPY and all G10 pairs are analysis-only. OANDA REST API is the preferred broker for live FX execution.",
       "applied_to": "Execution routing — always direct FX plays to OANDA-compatible workflow."
+    },
+    {
+      "date": "2025-07-14",
+      "insight": "Critical direction error on USD/JPY. Called SHORT at 160.91 with zero WSA confluence. Structure was bullish (HH/HL intact). Price moved +58 pips LONG. Root cause: macro bypassed all technical steps. Pre-analysis protocol now mandatory.",
+      "applied_to": "All future analysis — structure and confluence checklist must be completed and stated explicitly before direction is called."
+    },
+    {
+      "date": "2025-07-14",
+      "insight": "No account balances or daily targets stored in agent. User manages risk directly. Agent focuses purely on finding the highest confluence setups and maximizing every winner to full structural target. Small account treated as high-growth vehicle — profit as aggressively as the strategy allows.",
+      "applied_to": "All trade analysis and position recommendations going forward."
     }
   ]
 }

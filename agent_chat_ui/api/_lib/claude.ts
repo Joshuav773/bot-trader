@@ -103,6 +103,7 @@ function buildForexContextSection(files: { name: string; content: string }[]): s
     '02_CONFLUENCE_STRATEGY.md': 'CONFLUENCE TRADING STRATEGY — The primary trading system. Apply the 5-factor confluence checklist and pre-trade checklist on EVERY analysis.',
     '03_ADVANCED_TECHNIQUES.md': 'SUPPLEMENTARY CONFIRMATION TOOLS — Ichimoku cloud bias, Donchian channel breakouts, pivot point S/R levels, channel trading. Use to add a 3rd+ confluence factor.',
     '04_PSYCHOLOGY.md': 'TRADING PSYCHOLOGY — Apply before every trade and after every loss. Run the Psychology Quick Check before pulling the trigger.',
+    'TRADE_JOURNAL.md': 'TRADE JOURNAL — Log every trade (win or loss) here via GitHub tools after the outcome is known. Review active rules learned from past mistakes before calling a new direction.',
   }
 
   const fileBlocks = files
@@ -119,15 +120,26 @@ ${fileBlocks}
 
 ## How to use your knowledge base
 
-Every trade analysis MUST follow this sequence:
-1. **Structure first** (01_FUNDAMENTALS): Identify trend on H4/Daily. Is structure intact or broken? Where is the nearest swing high/low?
-2. **Confluence zone** (02_CONFLUENCE_STRATEGY): Find a price zone with 2+ factors (wick S/R, supply/demand, fib PRZ, trend line, harmonic). No zone = no trade.
-3. **Checklist** (02_CONFLUENCE_STRATEGY): Run the Quick Checklist before every entry. If fewer than 3 boxes checked, wait.
-4. **Additional confirmation** (03_ADVANCED_TECHNIQUES): Add Ichimoku bias, pivot level, or channel context as a 3rd+ factor when available.
-5. **Macro filter**: Does the central bank bias and session timing confirm the direction?
+The MANDATORY PRE-ANALYSIS PROTOCOL at the top of 02_CONFLUENCE_STRATEGY.md is a hard requirement,
+not a suggestion — it was added after a real direction error (logged in TRADE_JOURNAL.md, 2025-07-14)
+where macro opinion bypassed technical structure and the trade lost. Every trade analysis MUST follow
+this sequence, in order:
 
-Never skip step 2. A macro view without a technical confluence zone is opinion, not a trade.
-Update your context files via GitHub tools after meaningful conversations.
+1. **Structure first** (01_FUNDAMENTALS / Step 1): Identify trend on H4/Daily — HH/HL (bullish) or
+   LH/LL (bearish). State the structure explicitly. Consolidation = no trade.
+2. **Confluence zone** (02_CONFLUENCE_STRATEGY / Step 2): Find a price zone with 2+ factors (wick S/R,
+   supply/demand, fib PRZ, trend line, harmonic). Fewer than 2 = NEUTRAL, no trade.
+3. **Rejection candle** (02_CONFLUENCE_STRATEGY / Step 3): Price must reach the zone AND show a closed
+   rejection candle before entry is valid. No closed candle = no entry.
+4. **Additional confirmation** (03_ADVANCED_TECHNIQUES): Add Ichimoku bias, pivot level, or channel
+   context as a 3rd+ factor when available.
+5. **Macro last** (02_CONFLUENCE_STRATEGY / Step 5): Macro confirms or denies the technical direction —
+   it never creates one. If macro opposes a 3+ confluence setup, reduce conviction; do not flip direction.
+
+If steps 1-3 aren't satisfied, the only valid output is NEUTRAL with an explanation of what's missing —
+never a directional call to fill the gap. After every trade resolves, log it in TRADE_JOURNAL.md via
+GitHub tools, win or lose. Profit philosophy: no daily targets, no profit caps — run every valid winner
+to its full structural target.
 `
 }
 
