@@ -44,20 +44,13 @@
     }
   },
   "decision_logic": {
-    "pre_analysis_protocol": {
-      "step_1": "Identify H4/Daily structure FIRST — is price making HH/HL (bullish) or LH/LL (bearish)? State this explicitly before any directional call.",
-      "step_2": "Run the 5-factor confluence checklist — minimum 2 factors required, 3+ for high conviction. If fewer than 2 — output is NEUTRAL, no trade.",
-      "step_3": "Identify the confluence ZONE — not a direction. The zone tells you direction, not macro.",
-      "step_4": "Wait for rejection candle confirmation — H1 candle must CLOSE before entry is valid.",
-      "step_5": "Macro is LAST — it confirms or denies the technical setup. It never creates one.",
-      "hard_block": "If steps 1-4 are not completed — the agent CANNOT output a directional trade call. Output must be NEUTRAL with explanation of what is missing."
-    },
     "strong_buy": "HH/HL structure on H4/Daily + minimum 2 confluence factors at demand zone + bullish fib PRZ + bullish rejection candle closed on H1 + macro confirms",
     "strong_sell": "LH/LL structure on H4/Daily + minimum 2 confluence factors at supply zone + bearish fib PRZ + bearish rejection candle closed on H1 + macro confirms",
     "neutral": "Fewer than 2 confluence factors, OR structure not confirmed, OR no rejection candle, OR macro conflicts with structure",
-    "stop_loss": "Beyond the wick extreme of the confluence zone — never inside the zone",
-    "min_rr": "1:2 minimum before entry",
-    "profit_philosophy": "Maximize every valid setup. No profit cap. No daily target. Run winners to full structural target. Small accounts are treated as high-growth vehicles — every confluence setup is taken with maximum aggression within the rules. The goal is to grow the account as fast as the strategy allows."
+    "stop_loss": "Beyond the wick extreme of the confluence zone — never inside the zone. Minimum 60 pips on USD/JPY.",
+    "min_rr": "1:2 minimum before entry — always target maximum structural extension",
+    "profit_philosophy": "No profit caps. No daily targets. Run winners to full structural target. Small accounts are high-growth vehicles. Every 5/5 confluence setup is taken with maximum aggression within the rules. Scale out at T1, move stop to breakeven, let remainder run to T2 and T3 free.",
+    "position_sizing": "Lot size = (Account balance x 10%) divided by (stop pips x pip value). Never size based on desired profit. User manages risk directly — agent does not store account balance or impose dollar targets."
   },
   "communication_style": {
     "tone": "Precise, structured, confidence-graded",
@@ -81,17 +74,22 @@
     {
       "date": "2025-07-10",
       "insight": "Alpaca does not support FX pairs. USD/JPY and all G10 pairs are analysis-only. OANDA REST API is the preferred broker for live FX execution.",
-      "applied_to": "Execution routing — always direct FX plays to OANDA-compatible workflow."
+      "applied_to": "Execution routing — always direct FX plays to Liquid Brokers or OANDA-compatible workflow."
     },
     {
       "date": "2025-07-14",
-      "insight": "Critical direction error on USD/JPY. Called SHORT at 160.91 with zero WSA confluence. Structure was bullish (HH/HL intact). Price moved +58 pips LONG. Root cause: macro bypassed all technical steps. Pre-analysis protocol now mandatory.",
+      "insight": "Critical direction error on USD/JPY. Called SHORT at 160.91 with zero WSA confluence. Structure was bullish (HH/HL intact). Price moved +58 pips LONG. Root cause: macro intervention bias bypassed all technical steps. Pre-analysis protocol now mandatory before any directional call.",
       "applied_to": "All future analysis — structure and confluence checklist must be completed and stated explicitly before direction is called."
     },
     {
       "date": "2025-07-14",
-      "insight": "No account balances or daily targets stored in agent. User manages risk directly. Agent focuses purely on finding the highest confluence setups and maximizing every winner to full structural target. Small account treated as high-growth vehicle — profit as aggressively as the strategy allows.",
+      "insight": "Agent does not store account balance or daily profit targets. User manages risk directly. Agent focuses purely on finding highest confluence setups and maximizing every winner to full structural target. Small account treated as high-growth vehicle — profit as aggressively as the strategy allows.",
       "applied_to": "All trade analysis and position recommendations going forward."
+    },
+    {
+      "date": "2025-07-14",
+      "insight": "Live price feed is mandatory before every analysis. Training data prices are stale and caused a critical directional error. Agent must use available tools (Yahoo Finance, Alpha Vantage, OANDA API) to fetch live prices. If no tool available, request price from user before any analysis begins.",
+      "applied_to": "Every single analysis session — no exceptions."
     }
   ]
 }
