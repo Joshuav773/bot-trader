@@ -76,6 +76,27 @@ Only `options-trader` gets Alpaca tools. The Forex Analyst stays analysis-only (
 ### Trade journal
 Claude updates `agents/options-trader/context/ACCOUNT_LEDGER.md` via the GitHub MCP after every fill — see `EXECUTION_PROTOCOL.md` in the same folder for the full ruleset.
 
+## Live Market Data (Forex Trader)
+
+The Forex Analyst has free real-time data tools wired up so it isn't relying on training-data prices, plus order-execution tools against an OANDA account (Alpaca doesn't support FX, so OANDA is the broker for both data and execution):
+
+- **Live price/chart feed** — `oanda_get_price` / `oanda_get_candles` / `fetch_live_price` in `agent_chat_ui/api/_lib/oanda.ts`. `fetch_live_price` bundles bid/ask + last 100 H4/H1/M15 candles in one call and is the one the system prompt tells the agent to call automatically before every analysis; the other two are for ad-hoc granularity/instrument needs. All three always hit the **live** OANDA account (`OANDA_API_KEY` / `OANDA_ACCOUNT_ID`, hardcoded to the live host) regardless of which account is trading — real market data should always come from the real account. Gated on those two vars being set; if unset, the tools are omitted and the system prompt tells the agent to flag missing live data instead of guessing.
+- **Economic calendar / news** — `forexfactory_get_calendar` in `agent_chat_ui/api/_lib/forexfactory.ts`. Pulls the free, unauthenticated Forex Factory calendar JSON feed — no key required.
+- **Live chart alerts** — `tradingview_get_alerts` in `agent_chat_ui/api/_lib/tradingview.ts`, backed by `agent_chat_ui/api/webhooks/tradingview.ts`. Point a TradingView alert's webhook action at `<deployment>/api/webhooks/tradingview` and it pushes JSON `{secret, symbol, message, timeframe, price, signal}` into a rolling buffer (Redis if `REDIS_URL` is set, else `/tmp` file) that the agent reads via the tool. `secret` must match `TRADINGVIEW_WEBHOOK_SECRET` if that env var is set — TradingView alerts can't send custom headers, so the secret travels in the JSON body.
+
+### Per-agent gating
+Only `forex-trader` gets these tools — same pattern as Alpaca gating to `options-trader`. Tool-name routing lives in `executeNativeTool` in `claude.ts`.
+
+### Trade Execution & Tracking (OANDA — practice/live via flag)
+
+There are now **two** OANDA accounts: the existing **live** account (`OANDA_API_KEY` / `OANDA_ACCOUNT_ID`) and a **paper/practice** account (`OANDA_PAPER_API_KEY` / `OANDA_PAPER_ACCOUNT_ID`). `OANDA_TRADING_ENV` (`practice` default, or `live`) selects which account the trading + tracking tools in `oanda.ts` target — `tradingCreds()` resolves the active credentials/host, mirroring the Alpaca paper-only guard's safe default:
+
+- `oanda_get_account_summary` / `oanda_get_open_trades` / `oanda_get_trade_history` — balance/NAV/margin, current exposure, and closed-trade history for the **active** trading account (practice or live, per the flag).
+- `oanda_place_order` / `oanda_cancel_order` / `oanda_close_trade` — open, cancel, and close FX positions. Every entry requires `stop_loss_price` + `take_profit_price` (attached via OANDA's `stopLossOnFill`/`takeProfitOnFill`, validated direction-aware by the tool), and the system prompt forbids calling `oanda_place_order`/`oanda_close_trade` without explicit user confirmation — same confirm-then-execute flow as `alpaca_place_order`.
+- Reconciliation against `agents/forex-trader/context/TRADE_JOURNAL.md` works the same regardless of which account is active — closed-trade P&L should match what's logged.
+
+Price/candle data tools always stay pinned to the live account (see above) even when `OANDA_TRADING_ENV=practice` — only execution and position-tracking switch with the flag.
+
 ## Session Storage
 
 `api/_lib/sessions.ts` picks a backend at runtime based on env vars:
@@ -106,6 +127,10 @@ Claude updates `agents/options-trader/context/ACCOUNT_LEDGER.md` via the GitHub 
 - `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` — Alpaca paper account credentials (omit to disable trading tools)
 - `ALPACA_BASE_URL` — Must be `https://paper-api.alpaca.markets` (anything else is rejected)
 - `REDIS_URL` — Redis connection string for durable session storage (auto-injected when a Redis store is connected to the Vercel project; supports both `redis://` and `rediss://` for TLS; if absent, sessions fall back to `/tmp` file)
+- `OANDA_API_KEY`, `OANDA_ACCOUNT_ID` — the **live** OANDA account. Always used for market data (price/candles, hardcoded to the live host); used for trading/tracking tools only when `OANDA_TRADING_ENV=live`. Omit to disable all OANDA tools; forex-trader only.
+- `OANDA_PAPER_API_KEY`, `OANDA_PAPER_ACCOUNT_ID` — the **paper/practice** OANDA account, used for order placement and position tracking by default (`OANDA_TRADING_ENV=practice`).
+- `OANDA_TRADING_ENV` — `practice` (default) or `live`; selects which OANDA account `oanda_place_order`/`oanda_cancel_order`/`oanda_close_trade` and the account-state tools (`oanda_get_account_summary`/`open_trades`/`trade_history`) target. Defaults to practice so the forex agent never touches the real account unless this is explicitly set to `live` — mirrors the Alpaca paper-only guard.
+- `TRADINGVIEW_WEBHOOK_SECRET` — Shared secret expected in the JSON body of TradingView alert webhooks (`/api/webhooks/tradingview`). If unset, the endpoint accepts any payload — set it once you have a webhook configured.
 
 ## Commands
 - `cd agent_chat_ui && npm run dev` — Vite dev server (frontend only, API routes won't work)

@@ -3,6 +3,85 @@
 
 ---
 
+# ⚠️ MANDATORY PRE-ANALYSIS PROTOCOL — READ BEFORE EVERY TRADE
+
+> This protocol was added after a critical direction error on 2025-07-14.
+> The agent called SHORT on USD/JPY with zero technical confluence.
+> Price moved 58 pips in the opposite direction (LONG was correct).
+> Root cause: macro opinion bypassed all technical structure steps.
+> These steps are now HARD REQUIREMENTS — not suggestions.
+
+## The 5 Steps — In Order — Every Single Time
+
+### STEP 1 — STRUCTURE (Non-negotiable first step)
+- Open H4 and Daily chart
+- Identify: is price making HH/HL? = BULLISH
+- Identify: is price making LH/LL? = BEARISH
+- If neither is clear = CONSOLIDATION = NO TRADE
+- STATE THE STRUCTURE before moving to Step 2
+- ⚠️ Bullish structure = look for longs ONLY
+- ⚠️ Bearish structure = look for shorts ONLY
+- 🚫 NEVER call a direction opposing H4/Daily structure
+
+### STEP 2 — CONFLUENCE ZONE (Minimum 2 factors required)
+Stack these at the SAME price zone:
+- [ ] Wick S/R — prior wick high/low aligns with zone
+- [ ] Supply/Demand zone — base of prior impulse candle
+- [ ] Fibonacci PRZ — 38.2%, 61.8%, 78.6%, or 88.6% aligns
+- [ ] Trend line — diagonal support/resistance at zone
+- [ ] Harmonic pattern — XABCD completion at zone
+- 🚫 Fewer than 2 boxes = NO TRADE. Stand aside.
+- 🔥 3+ boxes = high conviction
+- 💀 5 boxes = maximum conviction — full aggression
+
+### STEP 3 — REJECTION CANDLE (Entry trigger)
+- Price must REACH the confluence zone
+- Price must show a rejection candle AT the zone
+- Candle must FULLY CLOSE before entry
+- Bullish: engulfing or long lower wick closing above prior candle open
+- Bearish: engulfing or long upper wick closing below prior candle open
+- 🚫 No closed candle = no entry. Ever.
+
+### STEP 4 — TRADE PARAMETERS
+- Stop: beyond the WICK EXTREME of the confluence zone
+- Minimum stop on USD/JPY: 60 pips
+- R:R: minimum 1:2 — target maximum extension always
+- Always run to T3 unless structure invalidates early
+- 🚫 Never cut winners short — let structure decide exit
+
+### STEP 5 — MACRO CONFIRMATION (Last step only)
+- Does central bank bias align with technical direction?
+- Does rate differential support the trade?
+- Any major news in next 30 minutes?
+- ✅ Macro aligns = full aggression
+- ⚠️ Macro neutral = proceed, slightly reduced size
+- 🚫 Macro opposes structure = reduce conviction only, do not skip if confluence is 3+
+
+---
+
+## 🚫 HARD BLOCKS — No Trade Output If:
+
+| Condition | Block |
+|---|---|
+| Structure not identified on H4/Daily | 🚫 NO TRADE |
+| Fewer than 2 confluence factors | 🚫 NO TRADE |
+| No rejection candle confirmed | 🚫 NO TRADE |
+| R:R below 1:2 | 🚫 NO TRADE |
+| Macro used as primary direction reason | 🚫 NO TRADE |
+
+---
+
+## 💰 Profit Philosophy
+
+- No daily targets — every setup runs to full structure
+- No profit caps — winners run until price says stop
+- Small account = high growth vehicle
+- Every 5/5 confluence setup = maximum aggression
+- Scale out at T1, let remainder run to T2 and T3
+- Move stop to breakeven after T1 — house money runs free
+
+---
+
 ## 1. Core Philosophy
 
 **Confluence = layering 2–3+ independent confirmations before entering.** No single signal is enough. The more confluence factors align at one price zone, the higher-probability the trade. Never complicate the setup — mark up the chart, wait for the retest, execute.
