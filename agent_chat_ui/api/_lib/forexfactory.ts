@@ -1,0 +1,107 @@
+import type Anthropic from '@anthropic-ai/sdk'
+
+// ── Free economic calendar feed ─────────────────────────────────────────
+// Forex Factory doesn't publish an official free API, but its calendar widget pulls from
+// a public, unauthenticated JSON feed (nfs.faireconomy.media) that's widely used by the
+// retail trading community for exactly this purpose. No key required.
+
+const FEED_BASE = 'https://nfs.faireconomy.media'
+
+interface CalendarEvent {
+  title: string
+  country: string
+  date: string
+  impact: string
+  forecast: string
+  previous: string
+}
+
+async function fetchCalendar(week: 'this' | 'next'): Promise<CalendarEvent[]> {
+  const url = `${FEED_BASE}/ff_calendar_${week}week.json`
+  const res = await fetch(url, { headers: { accept: 'application/json' } })
+  const text = await res.text()
+  if (!res.ok) {
+    throw new Error(`Forex Factory feed ${res.status}: ${text}`)
+  }
+  try {
+    return JSON.parse(text) as CalendarEvent[]
+  } catch {
+    throw new Error('Forex Factory feed returned non-JSON payload')
+  }
+}
+
+// ── Tool schemas ─────────────────────────────────────────────────────────
+
+export const FOREXFACTORY_TOOLS: Anthropic.Tool[] = [
+  {
+    name: 'forexfactory_get_calendar',
+    description:
+      'Get the macro economic calendar (NFP, CPI, FOMC, GDP, central bank decisions, etc.) for this week or ' +
+      'next week. Use this as the macro-trigger input for the macro filter step — never to override a ' +
+      'technical setup, only to confirm or flag risk around upcoming high-impact events.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        week: {
+          type: 'string',
+          enum: ['this', 'next'],
+          description: 'Which week to fetch. Defaults to "this".',
+        },
+        currency: {
+          type: 'string',
+          description: 'Optional 3-letter currency filter, e.g. "USD" or "JPY". Matches the event\'s country/currency code.',
+        },
+        min_impact: {
+          type: 'string',
+          enum: ['low', 'medium', 'high'],
+          description: 'Optional minimum impact filter — returns only events at or above this level.',
+        },
+      },
+      required: [],
+    },
+  },
+]
+
+const IMPACT_RANK: Record<string, number> = { low: 1, medium: 2, high: 3 }
+
+// ── Tool execution ───────────────────────────────────────────────────────
+
+export interface ToolResult {
+  content: string
+  is_error?: boolean
+}
+
+export async function executeForexFactoryTool(name: string, input: Record<string, unknown>): Promise<ToolResult> {
+  try {
+    switch (name) {
+      case 'forexfactory_get_calendar': {
+        const week = (input.week as 'this' | 'next') ?? 'this'
+        const currency = input.currency ? String(input.currency).toUpperCase() : undefined
+        const minImpact = input.min_impact ? IMPACT_RANK[String(input.min_impact).toLowerCase()] : undefined
+
+        let events = await fetchCalendar(week)
+        if (currency) {
+          events = events.filter((e) => e.country?.toUpperCase() === currency)
+        }
+        if (minImpact !== undefined) {
+          events = events.filter((e) => (IMPACT_RANK[e.impact?.toLowerCase()] ?? 0) >= minImpact)
+        }
+        return { content: JSON.stringify(events, null, 2) }
+      }
+      default:
+        return { content: `Unknown Forex Factory tool: ${name}`, is_error: true }
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { content: `Forex Factory error: ${message}`, is_error: true }
+  }
+}
+
+// ── Per-agent tool gating ────────────────────────────────────────────────
+
+const FOREXFACTORY_AGENTS = new Set(['forex-trader'])
+
+export function getForexFactoryTools(agentId: string): Anthropic.Tool[] | undefined {
+  if (!FOREXFACTORY_AGENTS.has(agentId)) return undefined
+  return FOREXFACTORY_TOOLS
+}

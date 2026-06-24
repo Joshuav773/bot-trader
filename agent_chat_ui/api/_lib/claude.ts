@@ -6,6 +6,9 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
 import type { Session, DisplayMessage } from './sessions.js'
 import { saveSession } from './sessions.js'
 import { getAlpacaTools, executeAlpacaTool } from './alpaca.js'
+import { getOandaTools, executeOandaTool } from './oanda.js'
+import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js'
+import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -148,6 +151,7 @@ export function buildSystemPrompt(agentId: string): string {
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
   const hasAlpaca = agentId === 'options-trader' && !!process.env.ALPACA_API_KEY && !!process.env.ALPACA_SECRET_KEY
+  const hasOanda = agentId === 'forex-trader' && !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
 
   const contextSection = contextFiles.length
     ? agentId === 'forex-trader'
@@ -177,6 +181,50 @@ This is paper money. Treat it like real money. The discipline you build now is t
 `
     : ''
 
+  const oandaTradingEnv = (process.env.OANDA_TRADING_ENV === 'live' ? 'live' : 'practice') as 'live' | 'practice'
+  const hasOandaTrading = hasOanda && (
+    oandaTradingEnv === 'live'
+      ? !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
+      : !!process.env.OANDA_PAPER_API_KEY && !!process.env.OANDA_PAPER_ACCOUNT_ID
+  )
+
+  const forexLiveDataSection =
+    agentId === 'forex-trader'
+      ? `
+## Live Market Data
+
+You have free, real-time data tools — use them on every analysis instead of relying on memorized or training-data prices. Price/candle data always comes from the user's single, real OANDA account (live, not a demo) and is read-only regardless of where order placement is targeted:
+
+${hasOanda ? '- `fetch_live_price` — call this AUTOMATICALLY before every single analysis, no need to ask first (read-only). Returns current bid/ask plus the last 100 H4, H1, and M15 candles for a pair in one call — the live broker feed, same data as the chart. This is your default first move on any new pair question.\n- `oanda_get_price` / `oanda_get_candles` — same account, for when you need a different granularity/instrument set than the bundled fetch_live_price call.' : '- OANDA tools are NOT currently configured (missing OANDA_API_KEY / OANDA_ACCOUNT_ID) — flag to the user that live price/candle data is unavailable rather than guessing prices.'}
+- \`forexfactory_get_calendar\` — the macro economic calendar (NFP, CPI, FOMC, GDP, central bank decisions). Call this for the Macro Filter step — it confirms or denies a technical setup, it never creates one. Always check for high-impact events before sizing a trade near a release.
+- \`tradingview_get_alerts\` — recent alerts pushed from the user's TradingView charts via webhook (pattern breaks, indicator crosses, price levels). Treat these as an extra confluence input alongside your own structure analysis, not a standalone signal.
+
+Call these tools proactively whenever you need current price, chart structure, upcoming macro risk, or chart-side triggers — do not ask the user to paste prices or news when you can fetch them yourself.
+
+${hasOandaTrading ? `## Trade Execution (OANDA — ${oandaTradingEnv.toUpperCase()} account)
+
+You have order-placement tools targeting the **${oandaTradingEnv.toUpperCase()}** OANDA account (selected by \`OANDA_TRADING_ENV\`, defaults to practice). ${oandaTradingEnv === 'live' ? '**This is real money — treat every order with full seriousness.**' : 'This is a risk-free practice account, but treat it like real money so the discipline carries over.'}
+
+- \`oanda_get_account_summary\` — balance, NAV, unrealized P&L, margin. Check before sizing a trade.
+- \`oanda_get_open_trades\` — current exposure across all open trades on the ${oandaTradingEnv} account.
+- \`oanda_get_trade_history\` — closed trades with realized P&L (pips, result).
+- \`oanda_place_order\` / \`oanda_cancel_order\` / \`oanda_close_trade\` — open, cancel, and close positions.
+
+**HARD RULE**: You must never call \`oanda_place_order\` (or \`oanda_close_trade\`) without **explicit user confirmation** of the trade ticket. The flow is always:
+1. Run the full confluence framework and reach a directional call (or NEUTRAL)
+2. Propose the trade in plain text — instrument, direction, entry, stop, target, rationale
+3. Wait for the user to say yes / approve / go / place it
+4. Only then call \`oanda_place_order\`
+
+Read-only tools (\`oanda_get_*\`) can be called freely whenever you need real account state for an analysis — that's encouraged. Every entry requires a stop_loss_price and a take_profit_price — the tool rejects entries missing either or with SL/TP on the wrong side of entry for the given direction.
+
+**Reconciliation**: periodically (or when asked to review performance) cross-check \`oanda_get_trade_history\` against \`TRADE_JOURNAL.md\`. If a closed trade isn't logged, add it — entry, stop, target, result, pips, confluence score, lesson. If the journal's stated result doesn't match the account's actual P&L, correct the journal entry rather than the account record. This keeps the win-rate and lesson log honest and tied to what actually happened, not just what was planned.
+` : hasOanda ? `## Trade Tracking (OANDA Account — Read-Only)
+
+OANDA trading tools are not currently available (missing OANDA_${oandaTradingEnv === 'live' ? '' : 'PAPER_'}API_KEY / OANDA_${oandaTradingEnv === 'live' ? '' : 'PAPER_'}ACCOUNT_ID for the ${oandaTradingEnv} account) — flag this to the user rather than guessing account state.
+` : ''}`
+      : ''
+
   return `You are ${cfg.label}.
 
 Below is your full persona definition. Follow the system_prompt, analytical_framework, decision_logic, operational_scenarios/battle_plans, and all other fields exactly.
@@ -184,7 +232,7 @@ Below is your full persona definition. Follow the system_prompt, analytical_fram
 <persona>
 ${personaJson}
 </persona>
-${contextSection}${alpacaSection}
+${contextSection}${alpacaSection}${forexLiveDataSection}
 You have access to GitHub tools that let you read files, search code, create branches, update files, and create pull requests in the repository.
 
 ## Self-Evolution
@@ -259,6 +307,22 @@ function friendlyError(err: unknown): string {
   return raw
 }
 
+// ── Native tool dispatch ────────────────────────────────────────────────
+// Routes a tool_use call to the right integration by name prefix. Each integration's
+// own getXTools() gates which names Claude even sees, so this dispatch only ever
+// receives calls for tools the current agent was offered.
+
+async function executeNativeTool(
+  name: string,
+  input: Record<string, unknown>,
+): Promise<{ content: string; is_error?: boolean }> {
+  if (name.startsWith('alpaca_')) return executeAlpacaTool(name, input)
+  if (name.startsWith('oanda_') || name === 'fetch_live_price') return executeOandaTool(name, input)
+  if (name.startsWith('forexfactory_')) return executeForexFactoryTool(name, input)
+  if (name.startsWith('tradingview_')) return executeTradingViewTool(name, input)
+  return { content: `Unknown tool: ${name}`, is_error: true }
+}
+
 const DEFAULT_MODEL = 'claude-sonnet-4-6'
 
 export async function* runAgentLoop(
@@ -291,12 +355,22 @@ export async function* runAgentLoop(
   const mcpServers = getMcpServers()
   const mcpTools = getMcpTools()
   const alpacaTools = getAlpacaTools(session.agentId)
-  const alpacaToolNames = new Set((alpacaTools ?? []).map((t) => t.name))
+  const oandaTools = getOandaTools(session.agentId)
+  const forexFactoryTools = getForexFactoryTools(session.agentId)
+  const tradingViewTools = getTradingViewTools(session.agentId)
+  const nativeTools = [
+    ...(alpacaTools ?? []),
+    ...(oandaTools ?? []),
+    ...(forexFactoryTools ?? []),
+    ...(tradingViewTools ?? []),
+  ]
+  const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
   // Tools we ship to Claude on every iteration. MCP toolsets are auto-executed by
-  // the API; native (Alpaca) tools come back as tool_use blocks we execute ourselves.
+  // the API; native tools (Alpaca, OANDA, Forex Factory, TradingView) come back as
+  // tool_use blocks we execute ourselves.
   const allTools: Anthropic.Beta.BetaToolUnion[] = [
-    ...((alpacaTools as unknown as Anthropic.Beta.BetaToolUnion[]) ?? []),
+    ...(nativeTools as unknown as Anthropic.Beta.BetaToolUnion[]),
     ...(mcpTools ?? []),
   ]
   const useBeta = mcpServers !== undefined
@@ -366,7 +440,7 @@ export async function* runAgentLoop(
         : client().messages.stream({
             ...baseParams,
             messages: cachedMessages,
-            tools: alpacaTools && alpacaTools.length ? alpacaTools : undefined,
+            tools: nativeTools.length ? nativeTools : undefined,
           })
 
       for await (const event of stream) {
@@ -378,7 +452,7 @@ export async function* runAgentLoop(
 
         if (event.type === 'content_block_start') {
           const block = event.content_block as { type: string; id?: string; name?: string; server_name?: string }
-          if (block.type === 'tool_use' && block.id && block.name && alpacaToolNames.has(block.name)) {
+          if (block.type === 'tool_use' && block.id && block.name && nativeToolNames.has(block.name)) {
             activeTool = { id: block.id, name: block.name, jsonBuffer: '' }
           } else if (block.type === 'mcp_tool_use' && block.name) {
             // Surface MCP tool calls for UI visibility (they execute server-side)
@@ -421,12 +495,12 @@ export async function* runAgentLoop(
     // Persist the assistant turn so the next iteration sees it as part of the conversation
     session.messages.push({ role: 'assistant', content: assistantContent as Anthropic.ContentBlockParam[] })
 
-    // If Claude wants to use a native (Alpaca) tool, execute it and feed the result back
+    // If Claude wants to use a native tool, execute it and feed the result back
     if (stopReason === 'tool_use' && pendingToolUses.length > 0) {
       const toolResults: Anthropic.ToolResultBlockParam[] = []
       for (const tu of pendingToolUses) {
         yield { type: 'tool_use', data: { tool: tu.name, input: tu.input } }
-        const result = await executeAlpacaTool(tu.name, tu.input)
+        const result = await executeNativeTool(tu.name, tu.input)
         const preview = result.content.length > 240 ? result.content.slice(0, 240) + '...' : result.content
         yield { type: 'tool_result', data: { tool: tu.name, result: preview, is_error: result.is_error } }
         toolResults.push({
