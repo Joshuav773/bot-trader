@@ -97,6 +97,14 @@ There are now **two** OANDA accounts: the existing **live** account (`OANDA_API_
 
 Price/candle data tools always stay pinned to the live account (see above) even when `OANDA_TRADING_ENV=practice` — only execution and position-tracking switch with the flag.
 
+## Conversation History Window
+
+Claude's API is stateless — there is no server-side thread/conversation concept on Anthropic's side. Every call resends the entire message history, so `session.messages` is the *only* thing giving the model continuity across turns. Without a cap this grows forever: tool results (live candles, option chains, account snapshots, calendar dumps) stay in the array at full size after they're no longer useful, since every tool exists specifically so the agent can re-fetch fresh data on demand. This previously caused a 43-message forex conversation to reach ~942K tokens and start failing every request with a 400 (`prompt is too long`) — and every turn along the way was getting more expensive even with prompt caching, since caching discounts the per-token rate but not the token count.
+
+`runAgentLoop` in `claude.ts` now caps this with `trimToRecentTurns`: right after a new user message is appended, it drops everything older than the last `MAX_HISTORY_TURNS` (2) real user turns — both from what's sent to Claude and from what gets persisted back to storage, so the trim sticks across requests instead of growing back. A "turn" is one typed user message (`role: 'user'` with string content) plus everything the agent did in response, including any tool-loop iterations. The persona JSON + context `.md` files are reloaded fresh into the system prompt on every request regardless of this window, so durable knowledge (protocols, ledgers, learned lessons) lives there, not in chat history — `displayMessages` (full UI history) is untouched, only the API-facing array is trimmed.
+
+If a conversation is already over the token cap when this lands, it self-heals on the next message sent into it — trimming happens before the API call, not after, so the oversized history never needs to be sent.
+
 ## Session Storage
 
 `api/_lib/sessions.ts` picks a backend at runtime based on env vars:
