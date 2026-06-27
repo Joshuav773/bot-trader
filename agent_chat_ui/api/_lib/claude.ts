@@ -323,6 +323,32 @@ async function executeNativeTool(
   return { content: `Unknown tool: ${name}`, is_error: true }
 }
 
+// ── History window ──────────────────────────────────────────────────────
+// Claude's API is stateless — every call resends the full message history, so without a
+// cap it grows forever and eventually exceeds the model's context window (observed: a
+// 43-message forex conversation hit ~942K tokens and started 400ing on every turn).
+// Each agent's persona + context files are reloaded fresh into the system prompt on every
+// request (see buildSystemPrompt) and carry the durable, curated knowledge — the message
+// history only needs to cover short-term follow-up continuity, not the whole conversation.
+// Keep the last few real user turns (a "turn" = one typed user message plus everything the
+// agent did in response, including tool loops) and drop everything older outright.
+
+const MAX_HISTORY_TURNS = 2
+
+function isUserPrompt(msg: Anthropic.MessageParam): boolean {
+  return msg.role === 'user' && typeof msg.content === 'string'
+}
+
+function trimToRecentTurns(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  const turnStarts = messages.reduce<number[]>((acc, msg, i) => {
+    if (isUserPrompt(msg)) acc.push(i)
+    return acc
+  }, [])
+  if (turnStarts.length <= MAX_HISTORY_TURNS) return messages
+  const cutoff = turnStarts[turnStarts.length - MAX_HISTORY_TURNS]
+  return messages.slice(cutoff)
+}
+
 const DEFAULT_MODEL = 'claude-sonnet-4-6'
 
 export async function* runAgentLoop(
@@ -330,8 +356,11 @@ export async function* runAgentLoop(
   userMessage: string,
   signal?: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
-  // Append user message to conversation history
+  // Append user message to conversation history, then drop everything older than the
+  // last MAX_HISTORY_TURNS turns — both from what gets sent to Claude and from storage,
+  // so the trim sticks across requests instead of being undone on the next load.
   session.messages.push({ role: 'user', content: userMessage })
+  session.messages = trimToRecentTurns(session.messages)
 
   // Add to display messages
   const userDisplay: DisplayMessage = {
