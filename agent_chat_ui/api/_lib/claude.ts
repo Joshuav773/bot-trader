@@ -146,6 +146,40 @@ to its full structural target.
 `
 }
 
+// Claude has no clock, calendar, or any access outside the text of the request — it cannot
+// know "today" on its own. Inject the real server time on every request, in US Eastern since
+// that's the timezone the markets these agents trade actually run on, so trading-day/weekend
+// reasoning (pre-market labeling, expiration math, "is the market open") is grounded in fact
+// instead of guessed or carried forward from stale conversation history.
+function currentTimeContext(): string {
+  const now = new Date()
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  }).format(now)
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'long' }).format(now)
+  const isWeekend = weekday === 'Saturday' || weekday === 'Sunday'
+
+  return `## Current Date & Time — ground truth, do not guess
+
+Right now it is **${formatted}**. This is read directly from the server clock on every single request — never infer, calculate, or carry forward a date from earlier in the conversation; this line is always correct and always overrides any other impression of "today."
+
+${
+  isWeekend
+    ? `**Today is ${weekday} — US equity, options, and ETF markets are CLOSED for the weekend.** Do not present pre-market, intraday, or after-hours analysis as if markets will move today.`
+    : `Today is ${weekday}, a weekday. Whether markets are pre-market, open, or after-hours depends on the exact time above — check it, don't assume.`
+}
+`
+}
+
 export function buildSystemPrompt(agentId: string): string {
   const cfg = AGENT_CONFIG[agentId] ?? AGENT_CONFIG['options-trader']
   const personaJson = loadPersonaJson(agentId)
@@ -435,7 +469,16 @@ export async function* runAgentLoop(
   const baseParams = {
     model,
     max_tokens: 16000,
+    // Current time is its own uncached block, ahead of the cached persona/context block —
+    // it changes every request, so caching it would bust the whole-prompt cache and rebill
+    // the entire ~30K-token persona+context section at full price on every single call.
+    // It's small (~60 tokens) so sending it fresh costs nothing meaningful, while the bulk
+    // of the system prompt (which is stable across the conversation) keeps its cache hits.
     system: [
+      {
+        type: 'text' as const,
+        text: currentTimeContext(),
+      },
       {
         type: 'text' as const,
         text: systemPrompt,
