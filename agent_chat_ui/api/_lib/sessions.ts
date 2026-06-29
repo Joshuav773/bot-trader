@@ -100,6 +100,12 @@ async function redisUpdate(
   await redisSave(existing)
 }
 
+async function redisDelete(id: string): Promise<boolean> {
+  const client = await redisClient()
+  const removed = await client.hDel(REDIS_HASH, id)
+  return removed > 0
+}
+
 // ── File-backed implementation (atomic writes, defensive reads) ─────────
 
 function readAllFile(): Map<string, Session> {
@@ -205,4 +211,12 @@ export async function updateSession(
     Object.assign(s, patch)
     writeAllFile(sessions)
   }
+}
+
+export async function deleteSession(id: string): Promise<boolean> {
+  if (useRedis) return redisDelete(id)
+  const sessions = readAllFile()
+  const existed = sessions.delete(id)
+  if (existed) writeAllFile(sessions)
+  return existed
 }
