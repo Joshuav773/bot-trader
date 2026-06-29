@@ -11,6 +11,7 @@ interface Props {
   selectedAgent: Agent
   onSelectAgent: (agent: Agent) => void
   onSelectHistory: (id: string) => void
+  onDeleteHistory: (id: string) => void
   onNew: () => void
   onLogout: () => void
   isRunning: boolean
@@ -71,6 +72,7 @@ export default function AgentSidebar({
   selectedAgent,
   onSelectAgent,
   onSelectHistory,
+  onDeleteHistory,
   onNew,
   onLogout,
   isRunning,
@@ -157,31 +159,49 @@ export default function AgentSidebar({
               const persona = agentPresets.find((p) => p.id === a.agentId)
 
               return (
-                <button
+                <div
                   key={a.id}
-                  onClick={() => { onSelectHistory(a.id); onClose() }}
-                  className={`
-                    w-full text-left px-4 py-1.5 flex items-center gap-2
-                    transition-colors cursor-pointer text-[13px] leading-snug
-                    ${isActive
-                      ? 'bg-white/[0.08] text-text'
-                      : 'text-text-secondary hover:bg-white/[0.04] hover:text-text'
-                    }
-                  `}
+                  className={`group relative flex items-center transition-colors ${isActive ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'}`}
                 >
-                  <span className="relative flex-shrink-0 w-5 h-5 flex items-center justify-center" title={persona?.label}>
-                    {persona ? (
-                      <span className="text-[12px] leading-none">{persona.avatar}</span>
-                    ) : (
-                      <div className={`w-2 h-2 rounded-full ${dotClass}`} />
-                    )}
-                    {persona && (a.status === 'streaming' || a.status === 'error') && (
-                      <span className={`absolute -top-0.5 -right-0.5 w-[7px] h-[7px] rounded-full ring-2 ring-[#1a1a1a] ${dotClass}`} />
-                    )}
-                  </span>
-                  <span className="truncate flex-1">{label}</span>
-                  <span className="text-[10px] text-text-muted flex-shrink-0">{timeAgo(a.createdAt)}</span>
-                </button>
+                  <button
+                    onClick={() => { onSelectHistory(a.id); onClose() }}
+                    className={`
+                      flex-1 min-w-0 text-left px-4 py-1.5 flex items-center gap-2
+                      transition-colors cursor-pointer text-[13px] leading-snug
+                      ${isActive ? 'text-text' : 'text-text-secondary group-hover:text-text'}
+                    `}
+                  >
+                    <span className="relative flex-shrink-0 w-5 h-5 flex items-center justify-center" title={persona?.label}>
+                      {persona ? (
+                        <span className="text-[12px] leading-none">{persona.avatar}</span>
+                      ) : (
+                        <div className={`w-2 h-2 rounded-full ${dotClass}`} />
+                      )}
+                      {persona && (a.status === 'streaming' || a.status === 'error') && (
+                        <span className={`absolute -top-0.5 -right-0.5 w-[7px] h-[7px] rounded-full ring-2 ring-[#1a1a1a] ${dotClass}`} />
+                      )}
+                    </span>
+                    <span className="truncate flex-1">{label}</span>
+                    <span className="text-[10px] text-text-muted flex-shrink-0 group-hover:hidden">{timeAgo(a.createdAt)}</span>
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setAgents((prev) => prev.filter((item) => item.id !== a.id))
+                      onDeleteHistory(a.id)
+                    }}
+                    title="Delete conversation"
+                    className="
+                      hidden group-hover:flex flex-shrink-0 items-center justify-center
+                      w-6 h-6 mr-2 rounded text-text-muted hover:text-red-400 hover:bg-white/10
+                      transition-colors cursor-pointer
+                    "
+                  >
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.5 9.5a1 1 0 001 1h4a1 1 0 001-1l.5-9.5" />
+                    </svg>
+                  </button>
+                </div>
               )
             })}
           </div>

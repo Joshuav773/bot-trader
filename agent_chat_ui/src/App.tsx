@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import type { Message, Agent } from './types'
 import { defaultAgent } from './agents'
-import { streamChat, getConversation, getStoredKey, clearKey } from './api'
+import { streamChat, getConversation, deleteConversation, getStoredKey, clearKey } from './api'
 import { agents as agentPresets } from './agents'
 import AgentSidebar from './components/AgentSidebar'
 import MessageBubble from './components/MessageBubble'
@@ -242,6 +242,18 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
     }
   }
 
+  async function handleDeleteConversation(id: string) {
+    try {
+      await deleteConversation(id)
+    } catch {
+      // Best-effort — still refresh/clear so the UI doesn't get stuck on a stale entry
+    }
+    if (id === conversationId) {
+      handleClear()
+    }
+    setSidebarRefresh((n) => n + 1)
+  }
+
   function handleClear() {
     abortRef.current?.abort()
     abortRef.current = null
@@ -271,6 +283,7 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
         selectedAgent={agent}
         onSelectAgent={setAgent}
         onSelectHistory={handleSelectConversation}
+        onDeleteHistory={handleDeleteConversation}
         onNew={handleClear}
         onLogout={onLogout}
         isRunning={isStreaming}

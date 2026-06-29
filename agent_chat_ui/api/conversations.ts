@@ -1,14 +1,21 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { requireAuth, handleError } from './_lib/claude.js'
-import { getSession, listSessions } from './_lib/sessions.js'
+import { getSession, listSessions, deleteSession } from './_lib/sessions.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  if (req.method !== 'GET') return res.status(405).json({ ok: false })
+  if (req.method !== 'GET' && req.method !== 'DELETE') return res.status(405).json({ ok: false })
 
   try {
     requireAuth(req)
 
     const id = req.query.id as string | undefined
+
+    if (req.method === 'DELETE') {
+      if (!id) return res.status(400).json({ ok: false, message: 'id required' })
+      const deleted = await deleteSession(id)
+      if (!deleted) return res.status(404).json({ ok: false, message: 'Conversation not found' })
+      return res.json({ ok: true })
+    }
 
     // Single conversation
     if (id) {
