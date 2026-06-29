@@ -186,3 +186,11 @@ export async function getConversation(id: string): Promise<ConversationDetail> {
   const data = await res.json()
   return data.conversation
 }
+
+export async function deleteConversation(id: string): Promise<void> {
+  const res = await authedFetch(`${BASE}/conversations?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!res.ok && res.status !== 401) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.message ?? `Server error: ${res.status}`)
+  }
+}
