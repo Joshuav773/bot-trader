@@ -1,6 +1,5 @@
 # Pivot Points
 
-Source: https://app.wsatraining.com/courses/phase-four/lessons/pivot-points/
 
 ## Overview
 

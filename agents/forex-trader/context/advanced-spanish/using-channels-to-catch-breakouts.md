@@ -1,6 +1,5 @@
 # Using Channels To Catch Breakouts
 
-Source: https://app.wsatraining.com/courses/phase-four/lessons/using-channels-to-catch-breakouts/
 
 ## Overview
 

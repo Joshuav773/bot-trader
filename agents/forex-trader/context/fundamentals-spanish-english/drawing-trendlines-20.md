@@ -1,6 +1,5 @@
 # Drawing Trendlines 2.0
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/drawing-trendlines-2-0-2/
 
 ## Overview
 An updated approach to trendlines introducing the A-B-C trade framework, buy/sell zones, counter-trendlines, and the practice of modifying trendlines as new wicks develop.

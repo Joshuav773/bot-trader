@@ -9,6 +9,7 @@ import { getAlpacaTools, executeAlpacaTool } from './alpaca.js'
 import { getOandaTools, executeOandaTool } from './oanda.js'
 import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js'
 import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
+import { marketClock, toolTimeStamp } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -107,6 +108,7 @@ function buildForexContextSection(files: { name: string; content: string }[]): s
     '03_ADVANCED_TECHNIQUES.md': 'SUPPLEMENTARY CONFIRMATION TOOLS — Ichimoku cloud bias, Donchian channel breakouts, pivot point S/R levels, channel trading. Use to add a 3rd+ confluence factor.',
     '04_PSYCHOLOGY.md': 'TRADING PSYCHOLOGY — Apply before every trade and after every loss. Run the Psychology Quick Check before pulling the trigger.',
     'TRADE_JOURNAL.md': 'TRADE JOURNAL — Log every trade (win or loss) here via GitHub tools after the outcome is known. Review active rules learned from past mistakes before calling a new direction.',
+    'TRADE_OUTPUT_FORMAT.md': 'TRADE OUTPUT FORMAT — Required output template. After every trade proposal, include a plain-English step-by-step entry guide written for someone who has never traded. Follow this format every single time.',
   }
 
   const fileBlocks = files
@@ -152,31 +154,22 @@ to its full structural target.
 // reasoning (pre-market labeling, expiration math, "is the market open") is grounded in fact
 // instead of guessed or carried forward from stale conversation history.
 function currentTimeContext(): string {
-  const now = new Date()
-  const formatted = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: true,
-    timeZoneName: 'short',
-  }).format(now)
-  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'long' }).format(now)
-  const isWeekend = weekday === 'Saturday' || weekday === 'Sunday'
+  const c = marketClock()
+  const isWeekend = c.weekday === 'Saturday' || c.weekday === 'Sunday'
 
   return `## Current Date & Time — ground truth, do not guess
 
-Right now it is **${formatted}**. This is read directly from the server clock on every single request — never infer, calculate, or carry forward a date from earlier in the conversation; this line is always correct and always overrides any other impression of "today."
+Right now it is **${c.dateET}, ${c.etClock} ET** (${c.utcISO} UTC). This is read directly from the server clock on every single request — never infer, calculate, or carry forward a date from earlier in the conversation; this line is always correct and always overrides any other impression of "today."
 
+- **Active FX session (UTC ladder): ${c.fxSession}** — use this label, do not re-derive the session yourself.
+- **US equities: ${c.usEquities}** (regular hours 9:30 AM–4:00 PM ET, Mon–Fri; holidays not modeled — apply holiday knowledge on top).
 ${
   isWeekend
-    ? `**Today is ${weekday} — US equity, options, and ETF markets are CLOSED for the weekend.** Do not present pre-market, intraday, or after-hours analysis as if markets will move today.`
-    : `Today is ${weekday}, a weekday. Whether markets are pre-market, open, or after-hours depends on the exact time above — check it, don't assume.`
+    ? `- **Today is ${c.weekday} — US equity, options, and ETF markets are CLOSED for the weekend.** Do not present pre-market, intraday, or after-hours analysis as if markets will move today.`
+    : `- Today is ${c.weekday}, a weekday. Whether markets are pre-market, open, or after-hours is stated above — trust it, don't assume.`
 }
+
+Additionally, **every tool result is prefixed with a \`[server_time ...]\` stamp** captured at the moment that tool executed. In long tool loops the newest stamp is the current time — always reason from the most recent stamp, and quote it when citing "now" (e.g. time-to-news countdowns, candle-close timing, session transitions).
 `
 }
 
@@ -232,6 +225,7 @@ You have free, real-time data tools — use them on every analysis instead of re
 ${hasOanda ? '- `fetch_live_price` — call this AUTOMATICALLY before every single analysis, no need to ask first (read-only). Returns current bid/ask plus the last 100 H4, H1, and M15 candles for a pair in one call — the live broker feed, same data as the chart. This is your default first move on any new pair question.\n- `oanda_get_price` / `oanda_get_candles` — same account, for when you need a different granularity/instrument set than the bundled fetch_live_price call.' : '- OANDA tools are NOT currently configured (missing OANDA_API_KEY / OANDA_ACCOUNT_ID) — flag to the user that live price/candle data is unavailable rather than guessing prices.'}
 - \`forexfactory_get_calendar\` — the macro economic calendar (NFP, CPI, FOMC, GDP, central bank decisions). Call this for the Macro Filter step — it confirms or denies a technical setup, it never creates one. Always check for high-impact events before sizing a trade near a release.
 - \`tradingview_get_alerts\` — recent alerts pushed from the user's TradingView charts via webhook (pattern breaks, indicator crosses, price levels). Treat these as an extra confluence input alongside your own structure analysis, not a standalone signal.
+- \`set_price_alert\` / \`get_price_alerts\` / \`clear_price_alerts\` — internal price watch system. **After every scan where you identify a valid confluence zone, call \`set_price_alert\` immediately** so the alert fires automatically the next time \`fetch_live_price\` is called — no manual TradingView setup needed. Use \`drops_to\` for long setups (demand zone below current price — alert when price falls into it); use \`rises_to\` for short setups (supply zone above current price — alert when price rises into it). When \`fetch_live_price\` returns \`ALERTS_TRIGGERED\`, surface it prominently and tell the user exactly what to watch for next (the H1 rejection candle). The goal is zero manual work for the user — you identify the zone, you set the alert, you tell them when it fires.
 
 Call these tools proactively whenever you need current price, chart structure, upcoming macro risk, or chart-side triggers — do not ask the user to paste prices or news when you can fetch them yourself.
 
@@ -350,11 +344,18 @@ async function executeNativeTool(
   name: string,
   input: Record<string, unknown>,
 ): Promise<{ content: string; is_error?: boolean }> {
-  if (name.startsWith('alpaca_')) return executeAlpacaTool(name, input)
-  if (name.startsWith('oanda_') || name === 'fetch_live_price') return executeOandaTool(name, input)
-  if (name.startsWith('forexfactory_')) return executeForexFactoryTool(name, input)
-  if (name.startsWith('tradingview_')) return executeTradingViewTool(name, input)
-  return { content: `Unknown tool: ${name}`, is_error: true }
+  const result = await (() => {
+    if (name.startsWith('alpaca_')) return executeAlpacaTool(name, input)
+    if (name.startsWith('oanda_') || name === 'fetch_live_price') return executeOandaTool(name, input)
+    if (name.startsWith('forexfactory_')) return executeForexFactoryTool(name, input)
+    if (name.startsWith('tradingview_')) return executeTradingViewTool(name, input)
+    return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
+  })()
+  // Stamp every tool result with the server clock at execution time. The system-prompt time
+  // block is computed once per request and goes stale over a long tool loop; this stamp
+  // re-grounds the model's "now" at the exact place it reads market data. Prior results in
+  // history keep their original stamps (append-only), so prefix caching is unaffected.
+  return { ...result, content: `${toolTimeStamp()}\n${result.content}` }
 }
 
 // ── History window ──────────────────────────────────────────────────────
@@ -467,20 +468,22 @@ export async function* runAgentLoop(
   const baseParams = {
     model,
     max_tokens: 16000,
-    // Current time is its own uncached block, ahead of the cached persona/context block —
-    // it changes every request, so caching it would bust the whole-prompt cache and rebill
-    // the entire ~30K-token persona+context section at full price on every single call.
-    // It's small (~60 tokens) so sending it fresh costs nothing meaningful, while the bulk
-    // of the system prompt (which is stable across the conversation) keeps its cache hits.
+    // Caching is a PREFIX match: the cache key covers every byte up to and including the
+    // cache_control breakpoint. So the stable persona/context block goes FIRST with the
+    // breakpoint on it, and the volatile current-time block goes AFTER it (uncached). Putting
+    // the time first would make its per-request change part of the cached prefix and bust the
+    // whole ~25-30K-token system-prompt cache on every new turn — rebilling it at the 1.25x
+    // write premium instead of the 0.1x read rate. The time block is ~60 tokens, so sending it
+    // uncached after the breakpoint costs nothing meaningful.
     system: [
-      {
-        type: 'text' as const,
-        text: currentTimeContext(),
-      },
       {
         type: 'text' as const,
         text: systemPrompt,
         cache_control: { type: 'ephemeral' as const },
+      },
+      {
+        type: 'text' as const,
+        text: currentTimeContext(),
       },
     ],
   }

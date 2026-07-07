@@ -1,9 +1,8 @@
 # Confluence XXX (Triple X — Pure Price Action)
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-xxx/
 
 ## Overview
-Confluence XXX represents the most advanced level of the WSA methodology — pure, naked price action analysis. No RSI, no ADX, no oscillators. Just structure, moving averages, candlestick analysis, trendlines, and exhaustion zones, cascaded across timeframes from monthly down to M5. The goal is to read the market like a professional through clean charts and deep pattern recognition.
+Confluence XXX represents the most advanced level of the the program methodology — pure, naked price action analysis. No RSI, no ADX, no oscillators. Just structure, moving averages, candlestick analysis, trendlines, and exhaustion zones, cascaded across timeframes from monthly down to M5. The goal is to read the market like a professional through clean charts and deep pattern recognition.
 
 ## Key Concepts
 

@@ -1,6 +1,5 @@
 # Confluence Tick by Tick
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-tick-by-tick/
 
 ## Overview
 The most advanced Confluence video — focused on timeframe correlation, tick-by-tick chart reading, and developing second-nature analysis. The central insight: where you spend your time on the charts determines your consistency. This lesson defines exactly which timeframes to use and why.
@@ -17,7 +16,7 @@ The most advanced Confluence video — focused on timeframe correlation, tick-by
 - The more you stick to this allocation, the more consistent your results
 - When you drift away (spending too much time on H1 or daily), setups become blurry
 
-### WSA Laws (In Order of Priority)
+### the program Laws (In Order of Priority)
 1. **Structure** — Always identify the trend first
 2. **Moving Averages** — Are MAs above or below the market? That's the momentum direction
 3. **Candlestick Analysis** — What are the candles telling you at this level?

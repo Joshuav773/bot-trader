@@ -1,6 +1,5 @@
 # Support and Resistance (HD)
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/support-and-resistance/
 
 ## Overview
 How to identify and draw the most precise support and resistance levels using a line chart approach. This HD method produces sharper, more reliable levels than standard candlestick-based marking.

@@ -1,5 +1,5 @@
 # Phase Four Techniques — Supplementary Tools Reference
-**Course:** WSA Trading — Phase Four (5 lessons: Ichimoku, Donchian Channels, Naked Charts, Pivot Points, Channel Breakouts)
+**Scope:** Phase Four (5 lessons: Ichimoku, Donchian Channels, Naked Charts, Pivot Points, Channel Breakouts)
 
 > These tools are used **alongside** the Confluence Strategy as additional confirmation layers. Never trade on any single indicator alone.
 

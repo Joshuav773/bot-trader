@@ -1,6 +1,5 @@
 # Confluence Trading 2.9
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-trading-29/
 
 ## Overview
 Advanced lesson covering timeframe cascade analysis, range-bound market navigation, multi-entry scaling strategies, and the mindset of never marrying a trade. Focus pair: USDJPY.

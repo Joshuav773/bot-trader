@@ -1,6 +1,5 @@
 # Support and Resistance 2.0
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/support-and-resistance-2-0/
 
 ## Overview
 An updated approach to drawing support and resistance with clearer situational awareness, updated color coding, and the removal of H1 as a dedicated S/R timeframe.
