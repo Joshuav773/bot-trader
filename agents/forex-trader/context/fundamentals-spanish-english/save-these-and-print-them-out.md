@@ -1,6 +1,5 @@
 # Save These and Print Them Out
 
-Source: https://app.wsatraining.com/courses/phase-one/lessons/save-these-and-print-them-out/
 
 Back to Course
 Phase One
@@ -21,7 +20,7 @@ Complete
 ←
 Previous
 Save These and Print Them Out
-Quillan April 11, 2020
+Instructor April 11, 2020
 Click To Subscribe To Future Lesson & Webinar Releases
 View in Full Screen
 1 Comment

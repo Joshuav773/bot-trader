@@ -1,6 +1,5 @@
 # Ichimoku Kinko Hyo
 
-Source: https://app.wsatraining.com/courses/phase-four/lessons/ichimoku-kinko-hyo/
 
 ## Overview
 

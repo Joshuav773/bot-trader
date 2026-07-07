@@ -1,6 +1,5 @@
 # Using Fibonacci 2.0
 
-**Source:** https://app.wsatraining.com/courses/phase-two/lessons/using-fibonacci-2-0/
 
 ## Overview
 Advanced Fibonacci covering precise Point A/B placement rules, stop loss levels at 110%/120%, profit targets using negative projections (-27% and -61.8%), and the multi-timeframe approach to entry execution.

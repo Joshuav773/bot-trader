@@ -1,6 +1,9 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { config } from 'dotenv'
 import { resolve } from 'path'
+import { readFileSync, writeFileSync, existsSync, renameSync } from 'fs'
+import { tmpdir } from 'os'
+import { createClient, type RedisClientType } from 'redis'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -80,6 +83,105 @@ async function oandaFetch(
   }
 }
 
+// ── Internal Price Alert System ──────────────────────────────────────────
+// OANDA has no native push alerts. We store watch-levels here after every scan.
+// fetch_live_price checks them on every call and surfaces any that price has
+// crossed — so the agent notifies "your zone was hit, look for the candle now"
+// without the user needing to set manual TradingView alerts.
+
+export interface PriceAlert {
+  id: string
+  pair: string
+  price: number
+  direction: 'drops_to' | 'rises_to'
+  label: string
+  setAt: string
+}
+
+const ALERTS_REDIS_KEY = 'bot-trader:price-alerts'
+const ALERTS_FILE_PATH = resolve(tmpdir(), 'bot-trader-price-alerts.json')
+const useAlertRedis = !!process.env.REDIS_URL
+
+let _alertRedisClient: RedisClientType | null = null
+
+async function alertRedisClient(): Promise<RedisClientType> {
+  if (_alertRedisClient && _alertRedisClient.isOpen) return _alertRedisClient
+  const client = createClient({
+    url: process.env.REDIS_URL,
+    socket: {
+      tls: process.env.REDIS_URL?.startsWith('rediss://') ? true : undefined,
+      reconnectStrategy: (retries) => (retries > 3 ? new Error('Redis reconnect limit') : 200),
+    },
+  }) as RedisClientType
+  client.on('error', (err) => console.error('[price-alerts] redis error:', err))
+  await client.connect()
+  _alertRedisClient = client
+  return client
+}
+
+function readAlertsFile(): PriceAlert[] {
+  if (!existsSync(ALERTS_FILE_PATH)) return []
+  try {
+    const raw = readFileSync(ALERTS_FILE_PATH, 'utf-8')
+    return raw.trim() ? (JSON.parse(raw) as PriceAlert[]) : []
+  } catch (err) {
+    const backup = `${ALERTS_FILE_PATH}.corrupt.${Date.now()}`
+    try { renameSync(ALERTS_FILE_PATH, backup) } catch { /* ignore */ }
+    console.error('[price-alerts] corrupt file backed up:', err)
+    return []
+  }
+}
+
+function writeAlertsFile(alerts: PriceAlert[]): void {
+  try {
+    const tmp = `${ALERTS_FILE_PATH}.${process.pid}.${Date.now()}.tmp`
+    writeFileSync(tmp, JSON.stringify(alerts))
+    renameSync(tmp, ALERTS_FILE_PATH)
+  } catch (err) {
+    console.error('[price-alerts] failed to save:', err)
+  }
+}
+
+async function loadAlerts(): Promise<PriceAlert[]> {
+  if (useAlertRedis) {
+    const client = await alertRedisClient()
+    const raw = await client.get(ALERTS_REDIS_KEY)
+    if (!raw) return []
+    try { return JSON.parse(raw) as PriceAlert[] } catch { return [] }
+  }
+  return readAlertsFile()
+}
+
+async function saveAlerts(alerts: PriceAlert[]): Promise<void> {
+  if (useAlertRedis) {
+    const client = await alertRedisClient()
+    await client.set(ALERTS_REDIS_KEY, JSON.stringify(alerts))
+    return
+  }
+  writeAlertsFile(alerts)
+}
+
+function newAlertId(): string {
+  return `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+}
+
+async function checkAlerts(pair: string, bidPrice: number): Promise<PriceAlert[]> {
+  const all = await loadAlerts()
+  const upper = pair.toUpperCase()
+  const triggered: PriceAlert[] = []
+  const remaining: PriceAlert[] = []
+  for (const a of all) {
+    if (a.pair.toUpperCase() !== upper) { remaining.push(a); continue }
+    const hit =
+      (a.direction === 'drops_to' && bidPrice <= a.price) ||
+      (a.direction === 'rises_to' && bidPrice >= a.price)
+    if (hit) triggered.push(a)
+    else remaining.push(a)
+  }
+  if (triggered.length > 0) await saveAlerts(remaining)
+  return triggered
+}
+
 // ── Tool schemas ─────────────────────────────────────────────────────────
 // Split into data tools (always live, gated on OANDA_API_KEY/OANDA_ACCOUNT_ID) and trading tools
 // (account state + order placement, gated on whichever account OANDA_TRADING_ENV points at).
@@ -105,7 +207,7 @@ export const OANDA_DATA_TOOLS: Anthropic.Tool[] = [
     name: 'oanda_get_candles',
     description:
       'Get OHLC candle data for an FX instrument from OANDA — the live chart data feed. Use this for ' +
-      'structure, fib, and confluence-zone analysis across any timeframe in the WSA framework.',
+      'structure, fib, and confluence-zone analysis across any timeframe in the confluence framework.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -133,6 +235,60 @@ export const OANDA_DATA_TOOLS: Anthropic.Tool[] = [
         pair: { type: 'string', description: 'OANDA instrument code, e.g. "USD_JPY".' },
       },
       required: ['pair'],
+    },
+  },
+]
+
+export const OANDA_ALERT_TOOLS: Anthropic.Tool[] = [
+  {
+    name: 'set_price_alert',
+    description:
+      'Store a price watch-level that auto-fires the next time fetch_live_price sees price cross it. ' +
+      'Call this after EVERY scan where you identify a confluence zone — for long/buy setups use ' +
+      '"drops_to" at the TOP of the demand zone (price needs to fall into it); for short/sell setups ' +
+      'use "rises_to" at the BOTTOM of the supply zone (price needs to rise into it). ' +
+      'The alert auto-removes itself once triggered and appears prominently in fetch_live_price output. ' +
+      'This replaces manual TradingView alert setup — the user does not need to touch anything.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        pair: { type: 'string', description: 'OANDA instrument code, e.g. "EUR_USD".' },
+        price: { type: 'number', description: 'The exact price level to watch.' },
+        direction: {
+          type: 'string',
+          enum: ['drops_to', 'rises_to'],
+          description:
+            '"drops_to" = alert when bid falls to or below this price (buy/demand zone setup). ' +
+            '"rises_to" = alert when ask rises to or above this price (sell/supply zone setup).',
+        },
+        label: {
+          type: 'string',
+          description: 'Short human-readable description shown when the alert fires, e.g. "EUR/USD H4 Demand Zone top — long watch at 1.0850".',
+        },
+      },
+      required: ['pair', 'price', 'direction', 'label'],
+    },
+  },
+  {
+    name: 'get_price_alerts',
+    description: 'List all currently active (untriggered) price alerts. Use to review what levels are set and avoid duplicates before a new scan.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        pair: { type: 'string', description: 'Optional — filter to only this pair\'s alerts.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'clear_price_alerts',
+    description: 'Remove price alerts. Pass a pair to clear only that pair, or omit to clear all active alerts.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        pair: { type: 'string', description: 'Optional — only clear alerts for this pair. Omit to clear all.' },
+      },
+      required: [],
     },
   },
 ]
@@ -260,11 +416,36 @@ async function fetchLivePrice(pair: string): Promise<Record<string, unknown>> {
     oandaFetch(base, candleUrl('M15'), token),
   ])
 
-  return {
+  const result: Record<string, unknown> = {
     pair: instrument,
     price: pricing,
     candles: { H4: h4, H1: h1, M15: m15 },
   }
+
+  // Check if any stored price alerts have been triggered by the current bid
+  try {
+    const priceObj = pricing as { prices?: Array<{ bids?: Array<{ price: string }> }> }
+    const bid = parseFloat(priceObj?.prices?.[0]?.bids?.[0]?.price ?? '0')
+    if (bid > 0) {
+      const triggered = await checkAlerts(instrument, bid)
+      if (triggered.length > 0) {
+        result.ALERTS_TRIGGERED = triggered.map((a) => ({
+          label: a.label,
+          alert_price: a.price,
+          direction: a.direction,
+          current_bid: bid,
+          set_at: a.setAt,
+          next_step:
+            '⚠️ PRICE ALERT TRIGGERED — price has entered your watch zone. ' +
+            'Switch to the 1-hour chart and wait for an H1 candle to fully close as a rejection signal before entering.',
+        }))
+      }
+    }
+  } catch {
+    // alert check is best-effort — don't let it break price fetch
+  }
+
+  return result
 }
 
 // ── Tool execution ───────────────────────────────────────────────────────
@@ -325,6 +506,40 @@ export async function executeOandaTool(name: string, input: Record<string, unkno
           token,
         )
         return { content: JSON.stringify(data, null, 2) }
+      }
+      case 'set_price_alert': {
+        const alerts = await loadAlerts()
+        const newAlert: PriceAlert = {
+          id: newAlertId(),
+          pair: String(input.pair).toUpperCase(),
+          price: Number(input.price),
+          direction: input.direction as 'drops_to' | 'rises_to',
+          label: String(input.label),
+          setAt: new Date().toISOString(),
+        }
+        alerts.push(newAlert)
+        await saveAlerts(alerts)
+        const dirText = newAlert.direction === 'drops_to' ? 'drops to or below' : 'rises to or above'
+        return { content: `✅ Alert set: "${newAlert.label}" — fires when ${newAlert.pair} ${dirText} ${newAlert.price} (id: ${newAlert.id})` }
+      }
+      case 'get_price_alerts': {
+        const alerts = await loadAlerts()
+        const filtered = input.pair
+          ? alerts.filter((a) => a.pair.toUpperCase() === String(input.pair).toUpperCase())
+          : alerts
+        if (filtered.length === 0) return { content: 'No active price alerts.' }
+        return { content: JSON.stringify(filtered, null, 2) }
+      }
+      case 'clear_price_alerts': {
+        const alerts = await loadAlerts()
+        if (input.pair) {
+          const pairUpper = String(input.pair).toUpperCase()
+          const remaining = alerts.filter((a) => a.pair.toUpperCase() !== pairUpper)
+          await saveAlerts(remaining)
+          return { content: `Cleared ${alerts.length - remaining.length} alert(s) for ${pairUpper}.` }
+        }
+        await saveAlerts([])
+        return { content: `Cleared all ${alerts.length} price alert(s).` }
       }
       case 'oanda_place_order': {
         return await placeOrder(input)
@@ -434,5 +649,7 @@ const OANDA_AGENTS = new Set(['forex-trader'])
 export function getOandaTools(agentId: string): Anthropic.Tool[] | undefined {
   if (!OANDA_AGENTS.has(agentId)) return undefined
   if (!process.env.OANDA_API_KEY || !process.env.OANDA_ACCOUNT_ID) return undefined
-  return hasTradingCreds() ? [...OANDA_DATA_TOOLS, ...OANDA_TRADING_TOOLS()] : OANDA_DATA_TOOLS
+  return hasTradingCreds()
+    ? [...OANDA_DATA_TOOLS, ...OANDA_TRADING_TOOLS(), ...OANDA_ALERT_TOOLS]
+    : [...OANDA_DATA_TOOLS, ...OANDA_ALERT_TOOLS]
 }

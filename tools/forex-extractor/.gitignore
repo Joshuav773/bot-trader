@@ -1,5 +1,0 @@
-node_modules/
-dist/
-output/*.json
-auth_state.json
-.env

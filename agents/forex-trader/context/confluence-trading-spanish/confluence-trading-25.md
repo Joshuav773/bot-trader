@@ -1,6 +1,5 @@
 # Confluence Trading 2.5
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-trading-2-5/
 
 ## Overview
 Introduces Fibonacci Expansions as a profit projection tool, establishes which candlestick patterns are valid in each trend direction, and covers monthly timeframe analysis as the highest structural reference.

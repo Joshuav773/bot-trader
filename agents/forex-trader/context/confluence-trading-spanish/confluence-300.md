@@ -1,6 +1,5 @@
 # Confluence 30.0 — US30 Breakdown
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-30/
 
 ## Overview
 A dedicated deep-dive into trading **US 30 (Dow Jones)**. Covers the unique volatility characteristics of this instrument, how to set up biases using a whiteboard system, how to use the MA 66, exhaustion zones, and how to execute entries with 100-point stops.

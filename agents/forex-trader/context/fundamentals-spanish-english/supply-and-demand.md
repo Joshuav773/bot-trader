@@ -1,6 +1,5 @@
 # Supply and Demand
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/supply-and-demand/
 
 ## Overview
 Supply and demand zones mark areas where strong institutional buying or selling previously occurred, creating imbalances. These zones act as the most likely turning points when price returns to them. Think of them as a more precise, deeper version of support and resistance.

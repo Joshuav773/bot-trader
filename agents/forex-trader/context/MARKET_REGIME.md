@@ -38,7 +38,7 @@ What we did:  SHORT at 160.91 — completely wrong direction
 |---|---|
 | Macro overrode structure | Intervention zone bias caused a SHORT call without any structure break |
 | No H4 breakdown confirmed | Price was making HH/HL — uptrend intact — never broke bearish |
-| Violated WSA Rule #1 | Structure must be identified FIRST. Macro confirms. It does not replace structure. |
+| Violated Rule #1 | Structure must be identified FIRST. Macro confirms. It does not replace structure. |
 | Assumed ceiling = reversal | Historical resistance at 160.00 does not mean automatic short — price broke above it and was trending |
 
 ---
@@ -113,7 +113,7 @@ What we did:  SHORT at 160.91 — completely wrong direction
 | 🚫 Never set stop under 60 pips on USD/JPY | Pair needs room — 60 pip minimum stop |
 | ✅ Structure first — always | HH/HL = bullish. LH/LL = bearish. No exceptions. |
 | ✅ Max 0.05 lots on $30 account | Risk max $3 per trade (10% of account) |
-| 🚫 No trades after 2 losses in a day | WSA psychology rule — non-negotiable |
+| 🚫 No trades after 2 losses in a day | Psychology rule — non-negotiable |
 | 🚫 Never place stop at round number clusters | 161.00, 160.00 etc — stops get hunted here |
 
 ---
@@ -122,4 +122,4 @@ What we did:  SHORT at 160.91 — completely wrong direction
 
 - **2025-07-11:** Sentinel generated analysis anchored at ~145–146 without verification. User corrected to 160.00. All future analysis MUST confirm price anchor first.
 - **2025-07-14:** User confirmed live price at 160.90. Sentinel called SHORT. Price shot UP 58 pips. LONG was the correct play.
-- **2025-07-14 CRITICAL ERROR:** Called wrong direction entirely. Structure at 160.90 was BULLISH (HH/HL intact). Macro intervention bias overrode technical structure analysis — a direct violation of WSA Rule #1. The short had no structure break to justify it. Price moved to 161.50 — a 58 pip long opportunity was missed and a losing short was taken instead. Root cause: macro opinion substituted for structure analysis. Rule locked in: NEVER call direction without confirmed structure. Macro confirms only.
+- **2025-07-14 CRITICAL ERROR:** Called wrong direction entirely. Structure at 160.90 was BULLISH (HH/HL intact). Macro intervention bias overrode technical structure analysis — a direct violation of Rule #1 (structure first). The short had no structure break to justify it. Price moved to 161.50 — a 58 pip long opportunity was missed and a losing short was taken instead. Root cause: macro opinion substituted for structure analysis. Rule locked in: NEVER call direction without confirmed structure. Macro confirms only.

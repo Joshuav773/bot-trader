@@ -1,5 +1,5 @@
 # Forex Trading Fundamentals — Phase One & Two
-**Course:** WSA Trading — Phase One (7 lessons) + Phase Two (4 lessons)
+**Scope:** Phase One (7 lessons) + Phase Two (4 lessons)
 
 > Complete foundation. Phase One covers trend reading, chart markup tools, and S/R. Phase Two covers Fibonacci mechanics and market structure. The Confluence Strategy (Phase Three) builds directly on everything here.
 
