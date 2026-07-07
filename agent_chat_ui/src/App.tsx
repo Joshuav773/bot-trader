@@ -8,6 +8,7 @@ import MessageBubble from './components/MessageBubble'
 import TypingIndicator from './components/TypingIndicator'
 import ChatInput from './components/ChatInput'
 import LoginScreen from './components/LoginScreen'
+import MarketClock from './components/MarketClock'
 
 let nextId = 0
 function uid() {
@@ -312,6 +313,7 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
               <span className="text-blue-400/70 text-[11px] ml-1.5">streaming...</span>
             )}
           </span>
+          <MarketClock />
         </header>
 
         {!hasMessages && !loading ? (
