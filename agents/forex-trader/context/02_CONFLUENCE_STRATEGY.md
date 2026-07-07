@@ -1,5 +1,5 @@
 # Confluence Trading Strategy — Master Reference
-**Instructor:** Quillan Black | **Course:** WSA Trading — Phase Three (9 lessons, canonical evolution v1.0 → RAW)
+**Scope:** Phase Three (9 lessons, canonical evolution v1.0 → RAW)
 
 ---
 
@@ -33,6 +33,15 @@ Stack these at the SAME price zone:
 - 🚫 Fewer than 2 boxes = NO TRADE. Stand aside.
 - 🔥 3+ boxes = high conviction
 - 💀 5 boxes = maximum conviction — full aggression
+
+#### Zone Quality Upgrades (apply before Step 3)
+| Signal | Adjustment |
+|---|---|
+| Price WICKS below zone, CLOSES back inside | +1 confluence — liquidity sweep = institutional confirmation |
+| Zone tested 3+ times without break | Treat as 4/5 — each test = more accumulation |
+| Pullback is slow + controlled (small bodies, multi-hour) | High quality — clean reversal expected |
+| Pullback is fast + vertical | Lower quality — wait for extra confirmation before entry |
+| Confluence zone + high-impact news within 1–2 hrs | HIGHEST probability pattern — zone is the gun, macro is the trigger. Pre-position at zone BEFORE the event. |
 
 ### STEP 3 — REJECTION CANDLE (Entry trigger)
 - Price must REACH the confluence zone
@@ -68,6 +77,7 @@ Stack these at the SAME price zone:
 | No rejection candle confirmed | 🚫 NO TRADE |
 | R:R below 1:2 | 🚫 NO TRADE |
 | Macro used as primary direction reason | 🚫 NO TRADE |
+| News day: entering spike direction mid-correction (no confirmed higher-low / exhaustion) | 🚫 NO TRADE — see Three-Phase Framework in SESSION_PLAYBOOK |
 
 ---
 

@@ -76,12 +76,13 @@
 ### London Session Strategy
 ```
 07:00–08:00 UTC  — Watch for London open momentum candle
-                   First H1 candle direction = session bias
+                   ⚠️ First H1 candle is FREQUENTLY a fake/liquidity trap
+                   Price often reverses the open push and retraces to a confluence zone
                    DO NOT enter on open candle — wait for retest
 
-08:00–11:00 UTC  — PRIMARY ENTRY WINDOW
+08:00–12:00 UTC  — PRIMARY ENTRY WINDOW
                    Look for pullbacks to H4 confluence zones
-                   Best setups form after initial momentum fades
+                   Best setups form after initial momentum fades and open fake plays out
                    H1 rejection candle required before entry
 
 11:00–13:00 UTC  — Mid-session consolidation
@@ -97,6 +98,11 @@
 - 07:00 UTC — EUR data (ECB, German CPI etc)
 - 09:00 UTC — UK data (BoE, UK CPI, Employment)
 - No entries 30 mins before any red folder event
+
+### 🔔 Alert Discipline — Non-Negotiable After Every Scan
+After identifying a confluence zone, set a price alert at the TOP of the zone immediately.
+Alert fires when price enters the zone → then watch for H1 rejection candle close → enter.
+No alert set = no trade taken. This is the discipline gap between identifying and executing.
 
 ---
 
@@ -256,15 +262,28 @@ RULE:    2 losses in any session = that session is DONE
 | **London** | ECB, BoE, UK CPI, EUR CPI | No entry 30 min before. Wait for spike + retest. |
 | **NY** | NFP, CPI, PCE, FOMC, GDP | No entry 30 min before. Wait 15 min after spike. Then retest. |
 
-### Post-News Entry Rule
+### Post-News Entry Rule — The Three-Phase Framework
+> Origin: 2026-07-02 NFP (-$78.84). Entries were placed 2hr after the spike peak — mid-correction — fighting mean reversion. "The move peaked" was mistaken for "the move finished."
+
+A high-impact news move runs in three phases. Know which one you're in:
 ```
-After high-impact news:
-1. Wait for initial spike to complete (usually 5-15 mins)
-2. Wait for price to RETRACE at least 50% of the spike
-3. Look for H1 rejection candle at a confluence zone
-4. THEN enter in the direction of the spike
-5. Stop beyond the spike wick extreme
+Phase 1 — IMPULSE      0–~90 min after release   The spike. Do NOT chase.
+Phase 2 — CORRECTION   ~90 min–3 hr              Market unwinds the overshoot. Price drifts BACK. Do NOT enter here — this is fighting mean reversion.
+Phase 3 — CONTINUATION only if confirmed          Trend resumes IF the fundamental shift was real.
 ```
+🔑 **The peak is NOT the finish.** A move is "finished" when the CORRECTION exhausts and reverses — usually 2–3hr after the peak, not at it.
+
+**Only enter when the correction has CONFIRMED exhaustion — all three:**
+1. Price reached a genuine HTF (H4/Daily) demand/supply zone — not just "some time passed"
+2. H1 rejection candle CLOSED at that zone
+3. A higher-low (longs) / lower-high (shorts) is forming — the corrective micro-structure has broken
+
+🚫 **The tell you're in the correction, not continuation:** price is still drifting AGAINST your direction after entry, and no higher-low has formed. If so — you're early to Phase 3. Wait.
+
+**Two valid modes on news days — never the messy middle:**
+- **EARLY** — pre-positioned at a zone BEFORE the catalyst, ride the impulse (see 2026-06-30 Sintra win)
+- **PATIENT** — wait for Phase-2 exhaustion to confirm, then enter Phase 3
+- When in doubt, skip the retracement entirely and trade the NEXT clean session.
 
 ---
 
