@@ -10,27 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | ~$2,647 |
+| Approximate equity | ~$3,049 (Jul 1 open) |
 | Tier | Growth / compounding |
 | Risk per trade | 15% of equity |
 | Max concurrent positions | 3 |
 | Permitted instruments | Stocks and options |
-| Daily loss limit | −10% of equity (~$265) |
-
-**Notes:** Growth phase — higher risk per trade to compound meaningfully. Small absolute losses are recoverable in one good trade.
-
----
-
-## 📊 Sizing Example
-
-```
-Equity: $2,500  →  Tier cap = 15% = $375 max risk
-Conviction: 80/100  →  75% of tier risk = $281
-AAPL entry $185, structural stop $178  →  Risk per share = $7
-Max qty = floor(281 / 7) = 40 shares
-Notional = 40 × $185 = $7,400  (within paper buying power)
-Target TP +20% = $222
-```
+| Daily loss limit | −10% of equity (~$305) |
 
 ---
 
@@ -38,8 +23,8 @@ Target TP +20% = $222
 
 | # | Date | Symbol | Side | Qty | Entry | Stop | Target | Conviction | Status | Exit Date | Exit Price | P&L | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | Jun 11, 2026 | NEE | BUY stock | 115 | $85.52 | $83.50 (broker) | $88.60 (broker) | 80 | 🔴 Closed — time stop | Jun 16, 2026 | ~$86.81 | **+$148 (+1.5%)** | XLU sector breakout play. Entered on institutional volume surge. Broker bracket active throughout. Closed per 2–3 trading day rule (Thu→Tue = 3 days, target not reached). |
-| 2 | Jun 12, 2026 | NEE | — | — | — | — | — | — | ⚠️ Note | — | — | — | The "May 27" NEE reference in earlier session notes was a PRIOR account trade. Basic account NEE was entered **June 11** (Thu) and closed **June 16** (Tue). |
+| 1 | Jun 11, 2026 | NEE | BUY stock | 115 | $85.52 | $83.50 (broker) | $88.60 (broker) | 80 | 🔴 Closed — time stop | Jun 16, 2026 | ~$86.81 | **+$148 (+1.5%)** | XLU sector breakout play. Closed per 2–3 trading day rule. |
+| 2 | Jul 1, 2026 | NVDA260701C00195000 | BUY call | 3 | $1.54 | $0.77 | $2.31 | 65 | 🟡 Open | — | — | — | NVDA C195 0DTE ATM call. Post-selloff bounce play. NVDA sold off sharply ($198→$194) on massive volume at 12:30, now at ~$195.95. SL/TP tracked manually. GTC TP limit sell to be placed after fill confirms. 50% conviction sizing (3 contracts, ~$225 max risk). |
 
 ---
 
@@ -47,9 +32,8 @@ Target TP +20% = $222
 
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
-| Directional Swing (options) | 0 | 0 | 0 | — | — |
+| Directional Swing (options) | 1 | 0 | 0 | — | Open |
 | Stock long | 1 | 1 | 0 | 100% | +$148 |
-| Stock short | 0 | 0 | 0 | — | — |
 
 ---
 
@@ -61,12 +45,13 @@ Target TP +20% = $222
 | Jun 12, 2026 | $2,543 | $2,532 | −$11 | −$254 | No |
 | Jun 15, 2026 | $2,532 | $2,569 | +$37 | −$253 | No |
 | Jun 16, 2026 | $2,569 | ~$2,647 | +$78 (est) | −$257 | No |
+| Jul 1, 2026 | ~$3,049 | TBD | TBD | −$305 | TBD |
 
 ---
 
 ## 🗒️ Lessons
 
-- **2–3 day rule works:** NEE entered Thu Jun 11, position held through Monday, closed Tuesday with a small gain. Did not reach TP ($88.60) in the window. Exiting with +$148 vs holding for a $345 TP was the correct discipline.
-- **Broker brackets are essential:** The stop ($83.50) and TP ($88.60) were broker-enforced OCO throughout. No manual intervention needed for exits.
-- **XLU sector rotation play:** Utilities + Industrials leadership day (Jun 11) was the correct macro read. Trade was directionally correct, just didn't have the velocity to hit target in 3 days.
-- **Basic account needs buying power awareness:** 115 shares of NEE at $85.52 = $9,834 notional on a $2,500 equity account — this used full 4x margin. No new trades possible while position was open. Size more conservatively next time to preserve optionality.
+- **NVDA 0DTE is binary** — the sharp $4 selloff at 12:30 on 2M+ shares was a clear catalyst. Bounce play at ATM is speculative but sized conservatively (3 contracts).
+- **GTC TP sells must be placed after fill** — same lesson as mid account. Alpaca rejects pre-fill option sells.
+- **Basic tier 0DTE limit:** Keep to 3-5 contracts max given binary risk profile.
+- **2–3 day rule:** Stocks worked well (NEE). Options in this account should be treated as same-day only.
