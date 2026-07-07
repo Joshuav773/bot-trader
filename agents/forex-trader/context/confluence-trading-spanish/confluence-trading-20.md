@@ -1,9 +1,8 @@
 # Confluence Trading 2.0
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-trading-2-0/
 
 ## Overview
-Updated version of Confluence 1.0 covering how Q Banks actually marks up charts from scratch — daily S/R levels, H4 indecision zones, H1 wick areas, and how to use structure and pattern analysis together. Core takeaway: **find and master one pair.** AUD/USD is used as the example throughout.
+Updated version of Confluence 1.0 covering how the instructor actually marks up charts from scratch — daily S/R levels, H4 indecision zones, H1 wick areas, and how to use structure and pattern analysis together. Core takeaway: **find and master one pair.** AUD/USD is used as the example throughout.
 
 ## Key Concepts
 

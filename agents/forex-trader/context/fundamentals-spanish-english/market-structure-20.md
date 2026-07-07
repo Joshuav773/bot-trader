@@ -1,6 +1,5 @@
 # Market Structure 2.0
 
-**Source:** https://app.wsatraining.com/courses/phase-two/lessons/market-structure-2-0/
 
 ## Overview
 A deeper look at market structure covering how a break of structure is formally defined, descending triangle variations within trends, transition phases between trends, and how Fibonacci integrates with structure analysis.

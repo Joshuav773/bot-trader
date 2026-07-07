@@ -1,16 +1,15 @@
 # Confluence Trading 3.0
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-trading-3-0/
 
 ## Overview
-The 2018/2019 update to the Confluence series. Less a "new strategy" and more a reflection on how Q Banks's approach has matured — adapting to the market, reading structure at multiple timeframes simultaneously, and developing trading as a true professional skill. Core message: **trade what you SEE, not what you THINK.**
+The 2018/2019 update to the Confluence series. Less a "new strategy" and more a reflection on how the instructor's approach has matured — adapting to the market, reading structure at multiple timeframes simultaneously, and developing trading as a true professional skill. Core message: **trade what you SEE, not what you THINK.**
 
 ## Key Concepts
 
 ### Trade What You See — Not What You Think
 - Your opinions have no value in the market. The chart doesn't care what you believe.
 - When you start thinking too much, you add unnecessary variables and make mistakes
-- Return to basics: Structure, MAs, Candlestick analysis (WSA Laws in order)
+- Return to basics: Structure, MAs, Candlestick analysis (the program Laws in order)
 - "When do you trade better? When you think a lot less."
 
 ### Multi-Timeframe Analysis (H4 → Lower)

@@ -1,4 +1,4 @@
-# Trading Psychology — WSA Quick Rules
+# Trading Psychology — Quick Rules
 **Apply before every trade and after every loss.**
 
 ## Core Rules

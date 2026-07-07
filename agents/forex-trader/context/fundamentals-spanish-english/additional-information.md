@@ -1,9 +1,8 @@
 # Additional Information — Sessions, Pairs & Risk Management
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/additional-information/
 
 ## Overview
-Key reference sheet covering trading sessions, which currencies are most active in each session, the main pairs to focus on, and core risk management rules from Quillan Black (Q Banks).
+Key reference sheet covering trading sessions, which currencies are most active in each session, the main pairs to focus on, and core risk management rules from the instructor (the instructor).
 
 ## Trading Sessions
 

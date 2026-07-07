@@ -1,6 +1,5 @@
 # Using Donchian Channels
 
-Source: https://app.wsatraining.com/courses/phase-four/lessons/using-donchian-channels/
 
 ## Overview
 

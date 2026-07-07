@@ -25,7 +25,7 @@ Agent automatically:
 3. Reads market structure — HH/HL or LH/LL
 4. Identifies confluence zones (wicks, fibs, S/D zones)
 5. Confirms rejection candle presence
-6. Outputs full WSA-compliant trade plan
+6. Outputs full protocol-compliant trade plan
 7. User executes
 
 No manual price input needed. Ever.
@@ -96,7 +96,7 @@ Rate limit:   120 requests/second — no practical limit for this use
 
 ---
 
-## ✅ How Agent Uses The Data — WSA Confluence Flow
+## ✅ How Agent Uses The Data — Confluence Flow
 
 Once fetch_market_data tool is available:
 
@@ -126,7 +126,7 @@ Step 4: fetch_market_data(pair="USD_JPY", granularity="M15", count=20)
 Step 5: Apply macro confirmation
         → Rate differential, CB bias, session timing
 
-Step 6: Output full WSA-compliant trade plan
+Step 6: Output full protocol-compliant trade plan
         → Direction, Entry, Stop, T1, T2, T3, R:R
         → Confluence score
         → Execute via Liquid Brokers

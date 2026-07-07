@@ -1,9 +1,8 @@
 # Confluence RAW (Premium Call Breakdown)
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-raw/
 
 ## Overview
-A live premium group call breakdown covering real chart analysis across multiple pairs (US 30, USD/JPY, Gold). Less structured than a lesson — more valuable as a window into how Q Banks thinks in real time. Core themes: patience, reading structure step-by-step, scaling in, and avoiding emotional trading.
+A live premium group call breakdown covering real chart analysis across multiple pairs (US 30, USD/JPY, Gold). Less structured than a lesson — more valuable as a window into how the instructor thinks in real time. Core themes: patience, reading structure step-by-step, scaling in, and avoiding emotional trading.
 
 ## Key Concepts
 

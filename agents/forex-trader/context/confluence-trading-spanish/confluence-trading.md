@@ -1,13 +1,12 @@
 # Confluence Trading 1.0
 
-**Source:** https://app.wsatraining.com/courses/phase-three/lessons/confluence-trading/
 
 ## Overview
 Confluence trading means layering multiple forms of confirmation before entering a trade. No single tool alone is sufficient. The core idea: the more technical factors align at the same price level, the higher the probability of a successful trade. The #1 rule is always waiting for a **retest** before entering.
 
 ## Key Concepts
 
-### What Q Banks Uses
+### What the instructor Uses
 - **Support and Resistance** (wicks — not bodies)
 - **Supply and Demand Zones** (previous wick → breakout candle body)
 - **Fibonacci** (38.2%, 61.8%, 78.6%, 88.6% PRZ levels)

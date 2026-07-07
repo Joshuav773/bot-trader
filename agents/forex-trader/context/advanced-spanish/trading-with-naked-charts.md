@@ -1,6 +1,5 @@
 # Trading With Naked Charts
 
-Source: https://app.wsatraining.com/courses/phase-four/lessons/trading-with-naked-charts/
 
 ## Overview
 

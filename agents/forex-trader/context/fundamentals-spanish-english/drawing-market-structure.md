@@ -1,9 +1,8 @@
 # Drawing Market Structure
 
-**Source:** https://app.wsatraining.com/courses/phase-two/lessons/drawing-market-structure/
 
 ## Overview
-Market structure is the foundation of all WSA analysis. Identifying whether the market is making higher highs/lows (uptrend) or lower highs/lows (downtrend) tells you the trend direction and where to look for entries within it.
+Market structure is the foundation of all the program analysis. Identifying whether the market is making higher highs/lows (uptrend) or lower highs/lows (downtrend) tells you the trend direction and where to look for entries within it.
 
 ## Key Concepts
 

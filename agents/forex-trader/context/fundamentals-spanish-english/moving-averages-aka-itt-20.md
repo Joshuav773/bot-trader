@@ -1,6 +1,5 @@
 # Moving Averages — ITT 2.0
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/moving-averages-aka-i-t-t-2-0/
 
 ## Overview
 This lesson introduces the SMA 66 and SMA 85 — two macro momentum moving averages that complement the EMA 8 / SMA 18 setup. Together they define the broader market environment and filter counter-trend noise.

@@ -1,6 +1,5 @@
 # Identifying the Trend 1.0
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/identifying-the-trend-1-0/
 
 ## Overview
 This lesson covers how to identify the current market trend using moving averages and price structure. The EMA 8 and SMA 18 crossover, combined with higher highs/lows analysis, determines trend direction before any entry is considered.

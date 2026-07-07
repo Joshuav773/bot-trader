@@ -1,6 +1,5 @@
 # Using Fibonacci 1.0
 
-**Source:** https://app.wsatraining.com/courses/phase-two/lessons/using-fibonacci-1-0/
 
 ## Overview
 Fibonacci retracement is used to identify Price Reversal Zones (PRZ) — areas where a counter-trend move is likely to stall and the main trend resumes. This lesson covers the basic setup and the four key reversal levels.

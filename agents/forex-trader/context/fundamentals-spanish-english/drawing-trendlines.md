@@ -1,6 +1,5 @@
 # Drawing Trendlines
 
-**Source:** https://app.wsatraining.com/courses/phase-one/lessons/drawing-trendlines/
 
 ## Overview
 Trendlines connect swing highs or lows to define the direction and slope of price movement. The most critical rule: both anchor points MUST touch wicks — never candle bodies.
