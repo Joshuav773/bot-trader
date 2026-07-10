@@ -27,6 +27,8 @@ No daily targets — we run every winner to full structure.
 | Position size must MATCH conviction (high score = larger) | 2026-07-02 — 4/5 Gold got smallest size |
 | Post-news momentum has a shelf life — no entries >2hr after the spike | 2026-07-02 — 16:00 entries chased a faded 12:30 move |
 | Tag T1 → scale 50% + stop to breakeven, always | 2026-07-02 — gave back +$70 peak to -$79 |
+| 🚫 NO NEW ENTRIES after 2pm ET on Fridays | 2026-07-10 — entered at 11am UTC (7am ET), banks closing books, end-of-week selling killed the trade |
+| 🚫 Minimum confluence score of 2/5 required to enter — 0/5 is an absolute hard block | 2026-07-10 — entered GBP/USD with zero confluence factors confirmed |
 
 ---
 
@@ -45,6 +47,23 @@ No daily targets — we run every winner to full structure.
 
 ---
 
+## 📌 POST-MORTEM — 2026-07-10 Pattern Review (Losing Streak)
+
+**Trades 1, 3, 5, 6 are all losses. The pattern is identical every time:**
+
+| Common Thread | Detail |
+|---|---|
+| Checklist skipped | Trades #1 and #6 have a 0/5 confluence score — the strategy's minimum requirement was not met |
+| No stop or TP at entry | Trades #3, #5, #6 had no take-profit. Trade #6 had no stop. |
+| Emotional trigger | Entries are happening without a zone, without a rejection candle, driven by feel not structure |
+| Session timing ignored | Trade #6 entered on a Friday — end-of-week book-closing selling is predictable and unavoidable |
+
+**The strategy is not broken. The checklist is being bypassed. That is the entire problem.**
+
+The ONE trade that was correct (#4 Gold, 4/5 confluence) survived. The correlation is 100%: checklist followed = survived. Checklist skipped = loss. No exceptions in the data.
+
+---
+
 ## Trade Log
 
 | # | Date | Pair | Direction | Entry | Stop | T1 | T2 | T3 | Result | Pips | Confluence Score | Lesson |
@@ -54,8 +73,10 @@ No daily targets — we run every winner to full structure.
 | 3 | 2026-07-02 | GBP/USD | LONG | 1.33659 | 1.33450 | — | — | — | ❌ LOSS | -20.9 | — | Ticket 1669580392. 0.30 lot, **-$64.80** (biggest loss of day). Opened 16:00 UTC — ~3.5hr AFTER NFP spike (12:30) and ~2hr after momentum peak (14:15). Late chase entry into a faded post-news move. NO take-profit set (--). Held 4.4hr all the way to full stop with zero partial management. |
 | 4 | 2026-07-02 | XAU/USD | LONG | 4127.26 | 4091.55 | 4200.02 | — | — | ✅ BREAKEVEN | +1.9 | 4/5 | Ticket 1671902928. 0.03 lot, **+$0.36**. Only non-losing trade. Small size = held without stress; TP set at 4200 (never reached — 4144 double-rejection capped it). Closed manually at breakeven 02:57 next day when 4200 didn't come. Highest conviction (4/5) but SMALLEST size — sizing inverted vs conviction. |
 | 5 | 2026-07-02 | EUR/USD | LONG | 1.14532 | 1.14393 | — | — | — | ❌ LOSS | -4.1 | 2.5/5 | Ticket 1669623699. 0.30 lot, **-$14.40**. Opened 16:00, cut in 11 min (16:11). Right instinct — flagged as weakest (2.5/5), cut first — but oversized at 0.30 lot so a 4-pip loss still cost $14.40. NO take-profit set (--). |
+| 6 | 2026-07-10 | GBP/USD | LONG | 1.34337 | — | — | — | — | ❌ LOSS | -37.2 | 0/5 | Entered at 11:00 UTC (7am ET) on a Friday with zero confluence factors confirmed. No stop set. No take-profit set. Price sold off all session — 11:00 high 1.34384, closed manually at ~1.33965. End-of-week book-closing flow. Checklist not followed. Friday PM ban rule now locked in. |
 
 **Session total 2026-07-02: -$78.84 (3 trades, 0 clean wins, 1 breakeven, 2 stopped/cut).**
+**Running total all trades: 4 losses, 1 breakeven, 1 missed winner. 0 closed wins.**
 
 ---
 
