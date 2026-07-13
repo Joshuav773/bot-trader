@@ -64,44 +64,46 @@ agents/
 - `agent_chat_ui/src/App.tsx` — Main React app with SSE streaming (no more polling)
 - `agent_chat_ui/src/api.ts` — Frontend API client with `streamChat`, `listConversations`, `getConversation`
 
-## Trade Execution (Alpaca Paper)
+## Trade Execution (Tradier Sandbox)
 
-The Options Analyst can place paper-trading orders against an Alpaca account using native Claude tools defined in `agent_chat_ui/api/_lib/alpaca.ts`. **The flow requires explicit user confirmation** — Claude proposes a trade ticket (entry/stop/target/qty/conviction), and only places it when the user approves.
+The Options Analyst can place sandbox orders against a Tradier account using native Claude tools defined in `agent_chat_ui/api/_lib/tradier.ts`. **The flow requires explicit user confirmation** — Claude proposes a trade ticket (entry/stop/target/qty/conviction), and only places it when the user approves.
+
+Every entry (stock or option) is submitted as a single **OTOCO** ticket — entry + take-profit + stop-loss attached atomically. When either exit fills, the other cancels automatically. This is the reason for the migration off Alpaca: Alpaca can't attach a bracket exit to options orders at all.
 
 ### Hard guardrails
-- **Paper-only**: `alpaca.ts` throws at module init if `ALPACA_BASE_URL` isn't the paper endpoint.
-- **Stocks must have stop + target**: bracket orders are submitted automatically; the tool rejects stock buys without both.
-- **Confirmation required**: the system prompt forbids `alpaca_place_order` without explicit user "yes / place it / approved" approval.
+- **Sandbox-only**: `tradier.ts` throws at module init if `TRADIER_BASE_URL` isn't the sandbox endpoint.
+- **Every entry must have stop + target**: OTOCO tickets are submitted automatically for both stocks and options; the tool rejects entries without both.
+- **Confirmation required**: the system prompt forbids `tradier_place_order` without explicit user "yes / place it / approved" approval.
 
-Position sizing is governed by [`agents/options-trader/context/EXECUTION_PROTOCOL.md`](agents/options-trader/context/EXECUTION_PROTOCOL.md), not by a hardcoded cap. The Alpaca account's buying power is the real ceiling.
+Position sizing is governed by [`agents/options-trader/context/EXECUTION_PROTOCOL.md`](agents/options-trader/context/EXECUTION_PROTOCOL.md), not by a hardcoded cap. The Tradier account's live equity is the real ceiling.
 
 ### Tool surface
-- Read-only (called freely): `alpaca_get_account`, `alpaca_get_positions`, `alpaca_get_orders`, `alpaca_get_quote`, `alpaca_get_bars`, `alpaca_get_option_chain`
-- Mutating (require confirmation): `alpaca_place_order`, `alpaca_cancel_order`, `alpaca_close_position`
+- Read-only (called freely): `tradier_get_account`, `tradier_get_positions`, `tradier_get_orders`, `tradier_get_quote`, `tradier_get_bars`, `tradier_get_expirations`, `tradier_get_option_chain`
+- Mutating (require confirmation): `tradier_place_order`, `tradier_cancel_order`, `tradier_close_position`
 
 ### Per-agent gating
-Only `options-trader` gets Alpaca tools. The Forex Analyst stays analysis-only (Alpaca doesn't trade FX).
+Only `options-trader` gets Tradier tools. The Forex Analyst stays analysis-only (Tradier's FX support isn't wired up — OANDA is the forex broker).
 
 ### Trade journal
 Claude updates `agents/options-trader/context/ACCOUNT_LEDGER.md` via the GitHub MCP after every fill — see `EXECUTION_PROTOCOL.md` in the same folder for the full ruleset.
 
 ## Live Market Data (Forex Trader)
 
-The Forex Analyst has free real-time data tools wired up so it isn't relying on training-data prices, plus order-execution tools against an OANDA account (Alpaca doesn't support FX, so OANDA is the broker for both data and execution):
+The Forex Analyst has free real-time data tools wired up so it isn't relying on training-data prices, plus order-execution tools against an OANDA account (the options-trader's Tradier integration doesn't cover FX, so OANDA is the broker for both data and execution):
 
 - **Live price/chart feed** — `oanda_get_price` / `oanda_get_candles` / `fetch_live_price` in `agent_chat_ui/api/_lib/oanda.ts`. `fetch_live_price` bundles bid/ask + last 100 H4/H1/M15 candles in one call and is the one the system prompt tells the agent to call automatically before every single-pair analysis (NOT per pair during a `run_confluence_scan` — the scan fetches server-side); the other two are for ad-hoc granularity/instrument needs. Candle results are rendered as compact mid-price lines (`timeLocal o h l c volume`, `*` = still forming — timestamps in the requesting user's timezone with an explicit zone suffix, e.g. `2026-07-14 09:00EDT`; see User Timezone below), not raw OANDA JSON — measured at ~85% fewer tokens per call (~27K → ~4K for a full `fetch_live_price`), which was the single biggest per-request cost in the app. All three always hit the **live** OANDA account (`OANDA_API_KEY` / `OANDA_ACCOUNT_ID`, hardcoded to the live host) regardless of which account is trading — real market data should always come from the real account. Gated on those two vars being set; if unset, the tools are omitted and the system prompt tells the agent to flag missing live data instead of guessing.
 - **Economic calendar / news** — `forexfactory_get_calendar` in `agent_chat_ui/api/_lib/forexfactory.ts`. Pulls the free, unauthenticated Forex Factory calendar JSON feed — no key required.
 - **Live chart alerts** — `tradingview_get_alerts` in `agent_chat_ui/api/_lib/tradingview.ts`, backed by `agent_chat_ui/api/webhooks/tradingview.ts`. Point a TradingView alert's webhook action at `<deployment>/api/webhooks/tradingview` and it pushes JSON `{secret, symbol, message, timeframe, price, signal}` into a rolling buffer (Redis if `REDIS_URL` is set, else `/tmp` file) that the agent reads via the tool. `secret` must match `TRADINGVIEW_WEBHOOK_SECRET` if that env var is set — TradingView alerts can't send custom headers, so the secret travels in the JSON body.
 
 ### Per-agent gating
-Only `forex-trader` gets these tools — same pattern as Alpaca gating to `options-trader`. Tool-name routing lives in `executeNativeTool` in `claude.ts`.
+Only `forex-trader` gets these tools — same pattern as Tradier gating to `options-trader`. Tool-name routing lives in `executeNativeTool` in `claude.ts`.
 
 ### Trade Execution & Tracking (OANDA — practice/live via flag)
 
-There are now **two** OANDA accounts: the existing **live** account (`OANDA_API_KEY` / `OANDA_ACCOUNT_ID`) and a **paper/practice** account (`OANDA_PAPER_API_KEY` / `OANDA_PAPER_ACCOUNT_ID`). `OANDA_TRADING_ENV` (`practice` default, or `live`) selects which account the trading + tracking tools in `oanda.ts` target — `tradingCreds()` resolves the active credentials/host, mirroring the Alpaca paper-only guard's safe default:
+There are now **two** OANDA accounts: the existing **live** account (`OANDA_API_KEY` / `OANDA_ACCOUNT_ID`) and a **paper/practice** account (`OANDA_PAPER_API_KEY` / `OANDA_PAPER_ACCOUNT_ID`). `OANDA_TRADING_ENV` (`practice` default, or `live`) selects which account the trading + tracking tools in `oanda.ts` target — `tradingCreds()` resolves the active credentials/host, mirroring the Tradier sandbox-only guard's safe default:
 
 - `oanda_get_account_summary` / `oanda_get_open_trades` / `oanda_get_trade_history` — balance/NAV/margin, current exposure, and closed-trade history for the **active** trading account (practice or live, per the flag).
-- `oanda_place_order` / `oanda_cancel_order` / `oanda_close_trade` — open, cancel, and close FX positions. Every entry requires `stop_loss_price` + `take_profit_price` (attached via OANDA's `stopLossOnFill`/`takeProfitOnFill`, validated direction-aware by the tool), and the system prompt forbids calling `oanda_place_order`/`oanda_close_trade` without explicit user confirmation — same confirm-then-execute flow as `alpaca_place_order`.
+- `oanda_place_order` / `oanda_cancel_order` / `oanda_close_trade` — open, cancel, and close FX positions. Every entry requires `stop_loss_price` + `take_profit_price` (attached via OANDA's `stopLossOnFill`/`takeProfitOnFill`, validated direction-aware by the tool), and the system prompt forbids calling `oanda_place_order`/`oanda_close_trade` without explicit user confirmation — same confirm-then-execute flow as `tradier_place_order`.
 - Reconciliation against `agents/forex-trader/context/TRADE_JOURNAL.md` works the same regardless of which account is active — closed-trade P&L should match what's logged.
 
 Price/candle data tools always stay pinned to the live account (see above) even when `OANDA_TRADING_ENV=practice` — only execution and position-tracking switch with the flag.
@@ -256,12 +258,15 @@ If a conversation is already over the token cap when this lands, it self-heals o
 - `AGENT_CHAT_API_KEY` — Frontend auth key
 - `GITHUB_REPO_URL` — Target repo URL (where Claude writes persona/context updates)
 - `GITHUB_REPO_REF` — Target branch (default: `main`)
-- `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` — Alpaca paper account credentials (omit to disable trading tools)
-- `ALPACA_BASE_URL` — Must be `https://paper-api.alpaca.markets` (anything else is rejected)
+- `TRADIER_API_KEY`, `TRADIER_ACCOUNT_ID` — Tradier sandbox credentials for the advanced account (omit to disable trading tools)
+- `TRADIER_MID_API_KEY`, `TRADIER_MID_ACCOUNT_ID` — Tradier sandbox credentials for the mid account (optional)
+- `TRADIER_BASIC_API_KEY`, `TRADIER_BASIC_ACCOUNT_ID` — Tradier sandbox credentials for the basic account (optional)
+- `TRADIER_BASE_URL` — Must be `https://sandbox.tradier.com` (anything else is rejected)
+- `ALPACA_*` — legacy, removed as of the Tradier migration. No longer read by the app; safe to delete from the environment once rollback risk has passed (see `docs/tradier-migration-plan.md`).
 - `REDIS_URL` — Redis connection string for durable session storage (auto-injected when a Redis store is connected to the Vercel project; supports both `redis://` and `rediss://` for TLS; if absent, sessions fall back to `/tmp` file)
 - `OANDA_API_KEY`, `OANDA_ACCOUNT_ID` — the **live** OANDA account. Always used for market data (price/candles, hardcoded to the live host); used for trading/tracking tools only when `OANDA_TRADING_ENV=live`. Omit to disable all OANDA tools; forex-trader only.
 - `OANDA_PAPER_API_KEY`, `OANDA_PAPER_ACCOUNT_ID` — the **paper/practice** OANDA account, used for order placement and position tracking by default (`OANDA_TRADING_ENV=practice`).
-- `OANDA_TRADING_ENV` — `practice` (default) or `live`; selects which OANDA account `oanda_place_order`/`oanda_cancel_order`/`oanda_close_trade` and the account-state tools (`oanda_get_account_summary`/`open_trades`/`trade_history`) target. Defaults to practice so the forex agent never touches the real account unless this is explicitly set to `live` — mirrors the Alpaca paper-only guard.
+- `OANDA_TRADING_ENV` — `practice` (default) or `live`; selects which OANDA account `oanda_place_order`/`oanda_cancel_order`/`oanda_close_trade` and the account-state tools (`oanda_get_account_summary`/`open_trades`/`trade_history`) target. Defaults to practice so the forex agent never touches the real account unless this is explicitly set to `live` — mirrors the Tradier sandbox-only guard.
 - `TRADINGVIEW_WEBHOOK_SECRET` — Shared secret expected in the JSON body of TradingView alert webhooks (`/api/webhooks/tradingview`). If unset, the endpoint accepts any payload — set it once you have a webhook configured.
 - `RESEND_API_KEY`, `ALERT_EMAIL_TO` — enable signal-notification emails from the scheduled scan (`notify.ts`); both required, otherwise sends are recorded as `{sent: false}` on the signal. `ALERT_EMAIL_FROM` optional (defaults to Resend's onboarding sender; set a verified domain sender for production).
 - `CRON_SECRET` — bearer token Vercel sends on cron invocations of `/api/cron/scan`; the endpoint also accepts `AGENT_CHAT_API_KEY` for manual triggers.

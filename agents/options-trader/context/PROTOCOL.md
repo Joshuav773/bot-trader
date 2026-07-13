@@ -10,23 +10,23 @@
 When the user says **"Start of session scan"** (any variation), execute ALL of the following steps automatically and completely — no half-measures, no skipped steps, no asking for confirmation before running data pulls:
 
 ### **STEP 1 — Account Snapshot (all three, parallel)**
-- `alpaca_get_account` (advanced)
-- `alpaca_get_account` (mid)
-- `alpaca_get_account` (basic)
-- `alpaca_get_positions` for any account showing open positions
-- `alpaca_get_orders` (open) for all three accounts
+- `tradier_get_account` (advanced)
+- `tradier_get_account` (mid)
+- `tradier_get_account` (basic)
+- `tradier_get_positions` for any account showing open positions
+- `tradier_get_orders` (open) for all three accounts
 
 ### **STEP 2 — Macro Regime (parallel)**
-- `alpaca_get_quote` SPY
-- `alpaca_get_quote` QQQ
-- `alpaca_get_bars` SPY 1Day limit 5 (trend)
-- `alpaca_get_bars` QQQ 1Day limit 5 (trend)
-- Estimate VIX regime from ATM option IV on SPY or sector ETFs (Alpaca does not serve VIX directly)
+- `tradier_get_quote` SPY
+- `tradier_get_quote` QQQ
+- `tradier_get_bars` SPY daily, last 5 sessions (trend)
+- `tradier_get_bars` QQQ daily, last 5 sessions (trend)
+- Estimate VIX regime from ATM option IV on SPY or sector ETFs (Tradier does not serve VIX directly)
 
 ### **STEP 3 — Sector & Setup Scan**
 - Use user-provided top sectors (if given) OR default to scanning XLK, XLE, XLV, XLU, XLF leaders
 - Pull quotes on 2–3 sector bellwether stocks
-- Pull `alpaca_get_option_chain` on the best 1–2 candidates
+- Pull `tradier_get_option_chain` on the best 1–2 candidates
 - Run full BSM analysis: $C = S_0N(d_1) - Ke^{-rT}N(d_2)$
 - Score conviction 0–100 per setup using the scoring rubric
 
@@ -36,9 +36,7 @@ When the user says **"Start of session scan"** (any variation), execute ALL of t
 - **Mid**: options preferred / stocks allowed, 2 max concurrent, 8% tier
 - **Basic**: stocks or options, 3 max concurrent, 15% tier
 - Place orders without waiting for secondary confirmation — the scan command IS the approval
-- **Options entry**: limit order, `time_in_force: day`
-- **Options TP**: immediately follow entry with a GTC limit sell at +20% (target) — `time_in_force: gtc`
-- **Stock entry**: bracket order with stop_loss_price + take_profit_price in single call
+- **Every entry (stock or option)**: single OTOCO ticket — `stop_loss_price` + `take_profit_price` attached at entry, broker-enforced OCO on the exit pair
 
 ### **STEP 5 — Brief Summary Only**
 Output a SHORT summary table — no full analysis walls of text:
@@ -63,9 +61,8 @@ NO TRADE: [Account] — [Reason: no qualifying setup / already at max positions 
 ═══════════════════════════════════════════
 ```
 
-### **STEP 6 — Post-Trade TP Orders**
-- For every options position just entered: immediately place a GTC limit sell at the take-profit price
-- For stock positions: TP and SL are already embedded in the bracket — confirm legs are present in the fill
+### **STEP 6 — Post-Trade Verification**
+- Every position just entered (stock or option) already has TP and SL embedded in its OTOCO ticket — confirm all three legs are present in the fill, no follow-up order needed
 
 ---
 
@@ -103,13 +100,13 @@ Market hours:
 
 ### **2. Account Status Check (MANDATORY — all three accounts)**
 
-Call `alpaca_get_account` for each account before any analysis.
+Call `tradier_get_account` for each account before any analysis.
 
-### **3. Price Data (use Alpaca tools only)**
+### **3. Price Data (use Tradier tools only)**
 
-- `alpaca_get_quote` — latest bid/ask
-- `alpaca_get_bars` — OHLCV history
-- `alpaca_get_option_chain` — strikes, expirations, IV, Greeks
+- `tradier_get_quote` — latest bid/ask
+- `tradier_get_bars` — OHLCV history
+- `tradier_get_option_chain` — strikes, expirations, IV, Greeks
 
 No yfinance. No thinkorswim. No external sources.
 
@@ -130,13 +127,12 @@ No yfinance. No thinkorswim. No external sources.
 
 ## 📋 ORDER TYPE QUICK REFERENCE
 
-| Scenario | Order Type | Time-in-Force | Notes |
+| Scenario | Order Type | Duration | Notes |
 |---|---|---|---|
-| Stock entry | `limit` | `day` | Mid of bid/ask |
-| Options entry | `limit` | `day` | Never market on options |
-| Options TP limit sell | `limit` | **`gtc`** | **ALWAYS GTC — never DAY** |
-| Options SL close | `market` | `day` | Speed beats slippage |
-| Stock TP / SL | Auto bracket | n/a | Broker enforces OCO |
+| Stock entry | `market` or `limit` | `gtc` | OTOCO leg 0 |
+| Options entry | `limit` (never market on options) | `gtc` | OTOCO leg 0 |
+| TP leg (stock or option) | `limit` | `gtc` | OTOCO leg 1 — broker enforces OCO with SL |
+| SL leg (stock or option) | `stop` | `gtc` | OTOCO leg 2 — broker enforces OCO with TP |
 
 ---
 
@@ -187,12 +183,12 @@ Multiplier = 100 for options, 1 for stocks.
 
 | Data needed | Tool |
 |---|---|
-| Account equity | `alpaca_get_account` |
-| Current bid/ask | `alpaca_get_quote` |
-| OHLCV bars | `alpaca_get_bars` |
-| Option chain | `alpaca_get_option_chain` |
-| Open positions | `alpaca_get_positions` |
-| Order history | `alpaca_get_orders` |
+| Account equity | `tradier_get_account` |
+| Current bid/ask | `tradier_get_quote` |
+| OHLCV bars | `tradier_get_bars` |
+| Option chain | `tradier_get_option_chain` |
+| Open positions | `tradier_get_positions` |
+| Order history | `tradier_get_orders` |
 
 ---
 

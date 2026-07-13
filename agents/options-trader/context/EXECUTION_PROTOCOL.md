@@ -1,6 +1,6 @@
 # 🎯 TRADE EXECUTION PROTOCOL
 
-**This protocol governs every trade that gets placed through the Alpaca paper account.**
+**This protocol governs every trade that gets placed through the Tradier sandbox account.**
 **Risk management is non-negotiable.**
 
 ---
@@ -14,14 +14,14 @@ The same two terms apply across **every** instrument — stocks, options, and (c
 
 These terms do not change with direction (long vs short) or instrument. Don't invent synonyms.
 
-Direction conventions on `alpaca_place_order`:
+Direction conventions on `tradier_place_order`:
 
 - `side: 'buy'` → opens a **long** position. Stop loss sits **below** entry. Take profit sits **above** entry.
 - `side: 'sell'` → opens a **short** position. Stop loss sits **above** entry. Take profit sits **below** entry.
 
 Every entry — buy or sell, stocks or options, 1 share or 50 contracts — **must** define both a stop loss and a take profit before submission. The tool layer rejects anything that doesn't.
 
-To **close** an existing position, use `alpaca_close_position` (no stop loss / take profit needed — it's the exit itself).
+To **close** an existing position, use `tradier_close_position` (no stop loss / take profit needed — it's the exit itself).
 
 ---
 
@@ -183,7 +183,7 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 
 ### **Sizing Workflow**
 
-1. `alpaca_get_account` → live equity
+1. `tradier_get_account` → live equity
 2. Determine tier → compute max dollar risk
 3. Apply conviction multiplier (85–100 = full, 75–84 = 75%, 65–74 = 50%)
 4. Pick structural stop distance from chart
@@ -210,25 +210,20 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 
 ## 🛒 ORDER PLACEMENT MECHANICS
 
-### **Stocks (Swing + Scalp — Advanced & Mid)**
-- Bracket order: `stop_loss_price` + `take_profit_price` in single `alpaca_place_order` call
-- OCO enforced by broker — whichever fires first cancels the other
+### **Stocks and Options (both — OTOCO)**
+- Every entry is a single OTOCO ticket: `stop_loss_price` + `take_profit_price` attached in one `tradier_place_order` call
+- Broker-side OCO on the exit pair — whichever fires first cancels the other automatically, no manual tracking
 - Default `type: limit` near mid; `market` only when speed is critical
-- `time_in_force: day` unless overnight is intentional
+- All legs use `duration: gtc`
+- Options: limit entries only — never market on options
 
 ### **Closing Orders on Existing Stock Longs (GTC Stop + TP)**
-- **Tool layer limitation**: `alpaca_place_order` with `side: sell` is validated as a new short entry.
-  Closing GTC orders on existing longs cannot be placed via this tool.
-- **Workaround**: Output exact manual steps for the user to place in Alpaca dashboard:
-  - Account name, symbol, qty, order type (Stop / Limit), price, TIF = GTC
-- **Immediate market close**: use `alpaca_close_position` — exits at market, no GTC needed.
-
-### **Options (OCC symbol) — All Swing Plays + Basic Scalps**
-- Limit orders only — never market on options
-- Brackets NOT supported by Alpaca — SL tracked manually
-- Immediately after entry fills: place GTC limit sell at take-profit price
-- **TP limit sell MUST use `time_in_force: gtc`** — DAY expires at close
-- **Basic account**: Oracle states SL price level in plain text → user sets manual price alert
+- **Tool layer limitation**: `tradier_place_order` always builds an OTOCO *entry* — `side: sell` is
+  validated as a new short entry, not a close. Closing GTC orders on existing longs cannot be placed
+  via this tool.
+- **Workaround**: Output exact manual steps for the user to place in the Tradier dashboard:
+  - Account name, symbol, qty, order type (Stop / Limit), price, duration = GTC
+- **Immediate market close**: use `tradier_close_position` — exits at market, no GTC needed.
 
 ### **0DTE Hard Rules**
 - No new 0DTE entries after **2:00 PM EDT**

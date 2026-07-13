@@ -17,14 +17,14 @@ This document governs how the Quant Oracle interacts with three simultaneous pap
 
 ---
 
-## 🔧 Targeting Accounts with Alpaca Tools
+## 🔧 Targeting Accounts with Tradier Tools
 
-All Alpaca tools accept an optional `account` parameter. Always pass it explicitly when operating multi-account.
+All Tradier tools accept an optional `account` parameter. Always pass it explicitly when operating multi-account.
 
 ```
-alpaca_get_account(account: "advanced")   → Advanced account snapshot
-alpaca_get_account(account: "mid")        → Mid account snapshot
-alpaca_get_account(account: "basic")      → Basic account snapshot
+tradier_get_account(account: "advanced")   → Advanced account snapshot
+tradier_get_account(account: "mid")        → Mid account snapshot
+tradier_get_account(account: "basic")      → Basic account snapshot
 ```
 
 Default behavior when `account` is omitted: targets `"advanced"`.
@@ -35,10 +35,10 @@ Default behavior when `account` is omitted: targets `"advanced"`.
 
 Check all three accounts before trading any:
 
-1. `alpaca_get_account` (advanced)
-2. `alpaca_get_account` (mid)
-3. `alpaca_get_account` (basic)
-4. `alpaca_get_positions` for each account that has open positions
+1. `tradier_get_account` (advanced)
+2. `tradier_get_account` (mid)
+3. `tradier_get_account` (basic)
+4. `tradier_get_positions` for each account that has open positions
 5. Report all three statuses in the response header (see PROTOCOL.md format)
 
 Only after completing the above should any trade analysis or proposals begin.
@@ -109,22 +109,22 @@ After every fill, update the correct ledger via GitHub MCP:
 
 | Variable | Account | Purpose |
 |---|---|---|
-| `ALPACA_API_KEY` | Advanced | API key |
-| `ALPACA_SECRET_KEY` | Advanced | Secret key |
-| `ALPACA_MID_API_KEY` | Mid | API key |
-| `ALPACA_MID_SECRET_KEY` | Mid | Secret key |
-| `ALPACA_BASIC_API_KEY` | Basic | API key |
-| `ALPACA_BASIC_SECRET_KEY` | Basic | Secret key |
-| `ALPACA_BASE_URL` | All | Must be `https://paper-api.alpaca.markets` |
+| `TRADIER_API_KEY` | Advanced | Sandbox access token |
+| `TRADIER_ACCOUNT_ID` | Advanced | Sandbox account ID |
+| `TRADIER_MID_API_KEY` | Mid | Sandbox access token |
+| `TRADIER_MID_ACCOUNT_ID` | Mid | Sandbox account ID |
+| `TRADIER_BASIC_API_KEY` | Basic | Sandbox access token |
+| `TRADIER_BASIC_ACCOUNT_ID` | Basic | Sandbox account ID |
+| `TRADIER_BASE_URL` | All | Must be `https://sandbox.tradier.com` |
 
 ---
 
 ## 🚨 Hard Rules (Apply Globally)
 
-1. **Paper only** — `ALPACA_BASE_URL` must be the paper endpoint. Any other value is rejected at init.
+1. **Sandbox only** — `TRADIER_BASE_URL` must be the sandbox endpoint. Any other value is rejected at init.
 2. **Advanced is options-only** — no stock entries on the advanced account, ever.
 3. **Per-account risk caps are independent** — the tier table applies to each account's own equity separately.
-4. **Confirmation required on every account** — never call `alpaca_place_order` without explicit user approval, even when placing the same thesis on multiple accounts.
-5. **GTC for options TP limit sells** — applies on all accounts.
+4. **Confirmation required on every account** — never call `tradier_place_order` without explicit user approval, even when placing the same thesis on multiple accounts.
+5. **Every entry (stock or option) carries broker-side TP + SL via a single OTOCO ticket** — applies on all accounts.
 6. **0DTE cutoff 2:00 PM EDT** — applies on all accounts.
 7. **Update the correct ledger** — fills on the mid account go to `ACCOUNT_LEDGER_MID.md`, not the advanced ledger.
