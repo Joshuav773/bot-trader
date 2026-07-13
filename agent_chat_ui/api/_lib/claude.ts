@@ -5,7 +5,7 @@ import { resolve } from 'path'
 import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
 import type { Session, DisplayMessage } from './sessions.js'
 import { saveSession } from './sessions.js'
-import { getAlpacaTools, executeAlpacaTool } from './alpaca.js'
+import { getTradierTools, executeTradierTool } from './tradier.js'
 import { getOandaTools, executeOandaTool } from './oanda.js'
 import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js'
 import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
@@ -175,7 +175,7 @@ export function buildSystemPrompt(agentId: string): string {
   const cfg = AGENT_CONFIG[agentId] ?? AGENT_CONFIG['options-trader']
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
-  const hasAlpaca = agentId === 'options-trader' && !!process.env.ALPACA_API_KEY && !!process.env.ALPACA_SECRET_KEY
+  const hasTradier = agentId === 'options-trader' && !!process.env.TRADIER_API_KEY && !!process.env.TRADIER_ACCOUNT_ID
   const hasOanda = agentId === 'forex-trader' && !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
 
   const contextSection = contextFiles.length
@@ -186,23 +186,23 @@ export function buildSystemPrompt(agentId: string): string {
           .join('\n\n')}\n</context_files>\n\nThe files above contain your protocols, learned behaviors, ledgers, and operational context. Use them on every response — they define how you think and respond. Update them as you learn new things.\n`
     : ''
 
-  const alpacaSection = hasAlpaca
+  const tradierSection = hasTradier
     ? `
-## Trade Execution (Alpaca Paper)
+## Trade Execution (Tradier Sandbox)
 
-You have access to Alpaca paper-trading tools (\`alpaca_get_account\`, \`alpaca_get_positions\`, \`alpaca_get_orders\`, \`alpaca_get_quote\`, \`alpaca_get_bars\`, \`alpaca_get_option_chain\`, \`alpaca_place_order\`, \`alpaca_cancel_order\`, \`alpaca_close_position\`).
+You have access to Tradier sandbox trading tools (\`tradier_get_account\`, \`tradier_get_positions\`, \`tradier_get_orders\`, \`tradier_get_quote\`, \`tradier_get_bars\`, \`tradier_get_expirations\`, \`tradier_get_option_chain\`, \`tradier_place_order\`, \`tradier_cancel_order\`, \`tradier_close_position\`).
 
-**HARD RULE**: You must never call \`alpaca_place_order\` without **explicit user confirmation** of the trade ticket. The flow is always:
+**HARD RULE**: You must never call \`tradier_place_order\` without **explicit user confirmation** of the trade ticket. The flow is always:
 1. Analyze using your full framework
 2. Propose the trade in plain text using the template in \`EXECUTION_PROTOCOL.md\`
 3. Wait for the user to say yes / approve / go / place it
-4. Only then call \`alpaca_place_order\`
+4. Only then call \`tradier_place_order\`
 
-Read-only tools (\`alpaca_get_*\`) can be called freely whenever you need real account state for an analysis — that's encouraged.
+Read-only tools (\`tradier_get_*\`) can be called freely whenever you need real account state for an analysis — that's encouraged.
 
-Risk management is enforced both by you (in the proposal) and by the tool layer (rejects stock entries without stop_loss_price + take_profit_price). Always include both.
+Every entry (stock or option) is placed as a single OTOCO ticket with the take-profit and stop-loss attached atomically at the broker — when either exit fills, the other cancels automatically. Risk management is enforced both by you (in the proposal) and by the tool layer (rejects entries without stop_loss_price + take_profit_price, checks the tiered dollar-risk cap and concurrent-position cap, and previews every order before placing it for real).
 
-This is paper money. Treat it like real money. The discipline you build now is the discipline you carry to live.
+This is sandbox money. Treat it like real money. The discipline you build now is the discipline you carry to live.
 `
     : ''
 
@@ -319,7 +319,7 @@ Below is your full persona definition. Follow the system_prompt, analytical_fram
 <persona>
 ${personaJson}
 </persona>
-${zeroTrustSection}${contextSection}${alpacaSection}${recommendationSection}${forexLiveDataSection}
+${zeroTrustSection}${contextSection}${tradierSection}${recommendationSection}${forexLiveDataSection}
 You have access to GitHub tools that let you read files, search code, create branches, update files, and create pull requests in the repository.
 
 ## Self-Evolution
@@ -418,7 +418,7 @@ async function executeNativeTool(
   input: Record<string, unknown>,
 ): Promise<{ content: string; is_error?: boolean }> {
   const result = await (() => {
-    if (name.startsWith('alpaca_')) return executeAlpacaTool(name, input)
+    if (name.startsWith('tradier_')) return executeTradierTool(name, input)
     // The alert tools live in oanda.ts but don't share the oanda_ prefix — routing them by
     // prefix alone silently broke them ("Unknown tool: set_price_alert", observed live on
     // 2026-07-15: every staged watch zone lost its automated alert and the agent fell back to
@@ -548,7 +548,7 @@ export async function* runAgentLoop(
   const model = process.env.CLAUDE_MODEL || DEFAULT_MODEL
   const mcpServers = getMcpServers()
   const mcpTools = getMcpTools()
-  const alpacaTools = getAlpacaTools(session.agentId)
+  const tradierTools = getTradierTools(session.agentId)
   const oandaTools = getOandaTools(session.agentId)
   const forexFactoryTools = getForexFactoryTools(session.agentId)
   const tradingViewTools = getTradingViewTools(session.agentId)
@@ -558,7 +558,7 @@ export async function* runAgentLoop(
   const evaluationTools = getEvaluationTools(session.agentId)
   const signalsTools = getSignalsTools(session.agentId)
   const nativeTools = [
-    ...(alpacaTools ?? []),
+    ...(tradierTools ?? []),
     ...(oandaTools ?? []),
     ...(forexFactoryTools ?? []),
     ...(tradingViewTools ?? []),
@@ -571,7 +571,7 @@ export async function* runAgentLoop(
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
   // Tools we ship to Claude on every iteration. MCP toolsets are auto-executed by
-  // the API; native tools (Alpaca, OANDA, Forex Factory, TradingView) come back as
+  // the API; native tools (Tradier, OANDA, Forex Factory, TradingView) come back as
   // tool_use blocks we execute ourselves.
   const allTools: Anthropic.Beta.BetaToolUnion[] = [
     ...(nativeTools as unknown as Anthropic.Beta.BetaToolUnion[]),
