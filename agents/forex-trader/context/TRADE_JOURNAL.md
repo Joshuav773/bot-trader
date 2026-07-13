@@ -27,8 +27,10 @@ No daily targets — we run every winner to full structure.
 | Position size must MATCH conviction (high score = larger) | 2026-07-02 — 4/5 Gold got smallest size |
 | Post-news momentum has a shelf life — no entries >2hr after the spike | 2026-07-02 — 16:00 entries chased a faded 12:30 move |
 | Tag T1 → scale 50% + stop to breakeven, always | 2026-07-02 — gave back +$70 peak to -$79 |
-| 🚫 NO NEW ENTRIES after 2pm ET on Fridays | 2026-07-10 — entered at 11am UTC (7am ET), banks closing books, end-of-week selling killed the trade |
-| 🚫 Minimum confluence score of 2/5 required to enter — 0/5 is an absolute hard block | 2026-07-10 — entered GBP/USD with zero confluence factors confirmed |
+| 🚫 NO NEW ENTRIES after 2pm ET on Fridays | 2026-07-10 — corrected: entered 11:10 AM ET (15:10 UTC), not 7am as originally logged. End-of-week book-closing flow may still have contributed to the loss, but the primary, code-verifiable gate failure was R:R (1:1.1, below the 1:2 minimum), not timing alone |
+| 🚫 Minimum confluence score of 2/5 required to enter — 0/5 is an absolute hard block | 2026-07-10 — corrected: confluence was 3/5 (the agent's own green-lit call), not 0/5 — the original 0/5 was a fabricated re-score written 2hr later after context was trimmed. The rule stands as a floor, but was not actually the failure mode in this trade |
+| R:R gate is computed by code, not prose | Phase 2 (`docs/forex-reliability-plan.md`) — trade #6 shipped with "R:R to T1: 1:1.1 (acceptable given zone quality)," bypassing the ≥1:2 hard block in prose |
+| Recommendations are logged to persistent state at green-light time, surviving history trimming | Phase 1 (`docs/forex-reliability-plan.md`) — trade #6's recommendation existed only in chat history and was erased by `MAX_HISTORY_TURNS` trimming before the agent evaluated its own outcome |
 
 ---
 
@@ -44,6 +46,8 @@ No daily targets — we run every winner to full structure.
 5. **The winner was the well-managed one.** Gold survived precisely because it was small enough to hold without stress and had a defined target. Discipline, not the read, was the difference.
 
 **One-line takeaway:** The reads were right; the entries were late, the sizing was inverted, and the exits didn't exist. All three are mechanical, fixable problems — see the new watch/management rules above.
+
+**Correction (2026-07-13):** Trade #6 (2026-07-10, logged below) was originally recorded as a 0/5-confluence checklist violation, which — combined with this session's Gold trade — supported a "discipline = survival" reading of the strategy's results so far. Trade #6 has since been corrected: it was actually a 3/5, agent-recommended, checklist-followed trade that still lost money. Discipline and checklist adherence are necessary but not sufficient on their own — see the corrected 2026-07-10 post-mortem below for the full picture.
 
 ---
 
@@ -62,6 +66,8 @@ No daily targets — we run every winner to full structure.
 
 The ONE trade that was correct (#4 Gold, 4/5 confluence) survived. The correlation is 100%: checklist followed = survived. Checklist skipped = loss. No exceptions in the data.
 
+**Correction (2026-07-13) — this post-mortem's "checklist followed = survived, 100% correlation" claim is INVALIDATED.** Trade #6 was re-verified against the broker record: it was entered at 1.3412 (not 1.34337), scored 3/5 confluence (not 0/5, the strategy's own stated minimum), and was the agent's own green-lit recommendation — not an emotional, checklist-skipped entry as the "Common Thread" table above claims. It lost -15.5 pips (not -37.2), and the actual gate that failed was R:R to T1 of only 1:1.1 — well below the strategy's 1:2 hard-block minimum — which was waved through in prose ("acceptable given zone quality") instead of enforced by code. The corrected record: rules can be followed and the trade can still lose; the real failure here was an unenforced R:R gate plus a context-loss bug (`MAX_HISTORY_TURNS` trimming erased the agent's own recommendation from context before it evaluated the outcome, causing it to misjudge and mislog the trade two hours later). Full corrected trade #6 record is in the Trade Log below. See `docs/forex-reliability-plan.md` for the complete forensics and the fix plan.
+
 ---
 
 ## Trade Log
@@ -69,11 +75,11 @@ The ONE trade that was correct (#4 Gold, 4/5 confluence) survived. The correlati
 | # | Date | Pair | Direction | Entry | Stop | T1 | T2 | T3 | Result | Pips | Confluence Score | Lesson |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | 2025-07-14 | USD/JPY | SHORT | 160.91 | 161.22 | 159.00 | 158.00 | — | ❌ LOSS | -31 | 0/5 | Called short with zero confluence. Structure was bullish (HH/HL). Macro overrode technical analysis entirely. Long was correct — price moved +58 pips up. Never again. |
-| 2 | 2026-06-30 | GBP/USD | LONG | 1.32217 | 1.32070 | 1.32626 | 1.33000 | — | ⚠️ MISSED | +502 | 3/5 | Setup identified correctly: HH/HL structure, 3/5 confluence at 1.32122–1.32288 (wick S/R + S/D zone + fib 38.2%), rejection candle printed 13:00 UTC. Sintra macro catalyst fired 14:00 — +51 pip candle blew through T1. Missed due to no price alert set. Lesson: set alerts at zone top after every scan. Also: 9hr slow pullback + 3 zone tests + liquidity sweep at 1.32122 were high-quality pre-entry signals. |
+| 2 | 2026-06-30 | GBP/USD | LONG | 1.32217 | 1.32070 | 1.32626 | 1.33000 | — | ⚠️ MISSED | +41 to T1 / +162 max | 3/5 | **Corrected 2026-07-13**: pips were originally logged as +502, a 10× arithmetic inflation — do not cite that figure again. Verified against OANDA H4 candles: T1 (1.32626) was reached for +41 pips; max favorable excursion over the following 3 sessions was +162 pips. Setup identified correctly: HH/HL structure, 3/5 confluence at 1.32122–1.32288 (wick S/R + S/D zone + fib 38.2%), rejection candle printed 13:00 UTC. Sintra macro catalyst fired 14:00. Missed due to no price alert set. Lesson: set alerts at zone top after every scan. Also: 9hr slow pullback + 3 zone tests + liquidity sweep at 1.32122 were high-quality pre-entry signals. |
 | 3 | 2026-07-02 | GBP/USD | LONG | 1.33659 | 1.33450 | — | — | — | ❌ LOSS | -20.9 | — | Ticket 1669580392. 0.30 lot, **-$64.80** (biggest loss of day). Opened 16:00 UTC — ~3.5hr AFTER NFP spike (12:30) and ~2hr after momentum peak (14:15). Late chase entry into a faded post-news move. NO take-profit set (--). Held 4.4hr all the way to full stop with zero partial management. |
 | 4 | 2026-07-02 | XAU/USD | LONG | 4127.26 | 4091.55 | 4200.02 | — | — | ✅ BREAKEVEN | +1.9 | 4/5 | Ticket 1671902928. 0.03 lot, **+$0.36**. Only non-losing trade. Small size = held without stress; TP set at 4200 (never reached — 4144 double-rejection capped it). Closed manually at breakeven 02:57 next day when 4200 didn't come. Highest conviction (4/5) but SMALLEST size — sizing inverted vs conviction. |
 | 5 | 2026-07-02 | EUR/USD | LONG | 1.14532 | 1.14393 | — | — | — | ❌ LOSS | -4.1 | 2.5/5 | Ticket 1669623699. 0.30 lot, **-$14.40**. Opened 16:00, cut in 11 min (16:11). Right instinct — flagged as weakest (2.5/5), cut first — but oversized at 0.30 lot so a 4-pip loss still cost $14.40. NO take-profit set (--). |
-| 6 | 2026-07-10 | GBP/USD | LONG | 1.34337 | — | — | — | — | ❌ LOSS | -37.2 | 0/5 | Entered at 11:00 UTC (7am ET) on a Friday with zero confluence factors confirmed. No stop set. No take-profit set. Price sold off all session — 11:00 high 1.34384, closed manually at ~1.33965. End-of-week book-closing flow. Checklist not followed. Friday PM ban rule now locked in. |
+| 6 | 2026-07-10 | GBP/USD | LONG | 1.3412 | 1.33880 | 1.34380 | — | — | ❌ LOSS | -15.5 | 3/5 | **Corrected 2026-07-13** (was logged as entry 1.34337, -37.2 pips, 0/5 — see post-mortem correction below). This was the agent's own green-lit recommendation ("⭐ PRIMARY SETUP... ✅ YES — ENTER NOW" @ 1.34137, 15:11 UTC), filled by the user at 1.3412 ~15:10 UTC (11:10 AM ET, not 7am). R:R to T1 was 1:1.1 — below the strategy's 1:2 hard block, waved through in prose instead of blocked by code. Entry sat at the 61.8% retracement of the last micro-leg near a swing high showing successive lower highs (distribution, not demand). Closed manually ~19:36 UTC at 1.33965. Two hours later, after `MAX_HISTORY_TURNS` trimming erased this recommendation from context, the agent re-evaluated the trade cold, misread "I entered at 11am" as 11:00 UTC instead of 11am ET, and logged the wrong entry/pips/score above — misattributing a rules-waved-through loss to user indiscipline. |
 
 **Session total 2026-07-02: -$78.84 (3 trades, 0 clean wins, 1 breakeven, 2 stopped/cut).**
 **Running total all trades: 4 losses, 1 breakeven, 1 missed winner. 0 closed wins.**
