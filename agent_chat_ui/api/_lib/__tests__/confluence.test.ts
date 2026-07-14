@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { scanPairFromCandles } from './confluence.js'
-import type { Candle } from './oanda.js'
+import { scanPairFromCandles } from '../confluence.js'
+import type { Candle } from '../oanda.js'
 
 // Builds an H4 series with clean, unambiguous 5-bar fractals at four 5-apart anchor indices:
 // a swing low, then a swing high, then a higher swing low, then a higher swing high -- textbook

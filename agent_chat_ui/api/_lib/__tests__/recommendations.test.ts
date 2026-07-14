@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { resolve } from 'path'
-import type { ValidateSetupResult } from './validate-setup.js'
+import type { ValidateSetupResult } from '../validate-setup.js'
 
 // REDIS_URL is set in agent_chat_ui/.env.local for local dev against production-shaped storage.
 // These tests force the file-fallback path (dotenv only fills in vars that aren't already set,
@@ -14,7 +14,7 @@ const FILE_PATH = resolve(tmpdir(), 'bot-trader-recommendations.json')
 // log_recommendation's WIRING to the gate (uses its rrToT1, rejects on FAIL, sets codeVerdict on
 // PASS) can be tested deterministically. The gate's own math/logic is exhaustively covered in
 // validate-setup.test.ts; this file only needs to prove recommendations.ts calls it correctly.
-vi.mock('./validate-setup.js', () => ({
+vi.mock('../validate-setup.js', () => ({
   validateSetup: vi.fn(),
 }))
 
@@ -43,15 +43,15 @@ function failResult(reason: string): ValidateSetupResult {
 }
 
 describe('recommendations store (file-fallback, no REDIS_URL)', () => {
-  let recommendations: typeof import('./recommendations.js')
-  let validateSetupMock: typeof import('./validate-setup.js').validateSetup
+  let recommendations: typeof import('../recommendations.js')
+  let validateSetupMock: typeof import('../validate-setup.js').validateSetup
 
   beforeEach(async () => {
     vi.stubEnv('REDIS_URL', '')
     if (existsSync(FILE_PATH)) rmSync(FILE_PATH)
     vi.resetModules()
-    recommendations = await import('./recommendations.js')
-    validateSetupMock = (await import('./validate-setup.js')).validateSetup
+    recommendations = await import('../recommendations.js')
+    validateSetupMock = (await import('../validate-setup.js')).validateSetup
     vi.mocked(validateSetupMock).mockReset()
   })
 
@@ -231,7 +231,7 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
 
     // Simulate a new serverless invocation: fresh module load, state must survive via the file.
     vi.resetModules()
-    const reloaded = await import('./recommendations.js')
+    const reloaded = await import('../recommendations.js')
     const listResult = await reloaded.executeRecommendationTool('list_recommendations', {})
     const { open } = JSON.parse(listResult.content)
     expect(open).toHaveLength(1)

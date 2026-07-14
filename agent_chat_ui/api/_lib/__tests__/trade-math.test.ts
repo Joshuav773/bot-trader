@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pipSize, pips, rr, spreadPips } from './trade-math.js'
+import { pipSize, pips, rr, spreadPips } from '../trade-math.js'
 
 describe('pipSize', () => {
   it('uses 0.01 for JPY-quoted pairs', () => {

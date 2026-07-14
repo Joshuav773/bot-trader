@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findSwingHighs, findSwingLows, isDistributing, type Candle } from './swings.js'
+import { findSwingHighs, findSwingLows, isDistributing, type Candle } from '../swings.js'
 
 // Three clean 5-bar-fractal swing highs at indices 2, 7, 12 (values 3.0, 2.5, 2.0 -- descending),
 // with one swing low at index 9 (0.3) sitting between the last two highs.

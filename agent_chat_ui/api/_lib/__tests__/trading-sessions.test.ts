@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness } from './trading-sessions.js'
+import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness } from '../trading-sessions.js'
 
 function utc(hour: number, minute = 0, day = 15 /* a Wednesday in July 2026 */): Date {
   return new Date(Date.UTC(2026, 6, day, hour, minute))
