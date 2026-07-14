@@ -3,7 +3,7 @@ import { pips, rr, spreadPips as computeSpreadPips, type Direction } from './tra
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { isDistributing } from './swings.js'
+import { deriveSwingOriginZone, isDistributing } from './swings.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
 // The model proposes a setup, this disposes of it. Built specifically to catch the failure mode
@@ -161,6 +161,40 @@ export function checkStopBeyondZone(
     : { pass: false, reason: `Stop (${stop}) is not beyond the zone's wick extreme high (${extreme}) -- sits inside the zone's tested range.` }
 }
 
+// Zone-drift guard: the model supplies the zone it's claiming, and on 2026-07-14 it silently
+// widened a broken scanner zone (1.33839-1.34120 -> 1.34085-1.34509) mid-session to keep a
+// short thesis alive after price closed above the original zone top. Tie the claimed zone to
+// the mechanical swing-origin zone derived from the same H4 data: zero overlap is a FAIL,
+// and a claimed zone mostly outside the mechanical one is a WARN (redrawn/widened).
+export function checkZoneOrigin(
+  claimed: { lo: number; hi: number },
+  derived: { lo: number; hi: number } | undefined,
+): { failures: string[]; warnings: string[] } {
+  if (!derived) return { failures: [], warnings: [] }
+  const cLo = Math.min(claimed.lo, claimed.hi)
+  const cHi = Math.max(claimed.lo, claimed.hi)
+  const overlap = Math.max(0, Math.min(cHi, derived.hi) - Math.max(cLo, derived.lo))
+  const derivedStr = `${derived.lo}-${derived.hi}`
+  if (overlap === 0) {
+    return {
+      failures: [
+        `Zone-origin rule: claimed zone ${cLo}-${cHi} does not overlap the mechanical swing-origin zone (${derivedStr}) derived from current H4 candles — this is not a real demand/supply base.`,
+      ],
+      warnings: [],
+    }
+  }
+  const claimedHeight = cHi - cLo
+  if (claimedHeight > 0 && overlap / claimedHeight < 0.5) {
+    return {
+      failures: [],
+      warnings: [
+        `Zone-origin: claimed zone ${cLo}-${cHi} extends well beyond the mechanical swing-origin zone (${derivedStr}) — it looks redrawn/widened. Justify the extension explicitly or use the scanner's zone.`,
+      ],
+    }
+  }
+  return { failures: [], warnings: [] }
+}
+
 export function checkNews(
   events: CalendarEvent[],
   currencies: string[],
@@ -250,6 +284,10 @@ export async function validateSetup(
   if (h4Candles.length > 0) {
     const zoneCheck = checkStopBeyondZone(h4Candles, input.zone, input.stop, input.direction)
     if (!zoneCheck.pass) failures.push(zoneCheck.reason!)
+
+    const originCheck = checkZoneOrigin(input.zone, deriveSwingOriginZone(h4Candles, input.direction))
+    failures.push(...originCheck.failures)
+    warnings.push(...originCheck.warnings)
 
     const currentPrice = h4Candles[h4Candles.length - 1].close
     if (isDistributing(h4Candles, input.direction, currentPrice)) {

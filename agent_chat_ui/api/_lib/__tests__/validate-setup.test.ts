@@ -3,6 +3,7 @@ import {
   checkNews,
   checkRejectionCandle,
   checkRR,
+  checkZoneOrigin,
   checkStopBeyondZone,
   checkZoneFactors,
   validateSetup,
@@ -204,5 +205,31 @@ describe('validateSetup (orchestrator, injected deps)', () => {
     const result = await validateSetup(badRR, makeDeps(new Date('2026-07-15T09:05:00.000Z')))
     expect(result.verdict).toBe('FAIL')
     expect(result.failures.some((f) => f.includes('rrT1'))).toBe(true)
+  })
+})
+
+describe('checkZoneOrigin — the 2026-07-14 zone-drift guard', () => {
+  it('WARNs on the exact 07-14 GBP/USD redraw: claimed 1.34085-1.34509 vs mechanical 1.33839-1.34120', () => {
+    const { failures, warnings } = checkZoneOrigin({ lo: 1.34085, hi: 1.34509 }, { lo: 1.33839, hi: 1.3412 })
+    expect(failures).toHaveLength(0)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatch(/redrawn|widened/)
+  })
+
+  it('FAILs a claimed zone with zero overlap with the mechanical zone', () => {
+    const { failures } = checkZoneOrigin({ lo: 1.35, hi: 1.352 }, { lo: 1.33839, hi: 1.3412 })
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toMatch(/does not overlap/)
+  })
+
+  it('passes a claimed zone that matches or sits mostly inside the mechanical zone', () => {
+    expect(checkZoneOrigin({ lo: 1.33839, hi: 1.3412 }, { lo: 1.33839, hi: 1.3412 }).warnings).toHaveLength(0)
+    expect(checkZoneOrigin({ lo: 1.339, hi: 1.341 }, { lo: 1.33839, hi: 1.3412 }).failures).toHaveLength(0)
+  })
+
+  it('is skipped (no failures/warnings) when no mechanical zone can be derived', () => {
+    const result = checkZoneOrigin({ lo: 1.34, hi: 1.342 }, undefined)
+    expect(result.failures).toHaveLength(0)
+    expect(result.warnings).toHaveLength(0)
   })
 })
