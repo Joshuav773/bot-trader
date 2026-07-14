@@ -78,6 +78,7 @@ Stack these at the SAME price zone:
 | R:R below 1:2 | 🚫 NO TRADE |
 | Macro used as primary direction reason | 🚫 NO TRADE |
 | News day: entering spike direction mid-correction (no confirmed higher-low / exhaustion) | 🚫 NO TRADE — see Three-Phase Framework in SESSION_PLAYBOOK |
+| Live order (`OANDA_TRADING_ENV=live`) with fewer than 20 closed recommendations, or with negative expectancy | 🚫 REFUSED IN CODE — `oanda_place_order` fails the call outright, not a prose reminder. Current record (2026-07-13): 0 wins in 6. Build practice-account history first; call `performance_report()` for the live number. |
 
 ---
 

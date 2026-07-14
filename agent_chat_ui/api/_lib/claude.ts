@@ -12,6 +12,7 @@ import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
 import { getRecommendationTools, executeRecommendationTool, formatOpenRecommendationsBlock } from './recommendations.js'
 import { getValidateSetupTools, executeValidateSetupTool } from './validate-setup.js'
 import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
+import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
 import { marketClock, toolTimeStamp } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -386,6 +387,7 @@ async function executeNativeTool(
     if (RECOMMENDATION_TOOL_NAMES.has(name)) return executeRecommendationTool(name, input)
     if (name === 'validate_setup') return executeValidateSetupTool(name, input)
     if (name === 'run_confluence_scan') return executeConfluenceTool(name, input)
+    if (name === 'evaluate_recommendation' || name === 'performance_report') return executeEvaluationTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -469,6 +471,7 @@ export async function* runAgentLoop(
   const recommendationTools = getRecommendationTools(session.agentId)
   const validateSetupTools = getValidateSetupTools(session.agentId)
   const confluenceTools = getConfluenceTools(session.agentId)
+  const evaluationTools = getEvaluationTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(oandaTools ?? []),
@@ -477,6 +480,7 @@ export async function* runAgentLoop(
     ...(recommendationTools ?? []),
     ...(validateSetupTools ?? []),
     ...(confluenceTools ?? []),
+    ...(evaluationTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 

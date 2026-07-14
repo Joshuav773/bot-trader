@@ -18,6 +18,11 @@ vi.mock('../recommendations.js', () => ({
   getRecommendation: vi.fn(),
 }))
 
+vi.mock('../evaluation.js', () => ({
+  hasPositiveTrackRecord: vi.fn(),
+  MIN_TRACK_RECORD: 20,
+}))
+
 function baseRecommendation(overrides: Partial<TradeRecommendation> = {}): TradeRecommendation {
   return {
     id: 'rec_123_abcde',
@@ -114,5 +119,66 @@ describe('oanda_place_order recommendation gate', () => {
     vi.mocked(getRecommendationMock).mockResolvedValue(baseRecommendation({ status: 'watching', codeVerdict: 'PASS' }))
     const result = await executeOandaTool('oanda_place_order', validOrderInput)
     expect(result.content).not.toMatch(/recommendation/i)
+  })
+})
+
+describe('oanda_place_order live-money expectancy gate', () => {
+  let executeOandaTool: typeof import('../oanda.js').executeOandaTool
+  let getRecommendationMock: typeof import('../recommendations.js').getRecommendation
+  let hasPositiveTrackRecordMock: typeof import('../evaluation.js').hasPositiveTrackRecord
+
+  beforeEach(async () => {
+    stubNoOandaCreds()
+    const oanda = await import('../oanda.js')
+    executeOandaTool = oanda.executeOandaTool
+    getRecommendationMock = (await import('../recommendations.js')).getRecommendation
+    hasPositiveTrackRecordMock = (await import('../evaluation.js')).hasPositiveTrackRecord
+    vi.mocked(getRecommendationMock).mockReset()
+    vi.mocked(hasPositiveTrackRecordMock).mockReset()
+    vi.mocked(getRecommendationMock).mockResolvedValue(baseRecommendation({ status: 'triggered', codeVerdict: 'PASS' }))
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('does not consult the track record at all on the default (practice) trading env', async () => {
+    vi.stubEnv('OANDA_TRADING_ENV', 'practice')
+    await executeOandaTool('oanda_place_order', validOrderInput)
+    expect(hasPositiveTrackRecordMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a live order with fewer than MIN_TRACK_RECORD closed recommendations', async () => {
+    vi.stubEnv('OANDA_TRADING_ENV', 'live')
+    vi.mocked(hasPositiveTrackRecordMock).mockResolvedValue({
+      ok: false,
+      report: { count: 6, wins: 0, losses: 6, winRate: 0, avgR: -1, expectancyR: -1, maxDrawdownR: 6, byPair: {}, bySession: {}, byScore: {} },
+    })
+    const result = await executeOandaTool('oanda_place_order', validOrderInput)
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/live trading requires/)
+    expect(result.content).toMatch(/20/)
+  })
+
+  it('rejects a live order with enough closes but negative expectancy', async () => {
+    vi.stubEnv('OANDA_TRADING_ENV', 'live')
+    vi.mocked(hasPositiveTrackRecordMock).mockResolvedValue({
+      ok: false,
+      report: { count: 25, wins: 10, losses: 15, winRate: 0.4, avgR: -0.2, expectancyR: -0.2, maxDrawdownR: 5, byPair: {}, bySession: {}, byScore: {} },
+    })
+    const result = await executeOandaTool('oanda_place_order', validOrderInput)
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/live trading requires/)
+  })
+
+  it('passes the live gate (fails later, on missing credentials) with a proven track record', async () => {
+    vi.stubEnv('OANDA_TRADING_ENV', 'live')
+    vi.mocked(hasPositiveTrackRecordMock).mockResolvedValue({
+      ok: true,
+      report: { count: 25, wins: 15, losses: 10, winRate: 0.6, avgR: 0.4, expectancyR: 0.4, maxDrawdownR: 3, byPair: {}, bySession: {}, byScore: {} },
+    })
+    const result = await executeOandaTool('oanda_place_order', validOrderInput)
+    expect(result.content).not.toMatch(/live trading requires/)
+    expect(result.content).toMatch(/OANDA_PAPER_API_KEY|OANDA_API_KEY/)
   })
 })
