@@ -7,7 +7,7 @@ import type Anthropic from '@anthropic-ai/sdk'
 
 const FEED_BASE = 'https://nfs.faireconomy.media'
 
-interface CalendarEvent {
+export interface CalendarEvent {
   title: string
   country: string
   date: string
@@ -16,7 +16,8 @@ interface CalendarEvent {
   previous: string
 }
 
-async function fetchCalendar(week: 'this' | 'next'): Promise<CalendarEvent[]> {
+// Exported for direct use by validate-setup.ts's news-proximity checks (not just the tool wrapper).
+export async function fetchCalendar(week: 'this' | 'next'): Promise<CalendarEvent[]> {
   const url = `${FEED_BASE}/ff_calendar_${week}week.json`
   const res = await fetch(url, { headers: { accept: 'application/json' } })
   const text = await res.text()

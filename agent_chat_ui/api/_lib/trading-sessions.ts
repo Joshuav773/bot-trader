@@ -1,0 +1,95 @@
+// Session engine — session windows and the pair-session fitness matrix from SESSION_PLAYBOOK.md.
+// Backs validate_setup's session guard (Phase 2) and the confluence scanner's session-aware
+// ordering (Phase 3). See docs/forex-reliability-plan.md.
+
+export type SessionName = 'sydney' | 'tokyo' | 'london' | 'ny' | 'overlap'
+export type Fitness = 'BEST' | 'OK' | 'AVOID'
+
+// UTC hour windows, from SESSION_PLAYBOOK.md "THE 4 SESSIONS — TIMES & CHARACTERISTICS".
+// Sydney wraps midnight (21 -> 06); the rest are same-day.
+const SESSION_WINDOWS: Record<SessionName, { startUtc: number; endUtc: number }> = {
+  sydney: { startUtc: 21, endUtc: 6 },
+  tokyo: { startUtc: 0, endUtc: 9 },
+  london: { startUtc: 7, endUtc: 16 },
+  ny: { startUtc: 13, endUtc: 22 },
+  overlap: { startUtc: 13, endUtc: 16 },
+}
+
+function isInWindow(hourUtc: number, startUtc: number, endUtc: number): boolean {
+  if (startUtc <= endUtc) return hourUtc >= startUtc && hourUtc < endUtc
+  return hourUtc >= startUtc || hourUtc < endUtc // wraps midnight
+}
+
+export function activeSessions(now: Date = new Date()): SessionName[] {
+  const hourUtc = now.getUTCHours()
+  return (Object.keys(SESSION_WINDOWS) as SessionName[]).filter((s) =>
+    isInWindow(hourUtc, SESSION_WINDOWS[s].startUtc, SESSION_WINDOWS[s].endUtc),
+  )
+}
+
+// FAILs new entries Friday >= 18:00 UTC (2 PM ET) — end-of-week book-closing flow, the
+// contributing factor (alongside the unenforced R:R gate) in the 2026-07-10 loss.
+export function isFridayCutoff(now: Date = new Date()): boolean {
+  return now.getUTCDay() === 5 && now.getUTCHours() >= 18
+}
+
+// Pair -> session fitness, derived from SESSION_PLAYBOOK.md's "PAIR MASTER LIST — SESSION
+// ASSIGNMENT" table (Best/Secondary/Avoid columns). That table's granularity doesn't map 1:1
+// onto these 5 session slots, so this is a documented interpretation, not a mechanical
+// transcription:
+//   - "Best" -> BEST for the matching session(s).
+//   - "Secondary" -> OK for the matching session(s).
+//   - "Avoid: Asia" -> AVOID for tokyo, and ALSO sydney unless the pair is one of the
+//     Sydney-native pairs (AUD/NZD/JPY-cross) — matches this plan's own example ("GBP/EUR
+//     pairs during Sydney/Tokyo" should be AVOID) and SESSION_PLAYBOOK's "Sydney = low
+//     volume, avoid most pairs" framing.
+//   - "Avoid: Late NY" has no matching slot here (NY isn't split into sub-windows) and is
+//     left unmodeled rather than guessed.
+//   - Anything not stated defaults to OK (unknown != bad).
+const PAIR_SESSION_FITNESS: Record<string, Partial<Record<SessionName, Fitness>>> = {
+  EUR_USD: { london: 'BEST', overlap: 'OK', ny: 'OK', tokyo: 'AVOID', sydney: 'AVOID' },
+  GBP_USD: { london: 'BEST', overlap: 'OK', ny: 'OK', tokyo: 'AVOID', sydney: 'AVOID' },
+  USD_JPY: { ny: 'BEST', tokyo: 'OK', sydney: 'OK', london: 'OK', overlap: 'OK' },
+  GBP_JPY: { london: 'BEST', ny: 'OK', overlap: 'OK', tokyo: 'AVOID', sydney: 'AVOID' },
+  EUR_JPY: { london: 'BEST', tokyo: 'OK', ny: 'OK', sydney: 'OK', overlap: 'OK' },
+  AUD_USD: { sydney: 'BEST', tokyo: 'BEST', london: 'OK', ny: 'OK', overlap: 'OK' },
+  AUD_JPY: { tokyo: 'BEST', sydney: 'OK', london: 'AVOID', ny: 'OK', overlap: 'OK' },
+  NZD_USD: { sydney: 'BEST', london: 'OK', tokyo: 'OK', ny: 'OK', overlap: 'OK' },
+  USD_CAD: { ny: 'BEST', london: 'OK', tokyo: 'AVOID', sydney: 'AVOID', overlap: 'OK' },
+  USD_CHF: { london: 'BEST', ny: 'OK', tokyo: 'AVOID', sydney: 'AVOID', overlap: 'OK' },
+  XAU_USD: { ny: 'BEST', london: 'OK', tokyo: 'AVOID', sydney: 'AVOID', overlap: 'OK' },
+}
+
+// Fitness across whichever sessions are CURRENTLY active (there can be more than one, e.g.
+// London+NY+Overlap all active 13:00-16:00 UTC). Best-of-active wins: if any active session
+// rates the pair BEST, the overall verdict is BEST, etc. Pairs with no matrix entry default
+// to OK (no data isn't a reason to block).
+export function pairSessionFitness(pair: string, sessions: SessionName[]): Fitness {
+  const matrix = PAIR_SESSION_FITNESS[pair.toUpperCase()]
+  if (!matrix || sessions.length === 0) return 'OK'
+  const fitnesses = sessions.map((s) => matrix[s] ?? 'OK')
+  if (fitnesses.includes('BEST')) return 'BEST'
+  if (fitnesses.includes('OK')) return 'OK'
+  return 'AVOID'
+}
+
+function hoursUntilSessionStart(now: Date, session: SessionName): number {
+  const nowHour = now.getUTCHours() + now.getUTCMinutes() / 60
+  let diff = SESSION_WINDOWS[session].startUtc - nowHour
+  if (diff <= 0) diff += 24
+  return diff
+}
+
+// For "dual-session awareness": when a pair's current fitness is AVOID (or the model wants to
+// stage an alert instead of forcing a bad-session entry), this finds the next session where the
+// pair rates BEST, so the response can say "stage an alert for London open" instead of just
+// blocking.
+export function nextBestSession(pair: string, now: Date = new Date()): { session: SessionName; startsInHours: number; startUtc: number } | undefined {
+  const matrix = PAIR_SESSION_FITNESS[pair.toUpperCase()]
+  if (!matrix) return undefined
+  const candidates = (Object.keys(SESSION_WINDOWS) as SessionName[])
+    .filter((s) => matrix[s] === 'BEST')
+    .map((s) => ({ session: s, startsInHours: hoursUntilSessionStart(now, s), startUtc: SESSION_WINDOWS[s].startUtc }))
+    .sort((a, b) => a.startsInHours - b.startsInHours)
+  return candidates[0]
+}

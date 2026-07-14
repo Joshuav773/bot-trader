@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest'
+import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness } from './trading-sessions.js'
+
+function utc(hour: number, minute = 0, day = 15 /* a Wednesday in July 2026 */): Date {
+  return new Date(Date.UTC(2026, 6, day, hour, minute))
+}
+
+describe('activeSessions', () => {
+  it('is [london, ny, overlap] during the 13-16 UTC overlap window', () => {
+    expect(activeSessions(utc(14))).toEqual(expect.arrayContaining(['london', 'ny', 'overlap']))
+    expect(activeSessions(utc(14))).toHaveLength(3)
+  })
+
+  it('is [sydney, tokyo] in the early Asia window', () => {
+    expect(activeSessions(utc(2))).toEqual(expect.arrayContaining(['sydney', 'tokyo']))
+    expect(activeSessions(utc(2))).toHaveLength(2)
+  })
+
+  it('is [ny] only in late NY before Sydney opens', () => {
+    expect(activeSessions(utc(20))).toEqual(['ny'])
+  })
+
+  it('is [sydney] right at the wrap boundary (22:00 UTC, after NY closes)', () => {
+    expect(activeSessions(utc(22))).toEqual(['sydney'])
+  })
+
+  it('is [tokyo] only in the pre-London gap (sydney already wrapped off, london not open yet)', () => {
+    expect(activeSessions(utc(6))).toEqual(['tokyo'])
+  })
+})
+
+describe('isFridayCutoff', () => {
+  it('is true Friday at/after 18:00 UTC', () => {
+    // 2026-07-17 is a Friday
+    expect(isFridayCutoff(new Date(Date.UTC(2026, 6, 17, 18, 0)))).toBe(true)
+    expect(isFridayCutoff(new Date(Date.UTC(2026, 6, 17, 23, 0)))).toBe(true)
+  })
+
+  it('is false Friday before 18:00 UTC', () => {
+    expect(isFridayCutoff(new Date(Date.UTC(2026, 6, 17, 17, 59)))).toBe(false)
+  })
+
+  it('is false on other days regardless of hour', () => {
+    // 2026-07-16 is a Thursday
+    expect(isFridayCutoff(new Date(Date.UTC(2026, 6, 16, 20, 0)))).toBe(false)
+  })
+
+  it('reproduces the corrected trade #6 timing: Friday 15:10 UTC is NOT past the cutoff', () => {
+    // 2026-07-10 is a Friday; the corrected journal has entry at 15:10 UTC, well before 18:00.
+    // Friday timing alone did not make this trade cutoff-blocked -- the R:R gate should have.
+    expect(isFridayCutoff(new Date(Date.UTC(2026, 6, 10, 15, 10)))).toBe(false)
+  })
+})
+
+describe('pairSessionFitness', () => {
+  it('rates GBP/USD AVOID during tokyo+sydney (the plan\'s own example)', () => {
+    expect(pairSessionFitness('GBP_USD', ['tokyo'])).toBe('AVOID')
+    expect(pairSessionFitness('GBP_USD', ['sydney'])).toBe('AVOID')
+    expect(pairSessionFitness('GBP_USD', ['sydney', 'tokyo'])).toBe('AVOID')
+  })
+
+  it('rates XAU/USD AVOID during Asia (the plan\'s own example)', () => {
+    expect(pairSessionFitness('XAU_USD', ['tokyo'])).toBe('AVOID')
+  })
+
+  it('rates GBP/USD BEST during london', () => {
+    expect(pairSessionFitness('GBP_USD', ['london'])).toBe('BEST')
+  })
+
+  it('takes the best-of-active when multiple sessions overlap', () => {
+    // london=BEST, ny=OK, overlap=OK for GBP_USD -> overall BEST during the 13-16 window
+    expect(pairSessionFitness('GBP_USD', ['london', 'ny', 'overlap'])).toBe('BEST')
+  })
+
+  it('defaults unknown pairs to OK', () => {
+    expect(pairSessionFitness('EUR_GBP', ['tokyo'])).toBe('OK')
+  })
+})
+
+describe('nextBestSession', () => {
+  it('finds london as the next best session for GBP/USD from the tokyo window', () => {
+    const result = nextBestSession('GBP_USD', utc(2))
+    expect(result?.session).toBe('london')
+    expect(result?.startsInHours).toBeCloseTo(5, 5) // 07:00 - 02:00
+  })
+
+  it('returns undefined for a pair with no matrix entry', () => {
+    expect(nextBestSession('EUR_GBP', utc(2))).toBeUndefined()
+  })
+})

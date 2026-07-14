@@ -52,6 +52,9 @@ agents/
 - `agent_chat_ui/api/_lib/trade-math.ts` — Deterministic pip/R:R math (forex-trader); single source of truth, not narrated by the model
 - `agent_chat_ui/api/_lib/recommendations.ts` — Persistent forex trade-recommendation store, survives history trimming
 - `agent_chat_ui/api/_lib/kv-store.ts` — Generic Redis-or-file JSON store backing `recommendations.ts`
+- `agent_chat_ui/api/_lib/validate-setup.ts` — Code-enforced gate: R:R, zone-factor score, rejection-candle shape, session/news/distribution checks
+- `agent_chat_ui/api/_lib/trading-sessions.ts` — Session windows + pair→session fitness matrix (from `SESSION_PLAYBOOK.md`)
+- `agent_chat_ui/api/_lib/swings.ts` — Fractal swing-high/low detection, backs the distribution guard (and later, the confluence scanner)
 - `agent_chat_ui/api/chat.ts` — Unified SSE chat endpoint (replaces Cursor's launch/followup/status/stop)
 - `agent_chat_ui/api/conversations.ts` — List/get conversations
 - `agent_chat_ui/api/auth.ts` — API key authentication
@@ -104,10 +107,16 @@ Price/candle data tools always stay pinned to the live account (see above) even 
 
 `agent_chat_ui/api/_lib/recommendations.ts` persists every recommendation the forex agent makes — pair, direction, zone, entry, stop, targets, confluence, and a server-computed R:R to T1 — in a store keyed `bot-trader:recommendations` (Redis when `REDIS_URL` is set, `/tmp` file otherwise, via the shared `kv-store.ts` helper). This exists because on 2026-07-10 a recommendation lived only in chat history, got trimmed out by `MAX_HISTORY_TURNS` two hours later, and the agent then re-judged its own trade from memory — misreading the entry time, mislogging the entry price, and fabricating a confluence score to blame the user for a loss it had actually recommended. See `docs/forex-reliability-plan.md` for the full forensics.
 
-- `log_recommendation` / `update_recommendation` / `close_recommendation` / `list_recommendations` — create, transition, close, and list recommendations. The system prompt requires `log_recommendation` before any "enterable" green-light; R:R to T1 is computed by `trade-math.ts`'s `rr()` at logging time, so a geometrically bad setup (the exact failure mode of the 2026-07-10 trade) is rejected before it's ever presented to the user.
+- `log_recommendation` / `update_recommendation` / `close_recommendation` / `list_recommendations` — create, transition, close, and list recommendations. The system prompt requires `log_recommendation` before any "enterable" green-light. Setting `entry` (an actionable trigger, not a watch-only zone) runs the full `validate_setup` gate internally and REJECTS the whole call on FAIL — nothing gets persisted, so a rejected setup can never become "the ticket" for a green-light.
 - Realized pips on close are computed server-side by `trade-math.ts`'s `pips()` from the recorded fill price and close price — the model never hand-types a pip number.
 - The system prompt injects an `## OPEN RECOMMENDATIONS` block on every request (via `formatOpenRecommendationsBlock()` in `buildSystemPrompt`), so open trades stay visible to the agent regardless of history trimming.
-- `agent_chat_ui/api/_lib/trade-math.ts` is the single source of truth for pip sizing (`pipSize`), signed pip distance (`pips`), and risk:reward (`rr`, which throws on a wrong-side stop/target rather than returning a misleading ratio) — used by both `recommendations.ts` and (eventually) the `validate_setup` gate.
+- `agent_chat_ui/api/_lib/trade-math.ts` is the single source of truth for pip sizing (`pipSize`), signed pip distance (`pips`), and risk:reward (`rr`, which throws on a wrong-side stop/target rather than returning a misleading ratio) — used by both `recommendations.ts` and `validate-setup.ts`.
+
+#### The `validate_setup` gate (`agent_chat_ui/api/_lib/validate-setup.ts`)
+
+Also callable directly as a tool (to preview/iterate on a setup before committing to `log_recommendation`), and always run internally by `log_recommendation` when `entry` is set. Recomputes R:R to every target (FAIL if T1 < 1:1 or the last target < 1:2 — the exact gate that should have blocked the 2026-07-10 trade's 1:1.1), drops any confluence factor whose level falls outside the zone and FAILs on score, fetches the claimed H1 rejection candle from OANDA and checks its wick/body shape in code, checks the stop sits beyond the zone's tested wick extreme, checks session fitness and the Friday-18:00-UTC cutoff (`trading-sessions.ts` — session windows plus the pair→session fitness matrix derived from `SESSION_PLAYBOOK.md`), checks news proximity via the ForexFactory feed (FAIL inside 30min, WARN inside the ~13h hold window), and runs the distribution/accumulation guard (`swings.ts`'s fractal swing-high/low detector — FAILs a long when the last 3 H4 swing highs step down while price still hovers near the most recent one, mirrored for shorts). Returns `{verdict, effectiveScore, failures[], warnings[], computed: {rrT1, rrT2, rrT3, spreadPips, stopPips}, sessionFitness, nextBestSession}`. I/O (candles, calendar, price) is injected via a `deps` parameter so the check logic is unit-testable without live network calls — see `validate-setup.test.ts`.
+
+`oanda_place_order` additionally requires a `recommendation_id` from a `log_recommendation` call whose gate PASSed (`codeVerdict: 'PASS'`) and whose status is still `triggered` or `watching` — enforced via a dynamic import of `recommendations.ts` inside `oanda.ts`'s `placeOrder` (dynamic to avoid a static circular import, since `recommendations.ts` → `validate-setup.ts` → `oanda.ts`).
 
 ## Conversation History Window
 
