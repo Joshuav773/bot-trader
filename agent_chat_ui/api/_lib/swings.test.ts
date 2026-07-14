@@ -24,35 +24,50 @@ describe('findSwingHighs / findSwingLows', () => {
   })
 })
 
-describe('isDistributing (the 2026-07-10 distribution guard)', () => {
-  it('flags a LONG as distributing: 3 successively lower swing highs, price still near the last one', () => {
+describe('isDistributing (the 2026-07-10 distribution guard — ported from scan_v2.py)', () => {
+  // distributionCandles([3.0, 2.5, 2.0]) has overall H/L range [0.0, 3.0] across all 15 candles
+  // (rangeHi = max high = 3.0, rangeLo = min low = 0.0), so the top quartile starts at 2.25.
+
+  it('flags a LONG as distributing: 3 successively lower swing highs, price in the top quarter of the range', () => {
     const candles = distributionCandles([3.0, 2.5, 2.0]) // descending highs
-    expect(isDistributing(candles, 'LONG', 1.9)).toBe(true) // close to the last peak (2.0)
+    expect(isDistributing(candles, 'LONG', 2.8)).toBe(true) // pos = 2.8/3.0 = 0.93 > 0.75
   })
 
   it('does not flag a LONG in a healthy uptrend: successively HIGHER swing highs', () => {
     const candles = distributionCandles([2.0, 2.5, 3.0]) // ascending highs
-    expect(isDistributing(candles, 'LONG', 2.9)).toBe(false)
+    expect(isDistributing(candles, 'LONG', 2.9)).toBe(false) // top quartile, but not descending
   })
 
-  it('does not flag a LONG when price has already pulled well back from the last swing high', () => {
+  it('does not flag a LONG when price is not in the top quarter of the range', () => {
     const candles = distributionCandles([3.0, 2.5, 2.0]) // descending highs, same as the flagged case
-    expect(isDistributing(candles, 'LONG', 0.5)).toBe(false) // far from the last high, well outside the 25% band
+    expect(isDistributing(candles, 'LONG', 0.5)).toBe(false) // pos = 0.5/3.0 = 0.17, well below 0.75
   })
 
-  it('mirrors for SHORT: 3 successively higher swing lows (accumulation) flags it', () => {
+  it('mirrors for SHORT: 3 successively higher swing lows, price in the bottom quarter of the range', () => {
     // Mirror shape: ascending swing lows at idx 2/7/12 (0.3, 0.8, 1.2), plus one clean swing
-    // high at idx 9 (3.0) so there's a real range to measure the 25% band against.
+    // high at idx 9 (3.0). Overall range [0.3, 3.0] -> bottom quartile ends at 0.975.
     const highs = [1.0, 1.2, 1.0, 1.2, 1.0, 1.0, 1.2, 1.0, 1.2, 3.0, 1.2, 1.0, 1.2, 1.0, 1.2]
     const lows = [2.0, 1.5, 0.3, 1.5, 2.0, 2.0, 1.5, 0.8, 1.5, 2.0, 2.0, 1.5, 1.2, 1.5, 2.0]
     const candles: Candle[] = highs.map((high, i) => ({ time: `t${i}`, high, low: lows[i] }))
     expect(findSwingLows(candles).map((s) => s.price)).toEqual([0.3, 0.8, 1.2])
     expect(findSwingHighs(candles).map((s) => s.price)).toContain(3.0)
-    expect(isDistributing(candles, 'SHORT', 1.25)).toBe(true)
+    expect(isDistributing(candles, 'SHORT', 0.5)).toBe(true) // pos = (0.5-0.3)/2.7 = 0.07 < 0.25
+  })
+
+  it('does not flag a SHORT when price is not in the bottom quarter of the range', () => {
+    const highs = [1.0, 1.2, 1.0, 1.2, 1.0, 1.0, 1.2, 1.0, 1.2, 3.0, 1.2, 1.0, 1.2, 1.0, 1.2]
+    const lows = [2.0, 1.5, 0.3, 1.5, 2.0, 2.0, 1.5, 0.8, 1.5, 2.0, 2.0, 1.5, 1.2, 1.5, 2.0]
+    const candles: Candle[] = highs.map((high, i) => ({ time: `t${i}`, high, low: lows[i] }))
+    expect(isDistributing(candles, 'SHORT', 2.5)).toBe(false) // pos = (2.5-0.3)/2.7 = 0.81, nowhere near the bottom
   })
 
   it('returns false when fewer than 3 swing highs/lows exist', () => {
     const candles: Candle[] = [1, 2, 3, 2, 1].map((high, i) => ({ time: `t${i}`, high, low: high - 1 }))
-    expect(isDistributing(candles, 'LONG', 2.5)).toBe(false)
+    expect(isDistributing(candles, 'LONG', 2.9)).toBe(false)
+  })
+
+  it('returns false when the overall range is flat (zero-width)', () => {
+    const candles: Candle[] = Array.from({ length: 10 }, (_, i) => ({ time: `t${i}`, high: 1.0, low: 1.0 }))
+    expect(isDistributing(candles, 'LONG', 1.0)).toBe(false)
   })
 })

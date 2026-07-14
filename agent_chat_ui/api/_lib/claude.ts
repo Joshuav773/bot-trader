@@ -11,6 +11,7 @@ import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js
 import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
 import { getRecommendationTools, executeRecommendationTool, formatOpenRecommendationsBlock } from './recommendations.js'
 import { getValidateSetupTools, executeValidateSetupTool } from './validate-setup.js'
+import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
 import { marketClock, toolTimeStamp } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -228,6 +229,7 @@ You have persistent recommendation-tracking tools: \`log_recommendation\`, \`upd
 - When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **Never infer a bare time**: if they give one without a zone ("11am"), ask "11am ET or UTC?" before writing anything to the record — do not guess.
 - When a trade closes, call \`close_recommendation\` with the close price. Pips are computed server-side from the fill price and close price — never write a pip number into \`TRADE_JOURNAL.md\` by hand again. Generate journal entries FROM the closed recommendation record, copying its computed pips and R:R verbatim.
 - Call \`list_recommendations\` at the start of every session and whenever asked what trades are open.
+- **Morning/session scans MUST call \`run_confluence_scan\` FIRST** and present its results as the baseline — it mechanically applies the 5-step protocol (structure, a zone anchored at a real swing origin, confluence factors, session fitness, distribution guard) across the watchlist. You may argue a pair UP from its mechanical score only by naming a specific factor and level the validator will later check. You may NEVER present a pair the scan scored below 2 as enterable. **A scan that returns mostly NO_TRADE/MARKUP_ONLY is success, not failure** — say so plainly and stage alerts at the nearest valid zones instead of manufacturing a setup to fill the silence.
 ${openRecommendationsBlock}`
       : ''
 
@@ -381,6 +383,7 @@ async function executeNativeTool(
     if (name.startsWith('tradingview_')) return executeTradingViewTool(name, input)
     if (RECOMMENDATION_TOOL_NAMES.has(name)) return executeRecommendationTool(name, input)
     if (name === 'validate_setup') return executeValidateSetupTool(name, input)
+    if (name === 'run_confluence_scan') return executeConfluenceTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -463,6 +466,7 @@ export async function* runAgentLoop(
   const tradingViewTools = getTradingViewTools(session.agentId)
   const recommendationTools = getRecommendationTools(session.agentId)
   const validateSetupTools = getValidateSetupTools(session.agentId)
+  const confluenceTools = getConfluenceTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(oandaTools ?? []),
@@ -470,6 +474,7 @@ export async function* runAgentLoop(
     ...(tradingViewTools ?? []),
     ...(recommendationTools ?? []),
     ...(validateSetupTools ?? []),
+    ...(confluenceTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 

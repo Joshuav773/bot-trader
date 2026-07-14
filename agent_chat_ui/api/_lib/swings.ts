@@ -53,36 +53,37 @@ export function findSwingLows(candles: Candle[], lookaround = 2): SwingPoint[] {
 }
 
 // The distribution guard (the 2026-07-10 killer): the setup that lost money was a "long" at what
-// looked like a pullback entry, but the last 3 H4 swing highs were successively lower and price
-// was still hovering near the most recent one -- distribution, not a healthy demand base. FAILs
-// for longs when the last 3 swing highs step down AND current price sits within 25% of the most
-// recent swing-high-to-swing-low range of that high (i.e. hasn't meaningfully pulled back).
-// Mirrors for shorts (successively higher swing lows = accumulation working against the short).
+// looked like a pullback entry, but the last 3 H4 swing highs were successively lower while price
+// sat in the top quarter of its recent range -- distribution, not a healthy demand base. Mirrors
+// for shorts (successively higher swing lows + price in the bottom quarter = accumulation working
+// against the short). This is a direct port of the reference implementation verified in a live
+// dry-run on 2026-07-13 (scan_v2.py, see docs/forex-reliability-plan.md Phase 3) — "within 25%"
+// means price position within the last 60 candles' high/low range, not distance from the swing
+// point itself.
+const RANGE_LOOKBACK = 60
+const TOP_QUARTILE = 0.75
+const BOTTOM_QUARTILE = 0.25
+
 export function isDistributing(
   candles: Candle[],
   direction: 'LONG' | 'SHORT',
   currentPrice: number,
 ): boolean {
-  const swingHighs = findSwingHighs(candles)
-  const swingLows = findSwingLows(candles)
+  const recent = candles.slice(-RANGE_LOOKBACK)
+  const rangeHi = Math.max(...recent.map((c) => c.high))
+  const rangeLo = Math.min(...recent.map((c) => c.low))
+  if (rangeHi === rangeLo) return false
+  const pos = (currentPrice - rangeLo) / (rangeHi - rangeLo)
 
   if (direction === 'LONG') {
-    if (swingHighs.length < 3) return false
-    const lastThree = swingHighs.slice(-3)
-    const successivelyLower = lastThree[0].price > lastThree[1].price && lastThree[1].price > lastThree[2].price
-    if (!successivelyLower) return false
-    const recentHigh = lastThree[2].price
-    const recentLow = swingLows.length ? swingLows[swingLows.length - 1].price : recentHigh
-    const range = Math.abs(recentHigh - recentLow) || Math.abs(recentHigh) * 0.001
-    return Math.abs(currentPrice - recentHigh) <= 0.25 * range
+    const lastThree = findSwingHighs(candles).slice(-3)
+    if (lastThree.length < 3) return false
+    const descending = lastThree[0].price > lastThree[1].price && lastThree[1].price > lastThree[2].price
+    return pos > TOP_QUARTILE && descending
   }
 
-  if (swingLows.length < 3) return false
-  const lastThree = swingLows.slice(-3)
-  const successivelyHigher = lastThree[0].price < lastThree[1].price && lastThree[1].price < lastThree[2].price
-  if (!successivelyHigher) return false
-  const recentLow = lastThree[2].price
-  const recentHigh = swingHighs.length ? swingHighs[swingHighs.length - 1].price : recentLow
-  const range = Math.abs(recentHigh - recentLow) || Math.abs(recentLow) * 0.001
-  return Math.abs(currentPrice - recentLow) <= 0.25 * range
+  const lastThree = findSwingLows(candles).slice(-3)
+  if (lastThree.length < 3) return false
+  const ascending = lastThree[0].price < lastThree[1].price && lastThree[1].price < lastThree[2].price
+  return pos < BOTTOM_QUARTILE && ascending
 }
