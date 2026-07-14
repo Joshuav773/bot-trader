@@ -90,7 +90,7 @@ export async function evaluateRecommendation(
     const result = evaluateFromCandles(record, candles, record.outcome?.closePrice)
     const evaluation = { ...result, windowStart, windowEnd, evaluatedAt: d.now.toISOString() }
     const updated = await setEvaluation(id, evaluation)
-    return { content: JSON.stringify(updated, null, 2) }
+    return { content: JSON.stringify(updated) }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return { content: `evaluate_recommendation error: ${message}`, is_error: true }
@@ -264,7 +264,7 @@ export async function executeEvaluationTool(name: string, input: Record<string, 
         return await evaluateRecommendation(String(input.id))
       case 'performance_report': {
         const report = await performanceReport()
-        return { content: JSON.stringify(report, null, 2) }
+        return { content: JSON.stringify(report) }
       }
       default:
         return { content: `Unknown tool: ${name}`, is_error: true }

@@ -137,7 +137,7 @@ export async function executeTradingViewTool(name: string, input: Record<string,
         const symbol = input.symbol ? String(input.symbol) : undefined
         const limit = (input.limit as number) ?? 20
         const alerts = await getAlerts(symbol, limit)
-        return { content: JSON.stringify(alerts, null, 2) }
+        return { content: JSON.stringify(alerts) }
       }
       default:
         return { content: `Unknown TradingView tool: ${name}`, is_error: true }

@@ -120,16 +120,10 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
   {
     name: 'log_recommendation',
     description:
-      "REQUIRED before telling the user a setup is enterable — a green-light without a logged recommendation is a " +
-      'protocol violation, the record IS the ticket. Creates a persistent record (pair, direction, zone, entry, ' +
-      'stop, targets, confluence) that survives conversation history trimming, so the agent can never again forget ' +
-      "or misjudge its own call. " +
-      'Leave entry unset for a watch-only zone price hasn\'t reached yet (status becomes "watching") — no ' +
-      'structureClaim/rejectionCandleTime needed yet. Set entry for an actionable, enterable-now setup (status ' +
-      'becomes "triggered") — this REQUIRES structureClaim and rejectionCandleTime too, because setting entry runs ' +
-      'the full validate_setup gate internally (R:R, zone-factor score, the rejection candle itself, stop-beyond-' +
-      'zone, session/news/distribution checks, all fetched and computed server-side). A FAIL from that gate rejects ' +
-      'the whole call — the setup cannot be logged as triggered, which means it cannot be presented as enterable.',
+      'Persist a trade recommendation. REQUIRED before telling the user any setup is enterable — the record IS the ' +
+      'ticket. Omit entry for a watch-only zone (status "watching"); set entry for an enterable-now setup (status ' +
+      '"triggered"), which also requires structureClaim + rejectionCandleTime and runs the full validate_setup gate ' +
+      'server-side — a FAIL rejects the whole call.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -173,9 +167,8 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
   {
     name: 'update_recommendation',
     description:
-      'Update a recommendation\'s status or record the user\'s fill. Call this IMMEDIATELY when the user reports an ' +
-      'entry ("I entered" / "I\'m in") — pass their stated price, then echo it back with a timezone and ask for ' +
-      "correction if unsure. The fill timestamp is always the server clock, never inferred from the user's message.",
+      'Update a recommendation\'s status or record the user\'s fill. Call IMMEDIATELY when the user reports an entry ' +
+      '("I entered" / "I\'m in") with their stated price; the fill timestamp is the server clock, never inferred.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -197,9 +190,8 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
   {
     name: 'close_recommendation',
     description:
-      'Close a recommendation and record its outcome. Pips are computed server-side from the fill price (or the ' +
-      'recommended entry, if the user never confirmed a fill) and the close price — never write a pip number into ' +
-      'the journal by hand again.',
+      'Close a recommendation and record its outcome. Realized pips are computed server-side from the recorded fill ' +
+      '(or recommended entry) and the close price — never hand-write pip numbers.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -337,7 +329,7 @@ export async function executeRecommendationTool(
         const all = await store.load()
         all.push(record)
         await store.save(all)
-        return { content: JSON.stringify(record, null, 2) }
+        return { content: JSON.stringify(record) }
       }
 
       case 'update_recommendation': {
@@ -365,7 +357,7 @@ export async function executeRecommendationTool(
 
         all[index] = record
         await store.save(all)
-        return { content: JSON.stringify(record, null, 2) }
+        return { content: JSON.stringify(record) }
       }
 
       case 'close_recommendation': {
@@ -393,7 +385,7 @@ export async function executeRecommendationTool(
 
         all[index] = record
         await store.save(all)
-        return { content: JSON.stringify(record, null, 2) }
+        return { content: JSON.stringify(record) }
       }
 
       case 'list_recommendations': {
@@ -404,7 +396,7 @@ export async function executeRecommendationTool(
           .filter((r) => r.status === 'closed')
           .sort((a, b) => (b.outcome?.at ?? '').localeCompare(a.outcome?.at ?? ''))
           .slice(0, closedLimit)
-        return { content: JSON.stringify({ open, recentClosed: closed }, null, 2) }
+        return { content: JSON.stringify({ open, recentClosed: closed }) }
       }
 
       default:
