@@ -81,6 +81,18 @@ export function marketClock(now: Date = new Date()): MarketClock {
   }
 }
 
+// Dual-labels a SPECIFIC timestamp (not "now") in both zones, e.g. "15:00 UTC (11:00 AM ET)".
+// This is the fix for the specific misread that corrupted the 2026-07-10 journal entry — the
+// user's "I entered at 11am" (11 AM ET = 15:00 UTC) was read back as 11:00 UTC. Any code that
+// displays a recommendation/fill/close timestamp to the model or user should render it through
+// this, not a bare ISO string or a single zone.
+export function dualTimeLabel(at: Date | string): string {
+  const d = typeof at === 'string' ? new Date(at) : at
+  const utcHHMM = d.toISOString().slice(11, 16)
+  const et = etParts(d)
+  return `${utcHHMM} UTC (${et.hour}:${et.minute} ${et.dayPeriod} ET)`
+}
+
 // One-line stamp prepended to every native tool result. ~30 tokens — cheap enough to pay on
 // every call, and it re-grounds the model's clock at the exact moment it reads market data,
 // which is where temporal reasoning actually happens. Appended results never mutate earlier

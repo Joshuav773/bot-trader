@@ -4,6 +4,7 @@ import { resolve } from 'path'
 import { createKvStore } from './kv-store.js'
 import { pips, rr, type Direction } from './trade-math.js'
 import { validateSetup } from './validate-setup.js'
+import { dualTimeLabel } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -81,8 +82,8 @@ export async function formatOpenRecommendationsBlock(): Promise<string> {
   if (open.length === 0) return ''
   const lines = open.map((r) => {
     const entryStr = r.entry !== null ? `@ ${r.entry}` : '(watching, not yet triggered)'
-    const fillStr = r.userFill ? `user_filled @ ${r.userFill.price} (${r.userFill.at})` : r.status
-    return `[${r.id}] ${r.pair} ${r.direction} — recommended ${r.createdAt} ${entryStr}, stop ${r.stop}, T1 ${r.targets[0] ?? 'n/a'}. Status: ${fillStr}.`
+    const fillStr = r.userFill ? `user_filled @ ${r.userFill.price} (${dualTimeLabel(r.userFill.at)})` : r.status
+    return `[${r.id}] ${r.pair} ${r.direction} — recommended ${dualTimeLabel(r.createdAt)} ${entryStr}, stop ${r.stop}, T1 ${r.targets[0] ?? 'n/a'}. Status: ${fillStr}.`
   })
   return `\n## OPEN RECOMMENDATIONS (server state — authoritative, survives history trimming)\n${lines.join('\n')}\n`
 }
