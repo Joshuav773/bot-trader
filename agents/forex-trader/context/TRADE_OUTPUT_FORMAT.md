@@ -2,7 +2,7 @@
 
 Every time a valid trade setup is identified, output must include TWO sections in this order:
 
-1. **The technical table** (pair, direction, entry zone, stop, targets, confluence score, R:R) — for reference
+1. **The technical table** (recommendation `id`, pair, direction, entry zone, stop, targets, confluence score, R:R) — for reference. The `id` comes from `log_recommendation`/`validate_setup` and is the only durable way the user can reference this specific setup later ("close rec_123") once conversation history has been trimmed — always include it.
 2. **The plain-English entry guide** below — this is what the user actually reads and follows
 
 The entry guide is mandatory. Never skip it. Write it as if the reader has never placed a trade before.
