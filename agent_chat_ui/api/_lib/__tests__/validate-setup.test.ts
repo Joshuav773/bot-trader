@@ -7,9 +7,9 @@ import {
   checkZoneFactors,
   validateSetup,
   type ValidateSetupInput,
-} from './validate-setup.js'
-import type { Candle } from './oanda.js'
-import type { CalendarEvent } from './forexfactory.js'
+} from '../validate-setup.js'
+import type { Candle } from '../oanda.js'
+import type { CalendarEvent } from '../forexfactory.js'
 
 describe('checkRR — the actual gate that should have caught the 2026-07-10 loss', () => {
   it('FAILs the exact 2026-07-10 recommended setup with rrT1 < 1.0', () => {

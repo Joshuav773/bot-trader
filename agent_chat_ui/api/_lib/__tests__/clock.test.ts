@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dualTimeLabel } from './clock.js'
+import { dualTimeLabel } from '../clock.js'
 
 describe('dualTimeLabel', () => {
   it('formats the corrected trade #6 entry time correctly: 15:10 UTC = 11:10 AM ET', () => {

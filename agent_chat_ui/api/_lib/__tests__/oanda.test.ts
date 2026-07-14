@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TradeRecommendation } from './recommendations.js'
+import type { TradeRecommendation } from '../recommendations.js'
 
 // Safety: .env.local carries real OANDA credentials (including the paper account) for local
 // dev. These tests exercise oanda_place_order's recommendation-gate rejection paths, which must
@@ -14,7 +14,7 @@ function stubNoOandaCreds() {
   vi.stubEnv('OANDA_PAPER_ACCOUNT_ID', '')
 }
 
-vi.mock('./recommendations.js', () => ({
+vi.mock('../recommendations.js', () => ({
   getRecommendation: vi.fn(),
 }))
 
@@ -48,14 +48,14 @@ const validOrderInput = {
 }
 
 describe('oanda_place_order recommendation gate', () => {
-  let executeOandaTool: typeof import('./oanda.js').executeOandaTool
-  let getRecommendationMock: typeof import('./recommendations.js').getRecommendation
+  let executeOandaTool: typeof import('../oanda.js').executeOandaTool
+  let getRecommendationMock: typeof import('../recommendations.js').getRecommendation
 
   beforeEach(async () => {
     stubNoOandaCreds()
-    const oanda = await import('./oanda.js')
+    const oanda = await import('../oanda.js')
     executeOandaTool = oanda.executeOandaTool
-    getRecommendationMock = (await import('./recommendations.js')).getRecommendation
+    getRecommendationMock = (await import('../recommendations.js')).getRecommendation
     vi.mocked(getRecommendationMock).mockReset()
   })
 
