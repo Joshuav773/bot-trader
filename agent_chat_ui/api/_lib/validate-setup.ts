@@ -1,0 +1,377 @@
+import type Anthropic from '@anthropic-ai/sdk'
+import { pips, rr, spreadPips as computeSpreadPips, type Direction } from './trade-math.js'
+import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
+import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
+import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
+import { isDistributing } from './swings.js'
+
+// The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
+// The model proposes a setup, this disposes of it. Built specifically to catch the failure mode
+// of the 2026-07-10 GBP/USD loss -- a bad R:R and a distribution pattern both got waved through
+// in prose. See docs/forex-reliability-plan.md.
+
+export interface ValidateSetupInput {
+  instrument: string
+  direction: Direction
+  structureClaim: string
+  zone: { lo: number; hi: number }
+  factors: { name: string; level: number }[]
+  entry: number
+  stop: number
+  targets: number[]
+  rejectionCandleTime: string
+}
+
+export interface ValidateSetupResult {
+  verdict: 'PASS' | 'FAIL'
+  effectiveScore: number
+  failures: string[]
+  warnings: string[]
+  computed: {
+    rrT1: number | null
+    rrT2: number | null
+    rrT3: number | null
+    spreadPips: number | null
+    stopPips: number
+  }
+  sessionFitness: Fitness
+  activeSessions: SessionName[]
+  nextBestSession?: { session: SessionName; startsInHours: number; startUtc: number }
+}
+
+// ── Constants (tune later) ──────────────────────────────────────────────
+
+const RR_T1_MIN = 1.0
+const RR_LAST_TARGET_MIN = 2.0
+const MIN_SCORE = 2
+const MIN_SCORE_LIVE = 3
+const NEWS_PRE_EVENT_MIN = 30
+const NEWS_HOLD_WINDOW_HOURS = 13 // midpoint of the plan's "~12-14h" hold window
+const REJECTION_WICK_MULTIPLE = 1.5
+const REJECTION_TIME_TOLERANCE_MIN = 30
+
+// ── Pure checks (independently unit-testable, no I/O) ───────────────────
+
+export function checkRR(
+  entry: number,
+  stop: number,
+  targets: number[],
+  direction: Direction,
+): { rrValues: (number | null)[]; failures: string[] } {
+  const failures: string[] = []
+  const rrValues = targets.map((t) => {
+    try {
+      return rr(entry, stop, t, direction)
+    } catch {
+      return null
+    }
+  })
+
+  const rrT1 = rrValues[0] ?? null
+  if (rrT1 === null || rrT1 < RR_T1_MIN) {
+    failures.push(
+      `rrT1 < 1.0 (computed ${rrT1 === null ? 'invalid geometry' : rrT1.toFixed(3)}, required >= ${RR_T1_MIN.toFixed(1)}).`,
+    )
+  }
+  const lastRR = rrValues.length ? rrValues[rrValues.length - 1] : null
+  if (lastRR === null || lastRR < RR_LAST_TARGET_MIN) {
+    failures.push(
+      `rrLastTarget < 2.0 (computed ${lastRR === null ? 'invalid geometry' : lastRR.toFixed(3)}, required >= ${RR_LAST_TARGET_MIN.toFixed(1)}).`,
+    )
+  }
+  return { rrValues, failures }
+}
+
+export function checkZoneFactors(
+  factors: { name: string; level: number }[],
+  zone: { lo: number; hi: number },
+): { effectiveScore: number; droppedFactors: string[]; failures: string[] } {
+  const lo = Math.min(zone.lo, zone.hi)
+  const hi = Math.max(zone.lo, zone.hi)
+  const inZone = factors.filter((f) => f.level >= lo && f.level <= hi)
+  const dropped = factors.filter((f) => !(f.level >= lo && f.level <= hi))
+  const effectiveScore = inZone.length
+  const minScore = process.env.OANDA_TRADING_ENV === 'live' ? MIN_SCORE_LIVE : MIN_SCORE
+  const failures: string[] = []
+  if (effectiveScore < minScore) {
+    failures.push(
+      `Effective confluence score ${effectiveScore} < required ${minScore}` +
+        (dropped.length ? ` (dropped ${dropped.length} factor(s) outside the zone: ${dropped.map((f) => f.name).join(', ')}).` : '.'),
+    )
+  }
+  return { effectiveScore, droppedFactors: dropped.map((f) => f.name), failures }
+}
+
+export function checkRejectionCandle(
+  candle: Candle,
+  priorCandle: Candle,
+  direction: Direction,
+): { pass: boolean; reason?: string } {
+  if (!candle.complete) {
+    return { pass: false, reason: 'Claimed rejection candle is not yet complete (still forming) -- cannot confirm.' }
+  }
+  const body = Math.abs(candle.close - candle.open)
+  if (direction === 'LONG') {
+    const lowerWick = Math.min(candle.open, candle.close) - candle.low
+    const qualifies = lowerWick >= REJECTION_WICK_MULTIPLE * body && candle.close > candle.open && candle.close > priorCandle.open
+    return qualifies
+      ? { pass: true }
+      : {
+          pass: false,
+          reason:
+            `Claimed bullish rejection candle does not qualify (lower wick ${lowerWick.toFixed(5)} vs ` +
+            `${(REJECTION_WICK_MULTIPLE * body).toFixed(5)} required [1.5x body ${body.toFixed(5)}], ` +
+            `close ${candle.close} vs open ${candle.open}, prior open ${priorCandle.open}).`,
+        }
+  }
+  const upperWick = candle.high - Math.max(candle.open, candle.close)
+  const qualifies = upperWick >= REJECTION_WICK_MULTIPLE * body && candle.close < candle.open && candle.close < priorCandle.open
+  return qualifies
+    ? { pass: true }
+    : {
+        pass: false,
+        reason:
+          `Claimed bearish rejection candle does not qualify (upper wick ${upperWick.toFixed(5)} vs ` +
+          `${(REJECTION_WICK_MULTIPLE * body).toFixed(5)} required [1.5x body ${body.toFixed(5)}], ` +
+          `close ${candle.close} vs open ${candle.open}, prior open ${priorCandle.open}).`,
+      }
+}
+
+export function checkStopBeyondZone(
+  zoneCandles: Candle[],
+  zone: { lo: number; hi: number },
+  stop: number,
+  direction: Direction,
+): { pass: boolean; reason?: string } {
+  const lo = Math.min(zone.lo, zone.hi)
+  const hi = Math.max(zone.lo, zone.hi)
+  const touching = zoneCandles.filter((c) => c.low <= hi && c.high >= lo)
+  if (touching.length === 0) {
+    return { pass: false, reason: "No candles found overlapping the claimed zone -- can't verify the stop is beyond the wick extreme." }
+  }
+  if (direction === 'LONG') {
+    const extreme = Math.min(...touching.map((c) => c.low))
+    return stop < extreme
+      ? { pass: true }
+      : { pass: false, reason: `Stop (${stop}) is not beyond the zone's wick extreme low (${extreme}) -- sits inside the zone's tested range.` }
+  }
+  const extreme = Math.max(...touching.map((c) => c.high))
+  return stop > extreme
+    ? { pass: true }
+    : { pass: false, reason: `Stop (${stop}) is not beyond the zone's wick extreme high (${extreme}) -- sits inside the zone's tested range.` }
+}
+
+export function checkNews(
+  events: CalendarEvent[],
+  currencies: string[],
+  now: Date,
+): { failures: string[]; warnings: string[] } {
+  const failures: string[] = []
+  const warnings: string[] = []
+  const upperCurrencies = currencies.map((c) => c.toUpperCase())
+  for (const e of events) {
+    if (!upperCurrencies.includes((e.country ?? '').toUpperCase())) continue
+    if ((e.impact ?? '').toLowerCase() !== 'high') continue
+    const eventTime = new Date(e.date)
+    if (Number.isNaN(eventTime.getTime())) continue
+    const minutesUntil = (eventTime.getTime() - now.getTime()) / 60000
+    if (minutesUntil >= 0 && minutesUntil <= NEWS_PRE_EVENT_MIN) {
+      failures.push(`High-impact ${e.country} event "${e.title}" fires in ${minutesUntil.toFixed(0)} min -- inside the ${NEWS_PRE_EVENT_MIN}-min no-entry window.`)
+    } else if (minutesUntil > NEWS_PRE_EVENT_MIN && minutesUntil <= NEWS_HOLD_WINDOW_HOURS * 60) {
+      warnings.push(
+        `High-impact ${e.country} event "${e.title}" lands within the likely hold window (in ${(minutesUntil / 60).toFixed(1)}h) -- do not hold through news without a plan.`,
+      )
+    }
+  }
+  return { failures, warnings }
+}
+
+// ── Orchestrator ─────────────────────────────────────────────────────────
+// I/O is injected via `deps` so the pure logic above can be exercised deterministically in
+// tests without live OANDA/ForexFactory calls; the real implementations are the defaults.
+
+export interface ValidateSetupDeps {
+  fetchCandles: typeof fetchCandles
+  fetchCalendar: typeof fetchCalendar
+  fetchPrice: typeof fetchPrice
+  now: Date
+}
+
+const defaultDeps: ValidateSetupDeps = {
+  fetchCandles,
+  fetchCalendar,
+  fetchPrice,
+  now: new Date(),
+}
+
+export async function validateSetup(
+  input: ValidateSetupInput,
+  deps: Partial<ValidateSetupDeps> = {},
+): Promise<ValidateSetupResult> {
+  const d = { ...defaultDeps, ...deps }
+  const instrument = input.instrument.toUpperCase()
+  const failures: string[] = []
+  const warnings: string[] = []
+
+  // 1. R:R
+  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction)
+  failures.push(...rrFailures)
+
+  // 2. Zone-factor score
+  const { effectiveScore, failures: scoreFailures } = checkZoneFactors(input.factors, input.zone)
+  failures.push(...scoreFailures)
+
+  // 3. Rejection candle (H1, fetched around the claimed timestamp)
+  try {
+    const rejTime = new Date(input.rejectionCandleTime)
+    const from = new Date(rejTime.getTime() - 2 * 3600 * 1000).toISOString()
+    const to = new Date(rejTime.getTime() + 3600 * 1000).toISOString()
+    const h1Candles = (await d.fetchCandles(instrument, 'H1', { from, to })).sort(
+      (a, b) => new Date(a.time).getTime() - new Date(b.time).getTime(),
+    )
+    const targetIdx = h1Candles.findIndex((c) => Math.abs(new Date(c.time).getTime() - rejTime.getTime()) < REJECTION_TIME_TOLERANCE_MIN * 60 * 1000)
+    if (targetIdx <= 0) {
+      failures.push("Could not locate the claimed rejection candle (or its prior candle) from OANDA H1 data.")
+    } else {
+      const rejCheck = checkRejectionCandle(h1Candles[targetIdx], h1Candles[targetIdx - 1], input.direction)
+      if (!rejCheck.pass) failures.push(rejCheck.reason!)
+    }
+  } catch (err) {
+    failures.push(`Rejection-candle check errored: ${err instanceof Error ? err.message : String(err)}`)
+  }
+
+  // 4 & 8. Stop-beyond-zone-extreme and distribution guard both read recent H4 candles.
+  let h4Candles: Candle[] = []
+  try {
+    h4Candles = await d.fetchCandles(instrument, 'H4', { count: 100 })
+  } catch (err) {
+    failures.push(`Could not fetch H4 candles for zone/distribution checks: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (h4Candles.length > 0) {
+    const zoneCheck = checkStopBeyondZone(h4Candles, input.zone, input.stop, input.direction)
+    if (!zoneCheck.pass) failures.push(zoneCheck.reason!)
+
+    const currentPrice = h4Candles[h4Candles.length - 1].close
+    if (isDistributing(h4Candles, input.direction, currentPrice)) {
+      failures.push(
+        `Distribution guard: the last 3 H4 swing ${input.direction === 'LONG' ? 'highs are successively lower' : 'lows are successively higher'} ` +
+          `while price sits within 25% of the most recent swing extreme -- this reads as ${input.direction === 'LONG' ? 'distribution' : 'accumulation'}, not a healthy ${input.direction === 'LONG' ? 'demand' : 'supply'} base.`,
+      )
+    }
+  }
+
+  // 5. Session + Friday cutoff
+  const active = activeSessions(d.now)
+  const sessionFitness = pairSessionFitness(instrument, active)
+  if (sessionFitness === 'AVOID') {
+    failures.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}].`)
+  }
+  if (isFridayCutoff(d.now)) {
+    failures.push('Friday cutoff: no new entries at or after 18:00 UTC (2 PM ET).')
+  }
+  const nextBest = sessionFitness !== 'BEST' ? nextBestSession(instrument, d.now) : undefined
+
+  // 6. News proximity
+  try {
+    const currencies = instrument.split('_')
+    const events = await d.fetchCalendar('this')
+    const newsCheck = checkNews(events, currencies, d.now)
+    failures.push(...newsCheck.failures)
+    warnings.push(...newsCheck.warnings)
+  } catch (err) {
+    warnings.push(`Could not fetch the economic calendar -- news proximity unchecked: ${err instanceof Error ? err.message : String(err)}`)
+  }
+
+  // Spread readout -- best-effort, not gating.
+  let spreadPipsValue: number | null = null
+  try {
+    const { bid, ask } = await d.fetchPrice(instrument)
+    if (Number.isFinite(bid) && Number.isFinite(ask)) spreadPipsValue = computeSpreadPips(instrument, bid, ask)
+  } catch {
+    // best-effort
+  }
+
+  const stopPips = Math.abs(pips(instrument, input.entry, input.stop))
+
+  return {
+    verdict: failures.length === 0 ? 'PASS' : 'FAIL',
+    effectiveScore,
+    failures,
+    warnings,
+    computed: {
+      rrT1: rrValues[0] ?? null,
+      rrT2: rrValues[1] ?? null,
+      rrT3: rrValues[2] ?? null,
+      spreadPips: spreadPipsValue,
+      stopPips,
+    },
+    sessionFitness,
+    activeSessions: active,
+    ...(nextBest ? { nextBestSession: nextBest } : {}),
+  }
+}
+
+// ── Tool schema ──────────────────────────────────────────────────────────
+
+export const VALIDATE_SETUP_TOOLS: Anthropic.Tool[] = [
+  {
+    name: 'validate_setup',
+    description:
+      'Run the full code-enforced gate on a proposed setup BEFORE calling log_recommendation. Recomputes R:R, ' +
+      "checks each confluence factor is actually inside the zone, fetches and checks the claimed rejection candle " +
+      "and the zone's wick extremes from real OANDA data, checks session fitness and Friday cutoff, checks news " +
+      'proximity, and runs the distribution/accumulation guard. Returns PASS or FAIL with specific failure reasons ' +
+      '-- a FAIL means the setup cannot be presented as enterable, full stop. This is the actual gate; your own ' +
+      'read of R:R or the rejection candle is not authoritative if it disagrees with this result.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        instrument: { type: 'string', description: 'OANDA instrument code, e.g. GBP_USD.' },
+        direction: { type: 'string', enum: ['LONG', 'SHORT'] },
+        structureClaim: { type: 'string', description: 'Your H4/Daily structure read, e.g. "HH/HL" or "LH/LL".' },
+        zone: {
+          type: 'object',
+          properties: { lo: { type: 'number' }, hi: { type: 'number' } },
+          required: ['lo', 'hi'],
+        },
+        factors: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { name: { type: 'string' }, level: { type: 'number' } },
+            required: ['name', 'level'],
+          },
+          description: 'Each confluence factor and the exact price level it sits at.',
+        },
+        entry: { type: 'number' },
+        stop: { type: 'number' },
+        targets: { type: 'array', items: { type: 'number' }, description: '[T1, T2, T3] in order.' },
+        rejectionCandleTime: { type: 'string', description: 'ISO timestamp of the H1 candle you are claiming as the rejection trigger.' },
+      },
+      required: ['instrument', 'direction', 'structureClaim', 'zone', 'factors', 'entry', 'stop', 'targets', 'rejectionCandleTime'],
+    },
+  },
+]
+
+export interface ToolResult {
+  content: string
+  is_error?: boolean
+}
+
+export async function executeValidateSetupTool(name: string, input: Record<string, unknown>): Promise<ToolResult> {
+  if (name !== 'validate_setup') return { content: `Unknown tool: ${name}`, is_error: true }
+  try {
+    const result = await validateSetup(input as unknown as ValidateSetupInput)
+    return { content: JSON.stringify(result, null, 2), is_error: result.verdict === 'FAIL' }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { content: `validate_setup error: ${message}`, is_error: true }
+  }
+}
+
+const VALIDATE_SETUP_AGENTS = new Set(['forex-trader'])
+
+export function getValidateSetupTools(agentId: string): Anthropic.Tool[] | undefined {
+  if (!VALIDATE_SETUP_AGENTS.has(agentId)) return undefined
+  return VALIDATE_SETUP_TOOLS
+}

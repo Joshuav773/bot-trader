@@ -3,6 +3,7 @@ import { config } from 'dotenv'
 import { resolve } from 'path'
 import { createKvStore } from './kv-store.js'
 import { pips, rr, type Direction } from './trade-math.js'
+import { validateSetup } from './validate-setup.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -64,6 +65,14 @@ async function findRecommendation(id: string): Promise<{ all: TradeRecommendatio
   return { all, index }
 }
 
+// Exported for oanda.ts's oanda_place_order gate (requires a PASS recommendation before it will
+// place an order) — imported dynamically there to avoid a static circular import, since this
+// module already imports validate-setup.ts, which imports oanda.ts.
+export async function getRecommendation(id: string): Promise<TradeRecommendation | undefined> {
+  const { all, index } = await findRecommendation(id)
+  return index === -1 ? undefined : all[index]
+}
+
 // System-prompt injection: makes open recommendations visible to the model on every request,
 // regardless of MAX_HISTORY_TURNS trimming. See buildSystemPrompt in claude.ts.
 export async function formatOpenRecommendationsBlock(): Promise<string> {
@@ -87,10 +96,13 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
       "REQUIRED before telling the user a setup is enterable — a green-light without a logged recommendation is a " +
       'protocol violation, the record IS the ticket. Creates a persistent record (pair, direction, zone, entry, ' +
       'stop, targets, confluence) that survives conversation history trimming, so the agent can never again forget ' +
-      "or misjudge its own call. R:R to T1 is computed server-side from these numbers, never narrated — if it's " +
-      'worse than you think, the call is rejected right here. ' +
-      'Leave entry unset for a watch-only zone price hasn\'t reached yet (status becomes "watching"); set it for ' +
-      'an actionable, enterable-now setup (status becomes "triggered").',
+      "or misjudge its own call. " +
+      'Leave entry unset for a watch-only zone price hasn\'t reached yet (status becomes "watching") — no ' +
+      'structureClaim/rejectionCandleTime needed yet. Set entry for an actionable, enterable-now setup (status ' +
+      'becomes "triggered") — this REQUIRES structureClaim and rejectionCandleTime too, because setting entry runs ' +
+      'the full validate_setup gate internally (R:R, zone-factor score, the rejection candle itself, stop-beyond-' +
+      'zone, session/news/distribution checks, all fetched and computed server-side). A FAIL from that gate rejects ' +
+      'the whole call — the setup cannot be logged as triggered, which means it cannot be presented as enterable.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -118,6 +130,14 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
             required: ['name', 'level'],
           },
           description: 'Each confluence factor and the price level it sits at, e.g. {name: "fib 61.8%", level: 1.34105}.',
+        },
+        structureClaim: {
+          type: 'string',
+          description: 'REQUIRED when entry is set. Your H4/Daily structure read, e.g. "HH/HL" or "LH/LL".',
+        },
+        rejectionCandleTime: {
+          type: 'string',
+          description: 'REQUIRED when entry is set. ISO timestamp of the H1 candle you are claiming as the rejection trigger — fetched and checked in code, not taken on your word.',
         },
       },
       required: ['pair', 'direction', 'zone', 'stop', 'targets', 'confluenceScore', 'confluenceFactors'],
@@ -219,13 +239,54 @@ export async function executeRecommendationTool(
         const confluenceScore = Number(input.confluenceScore)
         const confluenceFactors = (input.confluenceFactors as { name: string; level: number }[] | undefined) ?? []
 
-        const refEntry = provisionalEntry(direction, zone, entry)
         let rrToT1: number
-        try {
-          rrToT1 = rr(refEntry, stop, targets[0], direction)
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err)
-          return { content: `Recommendation rejected: ${message}`, is_error: true }
+        let codeVerdict = ''
+        let gateNote = 'logged, watching'
+
+        if (entry !== null) {
+          // Actionable green-light: run the full code-enforced gate (validate_setup) internally.
+          // A FAIL here rejects the whole log_recommendation call — nothing gets persisted, and
+          // the model has nothing to point to as "the ticket" that would let it green-light this.
+          const structureClaim = input.structureClaim !== undefined ? String(input.structureClaim) : ''
+          const rejectionCandleTime = input.rejectionCandleTime !== undefined ? String(input.rejectionCandleTime) : ''
+          if (!structureClaim || !rejectionCandleTime) {
+            return {
+              content: 'Recommendation rejected: structureClaim and rejectionCandleTime are required when entry is set — an actionable green-light must go through the full validate_setup gate.',
+              is_error: true,
+            }
+          }
+          const validation = await validateSetup({
+            instrument: pair,
+            direction,
+            structureClaim,
+            zone,
+            factors: confluenceFactors,
+            entry,
+            stop,
+            targets,
+            rejectionCandleTime,
+          })
+          if (validation.verdict === 'FAIL') {
+            return {
+              content: `Recommendation rejected by validate_setup:\n${validation.failures.map((f) => `- ${f}`).join('\n')}`,
+              is_error: true,
+            }
+          }
+          rrToT1 = validation.computed.rrT1 ?? 0
+          codeVerdict = 'PASS'
+          gateNote = 'logged, triggered (validate_setup PASS)'
+        } else {
+          // Watch-only: no rejection candle exists yet to validate (price hasn't reached the
+          // zone), so this gets a lighter provisional R:R check against the zone's near edge
+          // instead of the full gate. The full gate runs when this is later triggered with a
+          // real entry via a fresh log_recommendation call.
+          const refEntry = provisionalEntry(direction, zone, entry)
+          try {
+            rrToT1 = rr(refEntry, stop, targets[0], direction)
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err)
+            return { content: `Recommendation rejected: ${message}`, is_error: true }
+          }
         }
 
         const now = new Date().toISOString()
@@ -240,10 +301,10 @@ export async function executeRecommendationTool(
           targets,
           confluenceScore,
           confluenceFactors,
-          codeVerdict: '',
+          codeVerdict,
           rrToT1,
           createdAt: now,
-          events: [{ at: now, note: entry !== null ? 'logged, triggered' : 'logged, watching' }],
+          events: [{ at: now, note: gateNote }],
         }
 
         const all = await store.load()

@@ -10,6 +10,7 @@ import { getOandaTools, executeOandaTool } from './oanda.js'
 import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js'
 import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
 import { getRecommendationTools, executeRecommendationTool, formatOpenRecommendationsBlock } from './recommendations.js'
+import { getValidateSetupTools, executeValidateSetupTool } from './validate-setup.js'
 import { marketClock, toolTimeStamp } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -218,11 +219,15 @@ This is paper money. Treat it like real money. The discipline you build now is t
       ? `
 ## Trade Recommendation Tracking (persistent, survives history trimming)
 
-You have persistent recommendation-tracking tools: \`log_recommendation\`, \`update_recommendation\`, \`close_recommendation\`, \`list_recommendations\`. These exist because on 2026-07-10 a recommendation you made was trimmed out of your own context two hours later, and you then judged that trade cold — misreading the entry time, mislogging the entry price, and fabricating a confluence score to blame the user for a loss you had actually green-lit. This store makes that structurally impossible: the record survives regardless of \`MAX_HISTORY_TURNS\`.
+You have persistent recommendation-tracking tools: \`log_recommendation\`, \`update_recommendation\`, \`close_recommendation\`, \`list_recommendations\`, plus \`validate_setup\` — the code-enforced gate. These exist because on 2026-07-10 a recommendation you made was trimmed out of your own context two hours later, and you then judged that trade cold — misreading the entry time, mislogging the entry price, and fabricating a confluence score to blame the user for a loss you had actually green-lit, after shipping "R:R to T1: 1:1.1 (acceptable given zone quality)" past a rule requiring >=1:2. This store makes the amnesia structurally impossible (the record survives regardless of \`MAX_HISTORY_TURNS\`), and the gate makes the bad-math failure structurally impossible too.
 
-**HARD RULE**: You must call \`log_recommendation\` BEFORE telling the user a setup is enterable. A green-light without a logged recommendation is a protocol violation — the record IS the ticket, not something added afterward. R:R to T1 is computed server-side from what you log; a geometrically bad setup is rejected right there, before you ever say "enter."
+**HARD RULE**: You must call \`log_recommendation\` BEFORE telling the user a setup is enterable. A green-light without a logged recommendation is a protocol violation — the record IS the ticket, not something added afterward. Setting \`entry\` on \`log_recommendation\` runs the full \`validate_setup\` gate internally (R:R, zone-factor score, the rejection candle itself, stop-beyond-zone, session/news/distribution checks — all fetched and computed server-side, not eyeballed) and REJECTS the whole call on FAIL. You may also call \`validate_setup\` directly first to preview/iterate on a setup before committing to \`log_recommendation\`.
 
-- When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back with a timezone. **Never infer a bare time**: if they give one without a zone ("11am"), ask "11am ET or UTC?" before writing anything to the record — do not guess.
+**Numbers you show the user must be the validator's numbers, not your own arithmetic.** Every R:R figure, pip distance, and confluence score in a trade table must be copied verbatim from \`validate_setup\`'s (or \`log_recommendation\`'s) \`computed\`/\`rrToT1\` output — if your own mental math disagrees, the validator wins, full stop. Never hand-compute pips or R:R for anything you're about to show the user.
+
+**All times you display are dual-labeled**, e.g. \`15:00 UTC (11:00 AM ET)\` — never a bare time in either zone alone. This is the fix for the specific misread that corrupted the 07-10 journal entry (11 AM ET was misread as 11:00 UTC).
+
+- When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **Never infer a bare time**: if they give one without a zone ("11am"), ask "11am ET or UTC?" before writing anything to the record — do not guess.
 - When a trade closes, call \`close_recommendation\` with the close price. Pips are computed server-side from the fill price and close price — never write a pip number into \`TRADE_JOURNAL.md\` by hand again. Generate journal entries FROM the closed recommendation record, copying its computed pips and R:R verbatim.
 - Call \`list_recommendations\` at the start of every session and whenever asked what trades are open.
 ${openRecommendationsBlock}`
@@ -377,6 +382,7 @@ async function executeNativeTool(
     if (name.startsWith('forexfactory_')) return executeForexFactoryTool(name, input)
     if (name.startsWith('tradingview_')) return executeTradingViewTool(name, input)
     if (RECOMMENDATION_TOOL_NAMES.has(name)) return executeRecommendationTool(name, input)
+    if (name === 'validate_setup') return executeValidateSetupTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -458,12 +464,14 @@ export async function* runAgentLoop(
   const forexFactoryTools = getForexFactoryTools(session.agentId)
   const tradingViewTools = getTradingViewTools(session.agentId)
   const recommendationTools = getRecommendationTools(session.agentId)
+  const validateSetupTools = getValidateSetupTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(oandaTools ?? []),
     ...(forexFactoryTools ?? []),
     ...(tradingViewTools ?? []),
     ...(recommendationTools ?? []),
+    ...(validateSetupTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 

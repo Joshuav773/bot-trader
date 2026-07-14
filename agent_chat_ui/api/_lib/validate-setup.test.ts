@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest'
+import {
+  checkNews,
+  checkRejectionCandle,
+  checkRR,
+  checkStopBeyondZone,
+  checkZoneFactors,
+  validateSetup,
+  type ValidateSetupInput,
+} from './validate-setup.js'
+import type { Candle } from './oanda.js'
+import type { CalendarEvent } from './forexfactory.js'
+
+describe('checkRR — the actual gate that should have caught the 2026-07-10 loss', () => {
+  it('FAILs the exact 2026-07-10 recommended setup with rrT1 < 1.0', () => {
+    // entry 1.34137, stop 1.33880, T1 1.34380 -- the recommended setup, per the plan's forensics
+    const { failures } = checkRR(1.34137, 1.3388, [1.3438], 'LONG')
+    expect(failures.some((f) => f.includes('rrT1 < 1.0'))).toBe(true)
+  })
+
+  it('FAILs the actual-fill version too (entry 1.3412) with rrLastTarget < 2.0', () => {
+    // R:R here is ~1.08 (matches trade-math.test.ts) -- passes the 1.0 T1 floor but fails the
+    // >=2.0 last-target requirement, since this setup only has one target.
+    const { rrValues, failures } = checkRR(1.3412, 1.3388, [1.3438], 'LONG')
+    expect(rrValues[0]).toBeCloseTo(1.0833, 3)
+    expect(failures.some((f) => f.includes('rrLastTarget < 2.0'))).toBe(true)
+  })
+
+  it('PASSes a clean 1:2+ setup', () => {
+    const { failures } = checkRR(100, 90, [110, 120], 'LONG')
+    expect(failures).toHaveLength(0)
+  })
+})
+
+describe('checkZoneFactors — the 2026-07-10 EUR/USD fib-outside-zone case', () => {
+  it('drops a factor whose level is outside the zone and FAILs on score', () => {
+    // fib 1.14080 vs zone 1.14160-1.14300, per the plan's forensics
+    const result = checkZoneFactors([{ name: 'fib 38.2%', level: 1.1408 }], { lo: 1.1416, hi: 1.143 })
+    expect(result.droppedFactors).toEqual(['fib 38.2%'])
+    expect(result.effectiveScore).toBe(0)
+    expect(result.failures.some((f) => f.includes('Effective confluence score 0'))).toBe(true)
+  })
+
+  it('counts in-zone factors and PASSes at the minimum score', () => {
+    const result = checkZoneFactors(
+      [
+        { name: 'wick S/R', level: 1.142 },
+        { name: 'fib 61.8%', level: 1.1425 },
+      ],
+      { lo: 1.1416, hi: 1.143 },
+    )
+    expect(result.effectiveScore).toBe(2)
+    expect(result.failures).toHaveLength(0)
+  })
+})
+
+describe('checkRejectionCandle', () => {
+  const priorCandle: Candle = { time: 't0', complete: true, volume: 100, open: 1.1008, high: 1.101, low: 1.1, close: 1.1006 }
+
+  it('passes a genuine bullish rejection candle', () => {
+    const candle: Candle = { time: 't1', complete: true, volume: 100, open: 1.1005, high: 1.1017, low: 1.0985, close: 1.1015 }
+    expect(checkRejectionCandle(candle, priorCandle, 'LONG').pass).toBe(true)
+  })
+
+  it('fails a candle with an insufficient lower wick', () => {
+    const candle: Candle = { time: 't1', complete: true, volume: 100, open: 1.1005, high: 1.1017, low: 1.0995, close: 1.1015 }
+    const result = checkRejectionCandle(candle, priorCandle, 'LONG')
+    expect(result.pass).toBe(false)
+    expect(result.reason).toMatch(/lower wick/)
+  })
+
+  it('fails an incomplete candle regardless of shape', () => {
+    const candle: Candle = { time: 't1', complete: false, volume: 100, open: 1.1005, high: 1.1017, low: 1.0985, close: 1.1015 }
+    const result = checkRejectionCandle(candle, priorCandle, 'LONG')
+    expect(result.pass).toBe(false)
+    expect(result.reason).toMatch(/not yet complete/)
+  })
+})
+
+describe('checkStopBeyondZone', () => {
+  const zoneCandles: Candle[] = [
+    { time: 't0', complete: true, volume: 0, open: 1.0995, high: 1.101, low: 1.0995, close: 1.101 },
+    { time: 't1', complete: true, volume: 0, open: 1.0997, high: 1.1012, low: 1.0997, close: 1.1012 },
+  ]
+
+  it('passes a stop beyond the zone wick extreme (LONG)', () => {
+    expect(checkStopBeyondZone(zoneCandles, { lo: 1.1, hi: 1.102 }, 1.098, 'LONG').pass).toBe(true)
+  })
+
+  it('fails a stop that sits inside the tested zone range (LONG)', () => {
+    const result = checkStopBeyondZone(zoneCandles, { lo: 1.1, hi: 1.102 }, 1.0999, 'LONG')
+    expect(result.pass).toBe(false)
+    expect(result.reason).toMatch(/wick extreme/)
+  })
+})
+
+describe('checkNews', () => {
+  const now = new Date('2026-07-15T09:00:00.000Z')
+
+  it('FAILs a high-impact event inside the 30-min no-entry window', () => {
+    const events: CalendarEvent[] = [
+      { title: 'UK CPI', country: 'GBP', date: '2026-07-15T09:15:00.000Z', impact: 'High', forecast: '', previous: '' },
+    ]
+    const { failures } = checkNews(events, ['GBP', 'USD'], now)
+    expect(failures.some((f) => f.includes('UK CPI'))).toBe(true)
+  })
+
+  it('WARNs (not FAILs) an event inside the hold-window but outside the 30-min block', () => {
+    const events: CalendarEvent[] = [
+      { title: 'FOMC', country: 'USD', date: '2026-07-15T18:00:00.000Z', impact: 'High', forecast: '', previous: '' },
+    ]
+    const { failures, warnings } = checkNews(events, ['GBP', 'USD'], now)
+    expect(failures).toHaveLength(0)
+    expect(warnings.some((w) => w.includes('FOMC'))).toBe(true)
+  })
+
+  it('ignores low-impact events and events on unrelated currencies', () => {
+    const events: CalendarEvent[] = [
+      { title: 'JPY minor data', country: 'JPY', date: '2026-07-15T09:10:00.000Z', impact: 'High', forecast: '', previous: '' },
+      { title: 'GBP low impact', country: 'GBP', date: '2026-07-15T09:10:00.000Z', impact: 'Low', forecast: '', previous: '' },
+    ]
+    const { failures, warnings } = checkNews(events, ['GBP', 'USD'], now)
+    expect(failures).toHaveLength(0)
+    expect(warnings).toHaveLength(0)
+  })
+})
+
+describe('validateSetup (orchestrator, injected deps)', () => {
+  const h1Candles: Candle[] = [
+    { time: '2026-07-15T08:00:00.000Z', complete: true, volume: 100, open: 1.1008, high: 1.101, low: 1.1, close: 1.1006 },
+    { time: '2026-07-15T09:00:00.000Z', complete: true, volume: 100, open: 1.1005, high: 1.1017, low: 1.0985, close: 1.1015 },
+  ]
+
+  // Strictly increasing H4 highs -> zero fractal swing highs -> distribution guard can't fire.
+  // All candles' [low,high] overlap the zone, with the lowest low (1.0995) safely above the stop.
+  const h4Highs = [1.101, 1.1012, 1.1014, 1.1016, 1.1018, 1.102, 1.1022, 1.1024]
+  const h4Lows = [1.0995, 1.0997, 1.0999, 1.1001, 1.1003, 1.1005, 1.1007, 1.1009]
+  const h4Candles: Candle[] = h4Highs.map((high, i) => ({
+    time: `2026-07-1${i}T00:00:00.000Z`,
+    complete: true,
+    volume: 100,
+    open: h4Lows[i],
+    high,
+    low: h4Lows[i],
+    close: high,
+  }))
+
+  const goldenSetup: ValidateSetupInput = {
+    instrument: 'EUR_USD',
+    direction: 'LONG',
+    structureClaim: 'HH/HL',
+    zone: { lo: 1.1, hi: 1.102 },
+    factors: [
+      { name: 'fib 61.8%', level: 1.101 },
+      { name: 'wick S/R', level: 1.1005 },
+    ],
+    entry: 1.1015,
+    stop: 1.098,
+    targets: [1.108, 1.115],
+    rejectionCandleTime: '2026-07-15T09:00:00.000Z',
+  }
+
+  function makeDeps(now: Date) {
+    return {
+      now,
+      fetchCandles: async (_instrument: string, granularity: string) => {
+        if (granularity === 'H1') return h1Candles
+        if (granularity === 'H4') return h4Candles
+        return []
+      },
+      fetchCalendar: async () => [] as CalendarEvent[],
+      fetchPrice: async () => ({ bid: 1.1014, ask: 1.1016 }),
+    }
+  }
+
+  it('PASSes a fully valid setup with every check satisfied', async () => {
+    // 2026-07-15 09:05 UTC is a Wednesday within the London session (EUR_USD rates BEST there).
+    const result = await validateSetup(goldenSetup, makeDeps(new Date('2026-07-15T09:05:00.000Z')))
+    expect(result.verdict).toBe('PASS')
+    expect(result.failures).toHaveLength(0)
+    expect(result.effectiveScore).toBe(2)
+    expect(result.computed.rrT1).toBeCloseTo(1.857, 3)
+    expect(result.computed.rrT2).toBeCloseTo(3.857, 3)
+    expect(result.computed.rrT3).toBeNull()
+    expect(result.sessionFitness).toBe('BEST')
+  })
+
+  it('FAILs the same setup when the session is AVOID (Tokyo, EUR/USD)', async () => {
+    // 2026-07-15 02:00 UTC is Tokyo/Sydney -- EUR_USD rates AVOID there.
+    const result = await validateSetup(goldenSetup, makeDeps(new Date('2026-07-15T02:00:00.000Z')))
+    expect(result.verdict).toBe('FAIL')
+    expect(result.failures.some((f) => f.includes('AVOID'))).toBe(true)
+    expect(result.nextBestSession?.session).toBe('london')
+  })
+
+  it('FAILs on the Friday cutoff regardless of everything else being valid', async () => {
+    const result = await validateSetup(goldenSetup, makeDeps(new Date('2026-07-17T19:00:00.000Z')))
+    expect(result.verdict).toBe('FAIL')
+    expect(result.failures.some((f) => f.includes('Friday cutoff'))).toBe(true)
+  })
+
+  it('FAILs on a bad R:R even when everything else is valid', async () => {
+    const badRR: ValidateSetupInput = { ...goldenSetup, targets: [1.102, 1.103] } // tiny targets, bad R:R
+    const result = await validateSetup(badRR, makeDeps(new Date('2026-07-15T09:05:00.000Z')))
+    expect(result.verdict).toBe('FAIL')
+    expect(result.failures.some((f) => f.includes('rrT1'))).toBe(true)
+  })
+})

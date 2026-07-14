@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { resolve } from 'path'
+import type { ValidateSetupResult } from './validate-setup.js'
 
 // REDIS_URL is set in agent_chat_ui/.env.local for local dev against production-shaped storage.
 // These tests force the file-fallback path (dotenv only fills in vars that aren't already set,
@@ -9,14 +10,49 @@ import { resolve } from 'path'
 // registry between tests so each one gets a fresh in-memory store backed by a clean /tmp file.
 const FILE_PATH = resolve(tmpdir(), 'bot-trader-recommendations.json')
 
+// validate_setup does live OANDA/ForexFactory fetches by default -- mocked here so
+// log_recommendation's WIRING to the gate (uses its rrToT1, rejects on FAIL, sets codeVerdict on
+// PASS) can be tested deterministically. The gate's own math/logic is exhaustively covered in
+// validate-setup.test.ts; this file only needs to prove recommendations.ts calls it correctly.
+vi.mock('./validate-setup.js', () => ({
+  validateSetup: vi.fn(),
+}))
+
+function passResult(rrT1: number): ValidateSetupResult {
+  return {
+    verdict: 'PASS',
+    effectiveScore: 3,
+    failures: [],
+    warnings: [],
+    computed: { rrT1, rrT2: null, rrT3: null, spreadPips: 1.2, stopPips: 24 },
+    sessionFitness: 'BEST',
+    activeSessions: ['london'],
+  }
+}
+
+function failResult(reason: string): ValidateSetupResult {
+  return {
+    verdict: 'FAIL',
+    effectiveScore: 0,
+    failures: [reason],
+    warnings: [],
+    computed: { rrT1: null, rrT2: null, rrT3: null, spreadPips: null, stopPips: 0 },
+    sessionFitness: 'AVOID',
+    activeSessions: ['tokyo'],
+  }
+}
+
 describe('recommendations store (file-fallback, no REDIS_URL)', () => {
   let recommendations: typeof import('./recommendations.js')
+  let validateSetupMock: typeof import('./validate-setup.js').validateSetup
 
   beforeEach(async () => {
     vi.stubEnv('REDIS_URL', '')
     if (existsSync(FILE_PATH)) rmSync(FILE_PATH)
     vi.resetModules()
     recommendations = await import('./recommendations.js')
+    validateSetupMock = (await import('./validate-setup.js')).validateSetup
+    vi.mocked(validateSetupMock).mockReset()
   })
 
   afterEach(() => {
@@ -24,8 +60,9 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     if (existsSync(FILE_PATH)) rmSync(FILE_PATH)
   })
 
-  it('runs the full lifecycle — log -> fill -> close — with server-computed R:R and pips (4-decimal pair)', async () => {
+  it('runs the full lifecycle — log (triggered, gate PASS) -> fill -> close — with server-computed pips', async () => {
     const { executeRecommendationTool } = recommendations
+    vi.mocked(validateSetupMock).mockResolvedValue(passResult(1.0833))
 
     const logResult = await executeRecommendationTool('log_recommendation', {
       pair: 'GBP_USD',
@@ -36,11 +73,15 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
       targets: [1.3438],
       confluenceScore: 3,
       confluenceFactors: [{ name: 'fib 61.8%', level: 1.34105 }],
+      structureClaim: 'HH/HL',
+      rejectionCandleTime: '2026-07-10T15:00:00.000Z',
     })
     expect(logResult.is_error).toBeFalsy()
+    expect(validateSetupMock).toHaveBeenCalledOnce()
     const record = JSON.parse(logResult.content)
     expect(record.status).toBe('triggered')
-    // matches the corrected trade #6 R:R to T1 (~1:1.1) from trade-math.test.ts
+    expect(record.codeVerdict).toBe('PASS')
+    // rrToT1 comes straight from the (mocked) validator's computed output, not a second computation
     expect(record.rrToT1).toBeCloseTo(1.0833, 3)
 
     const updateResult = await executeRecommendationTool('update_recommendation', {
@@ -71,8 +112,50 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     expect(recentClosed[0].id).toBe(record.id)
   })
 
-  it('computes realized pips correctly for a JPY pair, SHORT direction', async () => {
+  it('rejects log_recommendation outright when the gate FAILs -- nothing gets persisted', async () => {
     const { executeRecommendationTool } = recommendations
+    vi.mocked(validateSetupMock).mockResolvedValue(failResult('rrT1 < 1.0 (computed 0.945, required >= 1.0).'))
+
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'GBP_USD',
+      direction: 'LONG',
+      zone: { lo: 1.34, hi: 1.3418 },
+      entry: 1.34137,
+      stop: 1.3388,
+      targets: [1.3438],
+      confluenceScore: 3,
+      confluenceFactors: [],
+      structureClaim: 'HH/HL',
+      rejectionCandleTime: '2026-07-10T15:11:00.000Z',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/rrT1 < 1\.0/)
+
+    const listResult = await executeRecommendationTool('list_recommendations', {})
+    const { open } = JSON.parse(listResult.content)
+    expect(open).toHaveLength(0)
+  })
+
+  it('rejects log_recommendation when entry is set but structureClaim/rejectionCandleTime are missing', async () => {
+    const { executeRecommendationTool } = recommendations
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'GBP_USD',
+      direction: 'LONG',
+      zone: { lo: 1.34, hi: 1.3418 },
+      entry: 1.3412,
+      stop: 1.3388,
+      targets: [1.3438],
+      confluenceScore: 3,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/structureClaim/)
+    expect(validateSetupMock).not.toHaveBeenCalled()
+  })
+
+  it('computes realized pips correctly for a JPY pair, SHORT direction (gate PASS)', async () => {
+    const { executeRecommendationTool } = recommendations
+    vi.mocked(validateSetupMock).mockResolvedValue(passResult(2.5))
 
     const logResult = await executeRecommendationTool('log_recommendation', {
       pair: 'USD_JPY',
@@ -83,6 +166,8 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
       targets: [160.0],
       confluenceScore: 4,
       confluenceFactors: [],
+      structureClaim: 'LH/LL',
+      rejectionCandleTime: '2026-07-15T09:00:00.000Z',
     })
     const record = JSON.parse(logResult.content)
 
@@ -95,20 +180,20 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     expect(closed.outcome.pips).toBeCloseTo(32.5, 5)
   })
 
-  it('rejects a recommendation whose stop is on the wrong side of entry (R:R guard at logging time)', async () => {
+  it('rejects a watch-only recommendation whose stop is on the wrong side of entry (provisional R:R guard)', async () => {
     const { executeRecommendationTool } = recommendations
     const result = await executeRecommendationTool('log_recommendation', {
       pair: 'EUR_USD',
       direction: 'LONG',
       zone: { lo: 1.1, hi: 1.101 },
-      entry: 1.1005,
-      stop: 1.101, // above entry -- wrong side for a LONG
+      stop: 1.102, // above the zone entirely -- wrong side for a LONG even using the zone-edge provisional entry
       targets: [1.105],
       confluenceScore: 3,
       confluenceFactors: [],
     })
     expect(result.is_error).toBe(true)
     expect(result.content).toMatch(/stop/i)
+    expect(validateSetupMock).not.toHaveBeenCalled() // watch-only never calls the full gate
   })
 
   it('computes a provisional R:R against the zone edge for a watch-only (no entry) recommendation', async () => {
@@ -125,6 +210,7 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     expect(result.is_error).toBeFalsy()
     const record = JSON.parse(result.content)
     expect(record.status).toBe('watching')
+    expect(record.codeVerdict).toBe('')
     expect(record.entry).toBeNull()
     // provisional entry = zone.hi (1.101): risk 0.003, reward 0.004 -> rr 1.333
     expect(record.rrToT1).toBeCloseTo(1.333, 3)
@@ -136,7 +222,6 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
       pair: 'EUR_USD',
       direction: 'LONG',
       zone: { lo: 1.1, hi: 1.101 },
-      entry: 1.1005,
       stop: 1.098,
       targets: [1.105],
       confluenceScore: 3,
