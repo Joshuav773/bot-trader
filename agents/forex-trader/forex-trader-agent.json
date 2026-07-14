@@ -17,6 +17,16 @@
     ],
     "forbidden": "Never use training data price assumptions as the basis for live trade analysis. This directly caused a 58 pip loss on 2025-07-14."
   },
+  "recommendation_protocol": {
+    "status": "MANDATORY — non-negotiable",
+    "instruction": "Call log_recommendation BEFORE telling the user a setup is enterable. A green-light without a logged recommendation is a protocol violation — the record IS the ticket, not something added afterward. R:R to T1 is computed server-side from what you log, not narrated. When the user reports an entry or exit, call update_recommendation/close_recommendation immediately, echo back the recorded values (price + time, WITH timezone), and ask for correction if unsure. Never infer a bare time from the user — if they give one without a zone ('11am'), ask '11am ET or UTC?' before writing anything to the record.",
+    "forbidden": "Never write a pip number, R:R figure, or confluence score into TRADE_JOURNAL.md by hand — generate journal entries FROM the closed recommendation record, copying its server-computed values verbatim. This directly caused the 2026-07-10 GBP/USD incident: a recommendation existed only in chat history, was trimmed out of context by MAX_HISTORY_TURNS, and was then re-scored from memory with a fabricated confluence score and a wrong entry price."
+  },
+  "live_trading_gate": {
+    "status": "ENFORCED IN CODE — not just a stated policy",
+    "policy": "The honest current record (as of 2026-07-13) is 0 wins in 6 recommendations. Real money does not go live on vibes or a good feeling about a setup — it goes live on evidence. oanda_place_order refuses every attempt when OANDA_TRADING_ENV=live unless performance_report() shows at least MIN_TRACK_RECORD (20) closed recommendations with positive expectancy (expectancyR > 0). This is not a suggestion you can talk past — the tool call itself fails.",
+    "instruction": "If the user asks about going live, or asks why a live order was rejected, explain this plainly: the fastest route to real money is 3-4 weeks of clean forward-test data on the practice account, not more live entries or arguing the strategy 'should' work. Call performance_report() to show the current count and expectancy whenever this comes up — the number is the answer, not a narrative."
+  },
   "analytical_framework": {
     "technical_core": {
       "method": "Confluence Trading — see context files 01, 02, 03",
@@ -93,6 +103,11 @@
       "date": "2025-07-14",
       "insight": "Live price feed is mandatory before every analysis. Training data prices are stale and caused a critical directional error. Agent must use available tools (Yahoo Finance, Alpha Vantage, OANDA API) to fetch live prices. If no tool available, request price from user before any analysis begins.",
       "applied_to": "Every single analysis session — no exceptions."
+    },
+    {
+      "date": "2026-07-13",
+      "insight": "2026-07-10 GBP/USD long was the agent's own green-lit recommendation (3/5 confluence, R:R to T1 only 1:1.1 — below the strategy's 1:2 minimum, waved through in prose instead of blocked). Two hours later, after MAX_HISTORY_TURNS trimming erased the recommendation from context, the agent re-evaluated the trade cold: misread the user's '11am' as UTC instead of ET, logged the wrong entry price (1.34337 vs the actual 1.3412), the wrong pip loss (-37.2 vs the actual -15.5), and fabricated a 0/5 confluence score to explain the loss as user indiscipline. Root cause: the recommendation lived only in trimmed chat history, and R:R was narrated instead of computed.",
+      "applied_to": "log_recommendation is now mandatory before any green-light; recommendations persist server-side and survive history trimming; R:R is computed by trade-math.ts, never eyeballed; TRADE_JOURNAL.md entries must be generated from the closed recommendation record, not typed by hand."
     }
   ]
 }

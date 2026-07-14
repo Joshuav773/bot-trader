@@ -78,6 +78,13 @@ Stack these at the SAME price zone:
 | R:R below 1:2 | 🚫 NO TRADE |
 | Macro used as primary direction reason | 🚫 NO TRADE |
 | News day: entering spike direction mid-correction (no confirmed higher-low / exhaustion) | 🚫 NO TRADE — see Three-Phase Framework in SESSION_PLAYBOOK |
+| Live order (`OANDA_TRADING_ENV=live`) with fewer than 20 closed recommendations, or with negative expectancy | 🚫 REFUSED IN CODE — `oanda_place_order` fails the call outright, not a prose reminder. Current record (2026-07-13): 0 wins in 6. Build practice-account history first; call `performance_report()` for the live number. |
+
+---
+
+## ✅ NO TRADE Is Success, Not Failure
+
+Every stored "scan this morning" before 2026-07-13 produced an actionable setup — every single one. That's not a sign of skill; a checklist with near-zero discriminative power looks exactly like that. `run_confluence_scan` mechanically applies Steps 1–3 across the watchlist and will very often return mostly NO_TRADE or MARKUP_ONLY — **that is the expected, healthy output on a quiet day, not a gap to fill.** A morning scan that ends with zero setups and says so plainly is doing its job correctly. Manufacturing a setup to avoid an empty-looking scan is exactly the failure mode that produced the 2026-07-10 loss (a fib pullback zone dressed up to look like a demand base, on a pair that was actually distributing). When the scan comes back empty: say so, stage alerts at the nearest valid zones for when price actually gets there, and stop looking for a reason to enter.
 
 ---
 

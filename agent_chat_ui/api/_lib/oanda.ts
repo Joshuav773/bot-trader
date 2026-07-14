@@ -331,9 +331,11 @@ export function OANDA_TRADING_TOOLS(): Anthropic.Tool[] {
         `Open a NEW FX position on the ${envLabel} OANDA account (set by OANDA_TRADING_ENV). ONLY call this AFTER ` +
         'the user has explicitly approved the trade. Never call on your own initiative — propose the trade in plain ' +
         'text first and wait for confirmation. To CLOSE an existing trade, use oanda_close_trade instead.\n\n' +
-        'EVERY entry requires stop_loss_price and take_profit_price. Submits a MARKET or LIMIT order with the stop ' +
-        'loss and take profit attached on fill (OANDA stopLossOnFill / takeProfitOnFill) — both exits are live the ' +
-        'moment the entry fills, no separate bracket step needed.',
+        'EVERY entry requires stop_loss_price and take_profit_price, AND a recommendation_id from a prior ' +
+        'log_recommendation call whose validate_setup gate PASSed — this tool refuses to place an order for any ' +
+        'setup that was not logged and validated first, or whose logged record already closed/expired/invalidated. ' +
+        'Submits a MARKET or LIMIT order with the stop loss and take profit attached on fill (OANDA stopLossOnFill ' +
+        '/ takeProfitOnFill) — both exits are live the moment the entry fills, no separate bracket step needed.',
       input_schema: {
         type: 'object' as const,
         properties: {
@@ -364,8 +366,13 @@ export function OANDA_TRADING_TOOLS(): Anthropic.Tool[] {
             type: 'string',
             description: 'One-sentence summary of why this trade was approved (embedded in clientExtensions).',
           },
+          recommendation_id: {
+            type: 'string',
+            description:
+              'REQUIRED. The id from the log_recommendation call whose validate_setup gate PASSed for this exact setup, e.g. rec_1234567890_ab3de.',
+          },
         },
-        required: ['instrument', 'units', 'stop_loss_price', 'take_profit_price', 'rationale'],
+        required: ['instrument', 'units', 'stop_loss_price', 'take_profit_price', 'rationale', 'recommendation_id'],
       },
     },
     {
@@ -392,6 +399,84 @@ export function OANDA_TRADING_TOOLS(): Anthropic.Tool[] {
       },
     },
   ]
+}
+
+// ── Candle fetch (direct, for validate-setup.ts) ────────────────────────
+// Parses OANDA's raw v3 candle response (mid = average of bid/ask OHLC) into a clean shape.
+// Exported for direct use by validate-setup.ts's rejection-candle and distribution-guard
+// checks — those need real parsed numbers to run code-side checks, not a tool_use round trip.
+// Always uses the LIVE market-data credentials, same as every other price/candle read in this
+// file, regardless of which account order placement targets.
+
+export interface Candle {
+  time: string
+  complete: boolean
+  volume: number
+  open: number
+  high: number
+  low: number
+  close: number
+}
+
+interface RawOandaCandle {
+  time: string
+  complete: boolean
+  volume: number
+  bid?: { o: string; h: string; l: string; c: string }
+  ask?: { o: string; h: string; l: string; c: string }
+}
+
+function mid(a: string | undefined, b: string | undefined): number {
+  const an = a !== undefined ? Number(a) : undefined
+  const bn = b !== undefined ? Number(b) : undefined
+  if (an !== undefined && bn !== undefined) return (an + bn) / 2
+  return an ?? bn ?? NaN
+}
+
+export async function fetchCandles(
+  instrument: string,
+  granularity: string,
+  opts?: { count?: number; from?: string; to?: string },
+): Promise<Candle[]> {
+  const token = process.env.OANDA_API_KEY
+  if (!token) throw new Error('OANDA_API_KEY must be set')
+
+  const params = new URLSearchParams({ granularity: granularity.toUpperCase(), price: 'BA' })
+  if (opts?.from) params.set('from', opts.from)
+  if (opts?.to) params.set('to', opts.to)
+  if (opts?.count !== undefined && !opts?.from && !opts?.to) params.set('count', String(opts.count))
+
+  const data = (await oandaFetch(
+    LIVE_BASE,
+    `/v3/instruments/${encodeURIComponent(instrument.toUpperCase())}/candles?${params.toString()}`,
+    token,
+  )) as { candles?: RawOandaCandle[] }
+
+  return (data.candles ?? []).map((c) => ({
+    time: c.time,
+    complete: c.complete,
+    volume: c.volume,
+    open: mid(c.bid?.o, c.ask?.o),
+    high: mid(c.bid?.h, c.ask?.h),
+    low: mid(c.bid?.l, c.ask?.l),
+    close: mid(c.bid?.c, c.ask?.c),
+  }))
+}
+
+// Exported for direct use by validate-setup.ts's spread readout (best-effort, not a gating check).
+export async function fetchPrice(instrument: string): Promise<{ bid: number; ask: number }> {
+  const token = process.env.OANDA_API_KEY
+  const accountId = process.env.OANDA_ACCOUNT_ID
+  if (!token || !accountId) throw new Error('OANDA_API_KEY and OANDA_ACCOUNT_ID must be set')
+  const data = (await oandaFetch(
+    LIVE_BASE,
+    `/v3/accounts/${encodeURIComponent(accountId)}/pricing?instruments=${encodeURIComponent(instrument.toUpperCase())}`,
+    token,
+  )) as { prices?: Array<{ bids?: Array<{ price: string }>; asks?: Array<{ price: string }> }> }
+  const p = data.prices?.[0]
+  const bid = parseFloat(p?.bids?.[0]?.price ?? 'NaN')
+  const ask = parseFloat(p?.asks?.[0]?.price ?? 'NaN')
+  return { bid, ask }
 }
 
 // ── fetch_live_price ────────────────────────────────────────────────────
@@ -597,6 +682,50 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   }
   if (type === 'LIMIT' && price === undefined) {
     return { content: 'Trade rejected: price is required for LIMIT orders.', is_error: true }
+  }
+
+  // Gate: refuse to place unless a logged recommendation exists, passed validate_setup, and
+  // hasn't already closed/expired/invalidated. Dynamic import avoids a static circular
+  // dependency (recommendations.ts -> validate-setup.ts -> oanda.ts).
+  const recommendationId = input.recommendation_id !== undefined ? String(input.recommendation_id) : ''
+  if (!recommendationId) {
+    return { content: 'Trade rejected: recommendation_id is required — log and validate this setup with log_recommendation first.', is_error: true }
+  }
+  const { getRecommendation } = await import('./recommendations.js')
+  const recommendation = await getRecommendation(recommendationId)
+  if (!recommendation) {
+    return { content: `Trade rejected: no recommendation found with id ${recommendationId}.`, is_error: true }
+  }
+  if (recommendation.codeVerdict !== 'PASS') {
+    return {
+      content: `Trade rejected: recommendation ${recommendationId} does not have a PASS verdict from validate_setup (codeVerdict: "${recommendation.codeVerdict}").`,
+      is_error: true,
+    }
+  }
+  if (recommendation.status !== 'triggered' && recommendation.status !== 'watching') {
+    return {
+      content: `Trade rejected: recommendation ${recommendationId} has status "${recommendation.status}" — must be "triggered" or "watching" to place an order against it.`,
+      is_error: true,
+    }
+  }
+
+  // Live-money gate: refuse until the forward-tested track record has enough closed
+  // recommendations AND shows positive expectancy. Practice-account orders are never gated by
+  // this — it exists specifically to keep live entries from outrunning the evidence that the
+  // strategy actually works. Dynamic import for the same reason as the recommendation lookup
+  // above (avoids a static circular dependency through evaluation.ts -> recommendations.ts).
+  if (tradingEnv() === 'live') {
+    const { hasPositiveTrackRecord, MIN_TRACK_RECORD } = await import('./evaluation.js')
+    const { ok, report } = await hasPositiveTrackRecord()
+    if (!ok) {
+      return {
+        content:
+          `Trade rejected: live trading requires >= ${MIN_TRACK_RECORD} closed recommendations with positive ` +
+          `expectancy. Current track record: ${report.count} closed, expectancy ${report.expectancyR}R. ` +
+          `Build more forward-test history on the practice account before going live.`,
+        is_error: true,
+      }
+    }
   }
 
   const isLong = units > 0

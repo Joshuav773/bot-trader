@@ -9,6 +9,10 @@ import { getAlpacaTools, executeAlpacaTool } from './alpaca.js'
 import { getOandaTools, executeOandaTool } from './oanda.js'
 import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js'
 import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
+import { getRecommendationTools, executeRecommendationTool, formatOpenRecommendationsBlock } from './recommendations.js'
+import { getValidateSetupTools, executeValidateSetupTool } from './validate-setup.js'
+import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
+import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
 import { marketClock, toolTimeStamp } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -173,7 +177,7 @@ Additionally, **every tool result is prefixed with a \`[server_time ...]\` stamp
 `
 }
 
-export function buildSystemPrompt(agentId: string): string {
+export async function buildSystemPrompt(agentId: string): Promise<string> {
   const cfg = AGENT_CONFIG[agentId] ?? AGENT_CONFIG['options-trader']
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
@@ -207,6 +211,30 @@ Risk management is enforced both by you (in the proposal) and by the tool layer 
 This is paper money. Treat it like real money. The discipline you build now is the discipline you carry to live.
 `
     : ''
+
+  const openRecommendationsBlock = agentId === 'forex-trader' ? await formatOpenRecommendationsBlock() : ''
+
+  const recommendationSection =
+    agentId === 'forex-trader'
+      ? `
+## Trade Recommendation Tracking (persistent, survives history trimming)
+
+You have persistent recommendation-tracking tools: \`log_recommendation\`, \`update_recommendation\`, \`close_recommendation\`, \`list_recommendations\`, plus \`validate_setup\` — the code-enforced gate. These exist because on 2026-07-10 a recommendation you made was trimmed out of your own context two hours later, and you then judged that trade cold — misreading the entry time, mislogging the entry price, and fabricating a confluence score to blame the user for a loss you had actually green-lit, after shipping "R:R to T1: 1:1.1 (acceptable given zone quality)" past a rule requiring >=1:2. This store makes the amnesia structurally impossible (the record survives regardless of \`MAX_HISTORY_TURNS\`), and the gate makes the bad-math failure structurally impossible too.
+
+**HARD RULE**: You must call \`log_recommendation\` BEFORE telling the user a setup is enterable. A green-light without a logged recommendation is a protocol violation — the record IS the ticket, not something added afterward. Setting \`entry\` on \`log_recommendation\` runs the full \`validate_setup\` gate internally (R:R, zone-factor score, the rejection candle itself, stop-beyond-zone, session/news/distribution checks — all fetched and computed server-side, not eyeballed) and REJECTS the whole call on FAIL. You may also call \`validate_setup\` directly first to preview/iterate on a setup before committing to \`log_recommendation\`.
+
+**Numbers you show the user must be the validator's numbers, not your own arithmetic.** Every R:R figure, pip distance, and confluence score in a trade table must be copied verbatim from \`validate_setup\`'s (or \`log_recommendation\`'s) \`computed\`/\`rrToT1\` output — if your own mental math disagrees, the validator wins, full stop. Never hand-compute pips or R:R for anything you're about to show the user.
+
+**All times you display are dual-labeled**, e.g. \`15:00 UTC (11:00 AM ET)\` — never a bare time in either zone alone. This is the fix for the specific misread that corrupted the 07-10 journal entry (11 AM ET was misread as 11:00 UTC).
+
+**Every trade table you show must include the recommendation \`id\`** (e.g. \`rec_1752...\`) so the user can reference it unambiguously later ("close rec_123") even after conversation history has been trimmed — an id in the table is not optional decoration, it's the only durable handle the user has on that specific recommendation.
+
+- When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **Never infer a bare time**: if they give one without a zone ("11am"), ask "11am ET or UTC?" before writing anything to the record — do not guess.
+- When a trade closes, call \`close_recommendation\` with the close price. Pips are computed server-side from the fill price and close price — never write a pip number into \`TRADE_JOURNAL.md\` by hand again. Generate journal entries FROM the closed recommendation record, copying its computed pips and R:R verbatim.
+- Call \`list_recommendations\` at the start of every session and whenever asked what trades are open.
+- **Morning/session scans MUST call \`run_confluence_scan\` FIRST** and present its results as the baseline — it mechanically applies the 5-step protocol (structure, a zone anchored at a real swing origin, confluence factors, session fitness, distribution guard) across the watchlist. You may argue a pair UP from its mechanical score only by naming a specific factor and level the validator will later check. You may NEVER present a pair the scan scored below 2 as enterable. **A scan that returns mostly NO_TRADE/MARKUP_ONLY is success, not failure** — say so plainly and stage alerts at the nearest valid zones instead of manufacturing a setup to fill the silence.
+${openRecommendationsBlock}`
+      : ''
 
   const oandaTradingEnv = (process.env.OANDA_TRADING_ENV === 'live' ? 'live' : 'practice') as 'live' | 'practice'
   const hasOandaTrading = hasOanda && (
@@ -260,7 +288,7 @@ Below is your full persona definition. Follow the system_prompt, analytical_fram
 <persona>
 ${personaJson}
 </persona>
-${contextSection}${alpacaSection}${forexLiveDataSection}
+${contextSection}${alpacaSection}${recommendationSection}${forexLiveDataSection}
 You have access to GitHub tools that let you read files, search code, create branches, update files, and create pull requests in the repository.
 
 ## Self-Evolution
@@ -340,6 +368,13 @@ function friendlyError(err: unknown): string {
 // own getXTools() gates which names Claude even sees, so this dispatch only ever
 // receives calls for tools the current agent was offered.
 
+const RECOMMENDATION_TOOL_NAMES = new Set([
+  'log_recommendation',
+  'update_recommendation',
+  'close_recommendation',
+  'list_recommendations',
+])
+
 async function executeNativeTool(
   name: string,
   input: Record<string, unknown>,
@@ -349,6 +384,10 @@ async function executeNativeTool(
     if (name.startsWith('oanda_') || name === 'fetch_live_price') return executeOandaTool(name, input)
     if (name.startsWith('forexfactory_')) return executeForexFactoryTool(name, input)
     if (name.startsWith('tradingview_')) return executeTradingViewTool(name, input)
+    if (RECOMMENDATION_TOOL_NAMES.has(name)) return executeRecommendationTool(name, input)
+    if (name === 'validate_setup') return executeValidateSetupTool(name, input)
+    if (name === 'run_confluence_scan') return executeConfluenceTool(name, input)
+    if (name === 'evaluate_recommendation' || name === 'performance_report') return executeEvaluationTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -367,8 +406,15 @@ async function executeNativeTool(
 // history only needs to cover short-term follow-up continuity, not the whole conversation.
 // Keep the last few real user turns (a "turn" = one typed user message plus everything the
 // agent did in response, including tool loops) and drop everything older outright.
+//
+// Raised from 2 to 4 (2026-07-13): the 2026-07-10 GBP/USD incident showed 2 turns was tight
+// enough that a recommendation could be trimmed out of context before its own outcome was
+// known. 4 is still bounded (the 942K-token blowup this cap fixes came from unbounded growth,
+// not a turn count in the single digits) and gives a wider safety margin — durable trade state
+// is now also persisted outside chat history entirely via recommendations.ts, so this trim
+// no longer needs to be the only thing standing between the agent and amnesia.
 
-const MAX_HISTORY_TURNS = 2
+const MAX_HISTORY_TURNS = 4
 
 function isUserPrompt(msg: Anthropic.MessageParam): boolean {
   return msg.role === 'user' && typeof msg.content === 'string'
@@ -414,7 +460,7 @@ export async function* runAgentLoop(
   // Persist user message immediately so a mid-stream failure doesn't lose it
   await saveSession(session)
 
-  const systemPrompt = buildSystemPrompt(session.agentId)
+  const systemPrompt = await buildSystemPrompt(session.agentId)
   const model = process.env.CLAUDE_MODEL || DEFAULT_MODEL
   const mcpServers = getMcpServers()
   const mcpTools = getMcpTools()
@@ -422,11 +468,19 @@ export async function* runAgentLoop(
   const oandaTools = getOandaTools(session.agentId)
   const forexFactoryTools = getForexFactoryTools(session.agentId)
   const tradingViewTools = getTradingViewTools(session.agentId)
+  const recommendationTools = getRecommendationTools(session.agentId)
+  const validateSetupTools = getValidateSetupTools(session.agentId)
+  const confluenceTools = getConfluenceTools(session.agentId)
+  const evaluationTools = getEvaluationTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(oandaTools ?? []),
     ...(forexFactoryTools ?? []),
     ...(tradingViewTools ?? []),
+    ...(recommendationTools ?? []),
+    ...(validateSetupTools ?? []),
+    ...(confluenceTools ?? []),
+    ...(evaluationTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
