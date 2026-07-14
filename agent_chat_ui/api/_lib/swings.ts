@@ -9,6 +9,11 @@ export interface Candle {
   low: number
 }
 
+export interface OhlcCandle extends Candle {
+  open: number
+  close: number
+}
+
 export interface SwingPoint {
   index: number
   time: string
@@ -50,6 +55,30 @@ export function findSwingLows(candles: Candle[], lookaround = 2): SwingPoint[] {
     if (isSwing) swings.push({ index: i, time: candles[i].time, price: centerLow })
   }
   return swings
+}
+
+// The zone-origin rule as code: a demand (LONG) / supply (SHORT) zone is anchored at the origin
+// candle of the most recent fractal swing low/high — a real base, never an intermediate fib
+// level of the latest micro-leg. Shared by the scanner (which constructs zones this way) and
+// validate_setup (which checks the model's *claimed* zone against this mechanical one, so a
+// zone can't silently drift wider mid-narrative to keep a thesis alive — the residual failure
+// mode observed on 2026-07-14). Returns undefined when there aren't enough swings.
+export function deriveSwingOriginZone(
+  candles: OhlcCandle[],
+  direction: 'LONG' | 'SHORT',
+): { lo: number; hi: number } | undefined {
+  if (direction === 'LONG') {
+    const lows = findSwingLows(candles)
+    if (lows.length === 0) return undefined
+    const swing = lows[lows.length - 1]
+    const origin = candles[swing.index]
+    return { lo: Math.min(swing.price, origin.open, origin.close), hi: Math.max(origin.open, origin.close) }
+  }
+  const highs = findSwingHighs(candles)
+  if (highs.length === 0) return undefined
+  const swing = highs[highs.length - 1]
+  const origin = candles[swing.index]
+  return { lo: Math.min(origin.open, origin.close), hi: Math.max(swing.price, origin.open, origin.close) }
 }
 
 // The distribution guard (the 2026-07-10 killer): the setup that lost money was a "long" at what

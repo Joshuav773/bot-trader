@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findSwingHighs, findSwingLows, isDistributing, type Candle } from '../swings.js'
+import { deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type Candle } from '../swings.js'
 
 // Three clean 5-bar-fractal swing highs at indices 2, 7, 12 (values 3.0, 2.5, 2.0 -- descending),
 // with one swing low at index 9 (0.3) sitting between the last two highs.
@@ -69,5 +69,22 @@ describe('isDistributing (the 2026-07-10 distribution guard — ported from scan
   it('returns false when the overall range is flat (zero-width)', () => {
     const candles: Candle[] = Array.from({ length: 10 }, (_, i) => ({ time: `t${i}`, high: 1.0, low: 1.0 }))
     expect(isDistributing(candles, 'LONG', 1.0)).toBe(false)
+  })
+})
+
+describe('deriveSwingOriginZone', () => {
+  it('anchors a LONG zone at the last swing-low origin candle', () => {
+    // Reuse the bullish shape: swing lows at idx 2 (0.3-based) and via distributionCandles' anchors.
+    const candles = distributionCandles([2.0, 2.5, 3.0]).map((c, i) => ({ ...c, open: c.low + 0.1, close: c.high - 0.1, time: `t${i}` }))
+    const zone = deriveSwingOriginZone(candles, 'LONG')!
+    // last swing low is idx 9 (low 0.3); origin candle open/close bracket the zone
+    expect(zone.lo).toBeLessThanOrEqual(candles[9].low + 0.2)
+    expect(zone.hi).toBeGreaterThan(zone.lo)
+  })
+
+  it('returns undefined when there are no fractal swings', () => {
+    const flat = Array.from({ length: 10 }, (_, i) => ({ time: `t${i}`, high: 1, low: 1, open: 1, close: 1 }))
+    expect(deriveSwingOriginZone(flat, 'LONG')).toBeUndefined()
+    expect(deriveSwingOriginZone(flat, 'SHORT')).toBeUndefined()
   })
 })

@@ -3,7 +3,7 @@ import { pips, pipSize, rr, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
+import { deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 
 // Mechanical confluence scanner — a second opinion the model can't out-talk. Ports the fractal
@@ -165,36 +165,25 @@ export function scanPairFromCandles(
 
   // Zone-origin rule: anchor at the origin candle of the most recent swing low (LONG) / high
   // (SHORT) — the real demand/supply base, never an intermediate fib level of the latest leg.
-  let zoneLo: number
-  let zoneHi: number
-  let legLo: number
-  let legHi: number
-  let opposing: number
-  if (direction === 'LONG') {
-    const originIdx = l2f.index
-    const origin = h4[originIdx]
-    zoneLo = Math.min(l2f.price, origin.open, origin.close)
-    zoneHi = Math.max(origin.open, origin.close)
-    legLo = l2f.price
-    legHi = h2f.price
-    opposing = h2f.price // T1 candidate = last swing high
-  } else {
-    const originIdx = h2f.index
-    const origin = h4[originIdx]
-    zoneHi = Math.max(h2f.price, origin.open, origin.close)
-    zoneLo = Math.min(origin.open, origin.close)
-    legHi = h2f.price
-    legLo = l2f.price
-    opposing = l2f.price // T1 candidate = last swing low
-  }
+  // Shared with validate_setup's zone-origin check via deriveSwingOriginZone.
+  const zone = deriveSwingOriginZone(h4, direction)!
+  const zoneLo = zone.lo
+  const zoneHi = zone.hi
+  const legLo = l2f.price
+  const legHi = h2f.price
+  const opposing = direction === 'LONG' ? h2f.price : l2f.price // T1 candidate = opposing swing
   base.zone = { lo: zoneLo, hi: zoneHi }
 
   const tol = mid * 0.0015 // zone-matching tolerance, generous enough for H4 granularity
 
-  // Factor 1: wick S/R re-test (prior swing re-tests the same level as the current one)
-  if (direction === 'LONG' && Math.abs(l1f.price - l2f.price) <= tol * 3) {
+  // Factor 1: wick S/R re-test (prior swing re-tests the same level as the current one).
+  // The re-tested level must also sit INSIDE the zone — validate_setup drops out-of-zone
+  // factors from the effective score, so counting one here would inflate the scan score
+  // relative to what the gate will actually accept (observed on the 2026-07-14 EUR/USD scan:
+  // "4/5" included a wick S/R above the zone that the validator would have dropped).
+  if (direction === 'LONG' && Math.abs(l1f.price - l2f.price) <= tol * 3 && l1f.price >= zoneLo && l1f.price <= zoneHi) {
     base.factors.push({ name: 'Wick S/R re-test', level: l1f.price })
-  } else if (direction === 'SHORT' && Math.abs(h1f.price - h2f.price) <= tol * 3) {
+  } else if (direction === 'SHORT' && Math.abs(h1f.price - h2f.price) <= tol * 3 && h1f.price >= zoneLo && h1f.price <= zoneHi) {
     base.factors.push({ name: 'Wick S/R re-test', level: h1f.price })
   }
 
