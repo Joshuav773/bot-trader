@@ -37,6 +37,15 @@ export interface TradeRecommendation {
   events: { at: string; note: string }[]
   userFill?: { price: number; at: string }
   outcome?: { closePrice: number; pips: number; at: string }
+  evaluation?: {
+    mfePips: number
+    maePips: number
+    touchedFirst: 'stop' | 'target' | 'none'
+    finalPips: number | null
+    windowStart: string
+    windowEnd: string
+    evaluatedAt: string
+  }
 }
 
 const OPEN_STATUSES: RecommendationStatus[] = ['watching', 'triggered', 'user_filled']
@@ -72,6 +81,23 @@ async function findRecommendation(id: string): Promise<{ all: TradeRecommendatio
 export async function getRecommendation(id: string): Promise<TradeRecommendation | undefined> {
   const { all, index } = await findRecommendation(id)
   return index === -1 ? undefined : all[index]
+}
+
+// Exported for evaluation.ts's evaluate_recommendation (writes MFE/MAE/touch-order back onto
+// the record) and performance_report (reads every closed recommendation to aggregate).
+export async function getAllRecommendations(): Promise<TradeRecommendation[]> {
+  return store.load()
+}
+
+export async function setEvaluation(
+  id: string,
+  evaluation: NonNullable<TradeRecommendation['evaluation']>,
+): Promise<TradeRecommendation | undefined> {
+  const { all, index } = await findRecommendation(id)
+  if (index === -1) return undefined
+  all[index].evaluation = evaluation
+  await store.save(all)
+  return all[index]
 }
 
 // System-prompt injection: makes open recommendations visible to the model on every request,

@@ -709,6 +709,25 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
     }
   }
 
+  // Live-money gate: refuse until the forward-tested track record has enough closed
+  // recommendations AND shows positive expectancy. Practice-account orders are never gated by
+  // this — it exists specifically to keep live entries from outrunning the evidence that the
+  // strategy actually works. Dynamic import for the same reason as the recommendation lookup
+  // above (avoids a static circular dependency through evaluation.ts -> recommendations.ts).
+  if (tradingEnv() === 'live') {
+    const { hasPositiveTrackRecord, MIN_TRACK_RECORD } = await import('./evaluation.js')
+    const { ok, report } = await hasPositiveTrackRecord()
+    if (!ok) {
+      return {
+        content:
+          `Trade rejected: live trading requires >= ${MIN_TRACK_RECORD} closed recommendations with positive ` +
+          `expectancy. Current track record: ${report.count} closed, expectancy ${report.expectancyR}R. ` +
+          `Build more forward-test history on the practice account before going live.`,
+        is_error: true,
+      }
+    }
+  }
+
   const isLong = units > 0
   const entry = price
   if (entry !== undefined) {

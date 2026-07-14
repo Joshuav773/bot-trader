@@ -56,6 +56,7 @@ agents/
 - `agent_chat_ui/api/_lib/trading-sessions.ts` — Session windows + pair→session fitness matrix (from `SESSION_PLAYBOOK.md`)
 - `agent_chat_ui/api/_lib/swings.ts` — Fractal swing-high/low detection, backs the distribution guard and the confluence scanner
 - `agent_chat_ui/api/_lib/confluence.ts` — Mechanical confluence scanner (`run_confluence_scan`), zone always anchored at a real swing origin
+- `agent_chat_ui/api/_lib/evaluation.ts` — Outcome tracking (`evaluate_recommendation`, `performance_report`) and the live-trading expectancy gate
 - `agent_chat_ui/api/chat.ts` — Unified SSE chat endpoint (replaces Cursor's launch/followup/status/stop)
 - `agent_chat_ui/api/conversations.ts` — List/get conversations
 - `agent_chat_ui/api/auth.ts` — API key authentication
@@ -122,6 +123,14 @@ Also callable directly as a tool (to preview/iterate on a setup before committin
 #### The `run_confluence_scan` tool (`agent_chat_ui/api/_lib/confluence.ts`)
 
 A mechanical second opinion the model can't out-talk — ports the fractal swing → structure → zone → confluence-factor → rejection-candle pipeline prototyped and verified live against OANDA on 2026-07-13 (`confluence_scan.py`, `scan_v2.py`). System prompt requires calling this FIRST on any scan and presenting its results as the baseline; the model may not present a pair scored below 2 as enterable. **Zone-origin rule (non-negotiable):** a zone is always anchored at the origin candle of the most recent swing low (longs) / swing high (shorts) — a real H4 demand/supply base — never at an intermediate fib level of the latest micro-leg. This is the direct fix for 2026-07-10: the mistaken zone (1.34000–1.34180) was a fib pullback level near a topping sequence, not a genuine base (which sat down near 1.338). Output shape mirrors `validate_setup`'s input shape so a scan result flows straight into the gate. A scan returning mostly `NO_TRADE`/`MARKUP_ONLY` is the expected, healthy result on a quiet day — see the "NO TRADE Is Success" section added to `02_CONFLUENCE_STRATEGY.md`.
+
+#### Outcome tracking (`agent_chat_ui/api/_lib/evaluation.ts`)
+
+`evaluate_recommendation(id)` pulls real OANDA H1 candles between fill and now/close and computes MFE/MAE in pips and which of stop/T1 was touched first (a candle-order walk — a single candle whose range spans both is a real OHLC ambiguity, resolved conservatively toward "stop"), writing the result onto the recommendation record. `performance_report()` aggregates every closed recommendation into count, win rate, avg R, expectancy (in R — mathematically identical to avg R by construction, reported separately per convention), max drawdown (in R, peak-to-trough on the cumulative-R equity curve), and a breakdown by pair/session/confluence score. This replaces narrative weekly reviews.
+
+**Live-trading gate, enforced in code, not just policy:** `oanda_place_order` refuses every call when `OANDA_TRADING_ENV=live` unless `performance_report()` shows at least `MIN_TRACK_RECORD` (20, in `evaluation.ts`) closed recommendations with positive expectancy — checked via `hasPositiveTrackRecord()`, dynamically imported into `oanda.ts` the same way the recommendation-id gate is (avoids a static circular dependency). Practice-account orders are never gated by this. The honest record as of 2026-07-13 is 0 wins in 6 — see `live_trading_gate` in `forex-trader-agent.json` and the hard-blocks table in `02_CONFLUENCE_STRATEGY.md`.
+
+`AUTO_PAPER_EXECUTE` (auto-placing every PASS recommendation on the practice account with no per-trade confirmation, sized at fixed 0.5% risk, per the plan's Phase 4 task 3) is intentionally **not yet built** — deferred to a dedicated session since it's a real departure from this codebase's confirm-then-execute pattern everywhere else and deserved its own discussion rather than being the last item bolted onto a long one. Nothing else in Phase 4 depends on it.
 
 ## Conversation History Window
 
