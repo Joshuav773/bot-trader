@@ -49,6 +49,9 @@ agents/
 - `agents/forex-trader/` — Global Macro Sentinel (carry trades, FVG, liquidity)
 - `agent_chat_ui/api/_lib/claude.ts` — Core backend: auth, persona + context loading, system prompt builder, streaming loop
 - `agent_chat_ui/api/_lib/sessions.ts` — In-memory conversation store
+- `agent_chat_ui/api/_lib/trade-math.ts` — Deterministic pip/R:R math (forex-trader); single source of truth, not narrated by the model
+- `agent_chat_ui/api/_lib/recommendations.ts` — Persistent forex trade-recommendation store, survives history trimming
+- `agent_chat_ui/api/_lib/kv-store.ts` — Generic Redis-or-file JSON store backing `recommendations.ts`
 - `agent_chat_ui/api/chat.ts` — Unified SSE chat endpoint (replaces Cursor's launch/followup/status/stop)
 - `agent_chat_ui/api/conversations.ts` — List/get conversations
 - `agent_chat_ui/api/auth.ts` — API key authentication
@@ -97,11 +100,20 @@ There are now **two** OANDA accounts: the existing **live** account (`OANDA_API_
 
 Price/candle data tools always stay pinned to the live account (see above) even when `OANDA_TRADING_ENV=practice` — only execution and position-tracking switch with the flag.
 
+### Trade Recommendation Tracking (forex-trader only)
+
+`agent_chat_ui/api/_lib/recommendations.ts` persists every recommendation the forex agent makes — pair, direction, zone, entry, stop, targets, confluence, and a server-computed R:R to T1 — in a store keyed `bot-trader:recommendations` (Redis when `REDIS_URL` is set, `/tmp` file otherwise, via the shared `kv-store.ts` helper). This exists because on 2026-07-10 a recommendation lived only in chat history, got trimmed out by `MAX_HISTORY_TURNS` two hours later, and the agent then re-judged its own trade from memory — misreading the entry time, mislogging the entry price, and fabricating a confluence score to blame the user for a loss it had actually recommended. See `docs/forex-reliability-plan.md` for the full forensics.
+
+- `log_recommendation` / `update_recommendation` / `close_recommendation` / `list_recommendations` — create, transition, close, and list recommendations. The system prompt requires `log_recommendation` before any "enterable" green-light; R:R to T1 is computed by `trade-math.ts`'s `rr()` at logging time, so a geometrically bad setup (the exact failure mode of the 2026-07-10 trade) is rejected before it's ever presented to the user.
+- Realized pips on close are computed server-side by `trade-math.ts`'s `pips()` from the recorded fill price and close price — the model never hand-types a pip number.
+- The system prompt injects an `## OPEN RECOMMENDATIONS` block on every request (via `formatOpenRecommendationsBlock()` in `buildSystemPrompt`), so open trades stay visible to the agent regardless of history trimming.
+- `agent_chat_ui/api/_lib/trade-math.ts` is the single source of truth for pip sizing (`pipSize`), signed pip distance (`pips`), and risk:reward (`rr`, which throws on a wrong-side stop/target rather than returning a misleading ratio) — used by both `recommendations.ts` and (eventually) the `validate_setup` gate.
+
 ## Conversation History Window
 
 Claude's API is stateless — there is no server-side thread/conversation concept on Anthropic's side. Every call resends the entire message history, so `session.messages` is the *only* thing giving the model continuity across turns. Without a cap this grows forever: tool results (live candles, option chains, account snapshots, calendar dumps) stay in the array at full size after they're no longer useful, since every tool exists specifically so the agent can re-fetch fresh data on demand. This previously caused a 43-message forex conversation to reach ~942K tokens and start failing every request with a 400 (`prompt is too long`) — and every turn along the way was getting more expensive even with prompt caching, since caching discounts the per-token rate but not the token count.
 
-`runAgentLoop` in `claude.ts` now caps this with `trimToRecentTurns`: right after a new user message is appended, it drops everything older than the last `MAX_HISTORY_TURNS` (2) real user turns — both from what's sent to Claude and from what gets persisted back to storage, so the trim sticks across requests instead of growing back. A "turn" is one typed user message (`role: 'user'` with string content) plus everything the agent did in response, including any tool-loop iterations. The persona JSON + context `.md` files are reloaded fresh into the system prompt on every request regardless of this window, so durable knowledge (protocols, ledgers, learned lessons) lives there, not in chat history — `displayMessages` (full UI history) is untouched, only the API-facing array is trimmed.
+`runAgentLoop` in `claude.ts` now caps this with `trimToRecentTurns`: right after a new user message is appended, it drops everything older than the last `MAX_HISTORY_TURNS` (4, raised from 2 on 2026-07-13) real user turns — both from what's sent to Claude and from what gets persisted back to storage, so the trim sticks across requests instead of growing back. A "turn" is one typed user message (`role: 'user'` with string content) plus everything the agent did in response, including any tool-loop iterations. The persona JSON + context `.md` files are reloaded fresh into the system prompt on every request regardless of this window, so durable knowledge (protocols, ledgers, learned lessons) lives there, not in chat history — `displayMessages` (full UI history) is untouched, only the API-facing array is trimmed. For the forex agent specifically, open trade recommendations also survive trimming entirely via `recommendations.ts` (see above) rather than relying on this window alone — the 2026-07-10 incident was this cap (then at 2) trimming out an active recommendation before its outcome was known.
 
 If a conversation is already over the token cap when this lands, it self-heals on the next message sent into it — trimming happens before the API call, not after, so the oversized history never needs to be sent.
 
@@ -145,6 +157,7 @@ If a conversation is already over the token cap when this lands, it self-heals o
 - `cd agent_chat_ui && npx vercel dev` — Full dev server (frontend + API routes) ⭐ use this for testing
 - `cd agent_chat_ui && npm run build` — Production build
 - `cd agent_chat_ui && npm run lint` — ESLint
+- `cd agent_chat_ui && npm test` — Vitest, covering `api/_lib/**/*.test.ts` (backend logic only — trade math, recommendation store, etc.)
 
 ## Conventions
 - **Persona + context are the source of truth** for agent behavior — both are injected into the system prompt on every request
