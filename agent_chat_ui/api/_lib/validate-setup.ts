@@ -317,12 +317,10 @@ export const VALIDATE_SETUP_TOOLS: Anthropic.Tool[] = [
   {
     name: 'validate_setup',
     description:
-      'Run the full code-enforced gate on a proposed setup BEFORE calling log_recommendation. Recomputes R:R, ' +
-      "checks each confluence factor is actually inside the zone, fetches and checks the claimed rejection candle " +
-      "and the zone's wick extremes from real OANDA data, checks session fitness and Friday cutoff, checks news " +
-      'proximity, and runs the distribution/accumulation guard. Returns PASS or FAIL with specific failure reasons ' +
-      '-- a FAIL means the setup cannot be presented as enterable, full stop. This is the actual gate; your own ' +
-      'read of R:R or the rejection candle is not authoritative if it disagrees with this result.',
+      'Run the code-enforced gate on a proposed setup (R:R, in-zone factor score, rejection candle + zone wick ' +
+      'extremes from real OANDA data, session fitness, Friday cutoff, news proximity, distribution guard). Use it ' +
+      'to preview/iterate before log_recommendation. FAIL = the setup cannot be presented as enterable; the gate ' +
+      'outranks your own read.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -362,7 +360,7 @@ export async function executeValidateSetupTool(name: string, input: Record<strin
   if (name !== 'validate_setup') return { content: `Unknown tool: ${name}`, is_error: true }
   try {
     const result = await validateSetup(input as unknown as ValidateSetupInput)
-    return { content: JSON.stringify(result, null, 2), is_error: result.verdict === 'FAIL' }
+    return { content: JSON.stringify(result), is_error: result.verdict === 'FAIL' }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return { content: `validate_setup error: ${message}`, is_error: true }

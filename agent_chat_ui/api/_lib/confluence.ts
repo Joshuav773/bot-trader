@@ -284,13 +284,10 @@ export const CONFLUENCE_TOOLS: Anthropic.Tool[] = [
   {
     name: 'run_confluence_scan',
     description:
-      'Mechanically scan pairs for the 5-step confluence protocol: H4 structure, a zone anchored at a real swing ' +
-      'origin (never an intermediate fib level), confluence factors actually inside that zone, session fitness, ' +
-      'news proximity, and the distribution/accumulation guard. Morning scans MUST call this FIRST and present its ' +
-      'results as the baseline — you may argue a pair UP from its mechanical score only by naming a specific factor ' +
-      'and level the validator will later check, and you may NEVER present a pair the scan scored below 2 as ' +
-      'enterable. A scan that returns mostly NO_TRADE/MARKUP_ONLY is the expected, healthy output on a quiet day — ' +
-      'say so plainly rather than manufacturing a setup.',
+      'Mechanically scan pairs against the 5-step confluence protocol (H4 structure, swing-origin zone, in-zone ' +
+      'factors, session fitness, news, distribution guard). Call this FIRST on every morning/session scan and ' +
+      'present its results as the baseline; it also fetches all candles server-side, so do not call ' +
+      'fetch_live_price per pair afterwards.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -328,7 +325,7 @@ export async function executeConfluenceTool(name: string, input: Record<string, 
     // Session-aware ordering: BEST-fitness pairs first, then OK, then AVOID (markup-only) last.
     const order: Record<Fitness, number> = { BEST: 0, OK: 1, AVOID: 2 }
     results.sort((a, b) => (order[a.sessionFitness] ?? 1) - (order[b.sessionFitness] ?? 1))
-    return { content: JSON.stringify(results, null, 2) }
+    return { content: JSON.stringify(results) }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return { content: `run_confluence_scan error: ${message}`, is_error: true }

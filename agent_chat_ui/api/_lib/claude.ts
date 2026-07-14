@@ -130,25 +130,11 @@ ${fileBlocks}
 ## How to use your knowledge base
 
 The MANDATORY PRE-ANALYSIS PROTOCOL at the top of 02_CONFLUENCE_STRATEGY.md is a hard requirement,
-not a suggestion — it was added after a real direction error (logged in TRADE_JOURNAL.md, 2025-07-14)
-where macro opinion bypassed technical structure and the trade lost. Every trade analysis MUST follow
-this sequence, in order:
-
-1. **Structure first** (01_FUNDAMENTALS / Step 1): Identify trend on H4/Daily — HH/HL (bullish) or
-   LH/LL (bearish). State the structure explicitly. Consolidation = no trade.
-2. **Confluence zone** (02_CONFLUENCE_STRATEGY / Step 2): Find a price zone with 2+ factors (wick S/R,
-   supply/demand, fib PRZ, trend line, harmonic). Fewer than 2 = NEUTRAL, no trade.
-3. **Rejection candle** (02_CONFLUENCE_STRATEGY / Step 3): Price must reach the zone AND show a closed
-   rejection candle before entry is valid. No closed candle = no entry.
-4. **Additional confirmation** (03_ADVANCED_TECHNIQUES): Add Ichimoku bias, pivot level, or channel
-   context as a 3rd+ factor when available.
-5. **Macro last** (02_CONFLUENCE_STRATEGY / Step 5): Macro confirms or denies the technical direction —
-   it never creates one. If macro opposes a 3+ confluence setup, reduce conviction; do not flip direction.
-
-If steps 1-3 aren't satisfied, the only valid output is NEUTRAL with an explanation of what's missing —
-never a directional call to fill the gap. After every trade resolves, log it in TRADE_JOURNAL.md via
-GitHub tools, win or lose. Profit philosophy: no daily targets, no profit caps — run every valid winner
-to its full structural target.
+not a suggestion — it was added after a real direction error (TRADE_JOURNAL.md, 2025-07-14) where
+macro opinion bypassed technical structure and the trade lost. Follow its 5 steps, in order, on every
+trade analysis. If steps 1-3 aren't satisfied, the only valid output is NEUTRAL with an explanation of
+what's missing — never a directional call to fill the gap. After every trade resolves, log it in
+TRADE_JOURNAL.md via GitHub tools, win or lose.
 `
 }
 
@@ -177,7 +163,11 @@ Additionally, **every tool result is prefixed with a \`[server_time ...]\` stamp
 `
 }
 
-export async function buildSystemPrompt(agentId: string): Promise<string> {
+// NOTE: everything returned here must be stable across requests — this string is the cached
+// prefix (see the cache_control comment in runAgentLoop). Anything volatile (clock, open
+// recommendations) belongs in the second, uncached system block instead; injecting it here
+// re-writes the whole ~25K-token prefix at the cache-write premium every time it changes.
+export function buildSystemPrompt(agentId: string): string {
   const cfg = AGENT_CONFIG[agentId] ?? AGENT_CONFIG['options-trader']
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
@@ -212,8 +202,6 @@ This is paper money. Treat it like real money. The discipline you build now is t
 `
     : ''
 
-  const openRecommendationsBlock = agentId === 'forex-trader' ? await formatOpenRecommendationsBlock() : ''
-
   const recommendationSection =
     agentId === 'forex-trader'
       ? `
@@ -231,9 +219,10 @@ You have persistent recommendation-tracking tools: \`log_recommendation\`, \`upd
 
 - When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **Never infer a bare time**: if they give one without a zone ("11am"), ask "11am ET or UTC?" before writing anything to the record — do not guess.
 - When a trade closes, call \`close_recommendation\` with the close price. Pips are computed server-side from the fill price and close price — never write a pip number into \`TRADE_JOURNAL.md\` by hand again. Generate journal entries FROM the closed recommendation record, copying its computed pips and R:R verbatim.
-- Call \`list_recommendations\` at the start of every session and whenever asked what trades are open.
+- Call \`list_recommendations\` at the start of every session and whenever asked what trades are open. Currently-open recommendations are also listed in the CURRENT STATE block at the very end of this prompt — that list is authoritative server state, refreshed on every request.
 - **Morning/session scans MUST call \`run_confluence_scan\` FIRST** and present its results as the baseline — it mechanically applies the 5-step protocol (structure, a zone anchored at a real swing origin, confluence factors, session fitness, distribution guard) across the watchlist. You may argue a pair UP from its mechanical score only by naming a specific factor and level the validator will later check. You may NEVER present a pair the scan scored below 2 as enterable. **A scan that returns mostly NO_TRADE/MARKUP_ONLY is success, not failure** — say so plainly and stage alerts at the nearest valid zones instead of manufacturing a setup to fill the silence.
-${openRecommendationsBlock}`
+- **During a scan, do NOT also call \`fetch_live_price\` per pair** — \`run_confluence_scan\` already fetched the same candles server-side, so a per-pair fetch just duplicates tens of thousands of tokens of data you already have. \`fetch_live_price\` is for the single-pair deep-dive that follows a scan, or for a direct question about one pair.
+`
       : ''
 
   const oandaTradingEnv = (process.env.OANDA_TRADING_ENV === 'live' ? 'live' : 'practice') as 'live' | 'practice'
@@ -430,6 +419,40 @@ function trimToRecentTurns(messages: Anthropic.MessageParam[]): Anthropic.Messag
   return messages.slice(cutoff)
 }
 
+// Tool results are by far the heaviest content in history (candles, scans, calendars — tens of
+// thousands of tokens per turn), and every tool exists specifically so the agent can re-fetch
+// fresh data on demand; durable trade state lives in the recommendation store, not chat history.
+// So once a turn is over, its tool-result bodies are dead weight: replace them with a one-line
+// stub while keeping the conversation text and tool_use/tool_result pairing intact. Runs once
+// per new user turn (before the API call), so the current turn's tool loop is never touched.
+// The replacement is deterministic, which keeps already-elided turns byte-identical across
+// requests — only the most recently completed turn's segment gets re-written into the cache.
+const ELIDED_TOOL_RESULT =
+  '[tool result elided — data from an earlier turn goes stale; re-run the tool if you need it current]'
+
+export function elideOldToolResults(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  let currentTurnStart = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isUserPrompt(messages[i])) {
+      currentTurnStart = i
+      break
+    }
+  }
+  if (currentTurnStart <= 0) return messages
+  return messages.map((msg, i) => {
+    if (i >= currentTurnStart || msg.role !== 'user' || !Array.isArray(msg.content)) return msg
+    let changed = false
+    const content = msg.content.map((block) => {
+      if ((block as { type?: string }).type !== 'tool_result') return block
+      const b = block as Anthropic.ToolResultBlockParam
+      if (b.content === ELIDED_TOOL_RESULT) return block
+      changed = true
+      return { ...b, content: ELIDED_TOOL_RESULT }
+    })
+    return changed ? { ...msg, content } : msg
+  })
+}
+
 const DEFAULT_MODEL = 'claude-sonnet-4-6'
 
 export async function* runAgentLoop(
@@ -441,7 +464,7 @@ export async function* runAgentLoop(
   // last MAX_HISTORY_TURNS turns — both from what gets sent to Claude and from storage,
   // so the trim sticks across requests instead of being undone on the next load.
   session.messages.push({ role: 'user', content: userMessage })
-  session.messages = trimToRecentTurns(session.messages)
+  session.messages = elideOldToolResults(trimToRecentTurns(session.messages))
 
   // Add to display messages
   const userDisplay: DisplayMessage = {
@@ -460,7 +483,7 @@ export async function* runAgentLoop(
   // Persist user message immediately so a mid-stream failure doesn't lose it
   await saveSession(session)
 
-  const systemPrompt = await buildSystemPrompt(session.agentId)
+  const systemPrompt = buildSystemPrompt(session.agentId)
   const model = process.env.CLAUDE_MODEL || DEFAULT_MODEL
   const mcpServers = getMcpServers()
   const mcpTools = getMcpTools()
@@ -516,6 +539,15 @@ export async function* runAgentLoop(
     return result
   }
 
+  // CURRENT STATE — everything volatile that must reach the model but must NOT sit inside the
+  // cached prefix: the server clock, and (forex) the open-recommendations list, which changes
+  // every time a recommendation is logged/updated/closed. When this lived inside systemPrompt,
+  // every recommendation change re-wrote the whole ~25K-token prefix at the 1.25x cache-write
+  // premium; here it costs a few hundred uncached tokens per request instead.
+  const currentStateBlock =
+    currentTimeContext() +
+    (session.agentId === 'forex-trader' ? await formatOpenRecommendationsBlock().catch(() => '') : '')
+
   // System prompt is large (persona + all context .md files) and stable across a tool loop —
   // mark it as a cache breakpoint so iterations 2..N read it from cache at ~10% of fresh cost
   // instead of re-billing the full ~30K tokens on every roundtrip.
@@ -524,20 +556,25 @@ export async function* runAgentLoop(
     max_tokens: 16000,
     // Caching is a PREFIX match: the cache key covers every byte up to and including the
     // cache_control breakpoint. So the stable persona/context block goes FIRST with the
-    // breakpoint on it, and the volatile current-time block goes AFTER it (uncached). Putting
-    // the time first would make its per-request change part of the cached prefix and bust the
-    // whole ~25-30K-token system-prompt cache on every new turn — rebilling it at the 1.25x
-    // write premium instead of the 0.1x read rate. The time block is ~60 tokens, so sending it
+    // breakpoint on it, and the volatile CURRENT STATE block goes AFTER it (uncached). Putting
+    // volatile content first would make its per-request change part of the cached prefix and
+    // bust the whole ~25-30K-token system-prompt cache on every new turn — rebilling it at the
+    // write premium instead of the 0.1x read rate. The volatile block is small, so sending it
     // uncached after the breakpoint costs nothing meaningful.
+    //
+    // TTL is 1h (2x write premium instead of 1.25x, same 0.1x reads) because this app's usage
+    // pattern is a trading session with sporadic messages: gaps between user messages routinely
+    // exceed the default 5-minute TTL, and every such gap was re-writing the full prefix. One
+    // 1h write breaks even against two 5m re-writes; a typical session has far more.
     system: [
       {
         type: 'text' as const,
         text: systemPrompt,
-        cache_control: { type: 'ephemeral' as const },
+        cache_control: { type: 'ephemeral' as const, ttl: '1h' as const },
       },
       {
         type: 'text' as const,
-        text: currentTimeContext(),
+        text: currentStateBlock,
       },
     ],
   }
