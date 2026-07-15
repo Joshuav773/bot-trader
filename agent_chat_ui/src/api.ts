@@ -70,6 +70,9 @@ export function streamChat(
     prompt,
     agent_id: agentId,
     conversation_id: conversationId,
+    // The browser's IANA zone — the backend renders every timestamp (system clock, candles,
+    // calendar, recommendation labels) in this zone so the bot speaks the user's local time.
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   })
 
   fetch(url, {

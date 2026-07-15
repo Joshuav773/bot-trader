@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk'
+import { localTimestampLabel } from './clock.js'
 
 // ── Free economic calendar feed ─────────────────────────────────────────
 // Forex Factory doesn't publish an official free API, but its calendar widget pulls from
@@ -55,7 +56,11 @@ export const FOREXFACTORY_TOOLS: Anthropic.Tool[] = [
         min_impact: {
           type: 'string',
           enum: ['low', 'medium', 'high'],
-          description: 'Optional minimum impact filter — returns only events at or above this level.',
+          description: 'Minimum impact filter. Defaults to "medium" — pass "low" only when you genuinely need the full calendar.',
+        },
+        include_past: {
+          type: 'boolean',
+          description: 'By default only events from 12h ago onward are returned (recent releases matter for the post-news three-phase framework; older ones are noise). Pass true to include the whole week.',
         },
       },
       required: [],
@@ -78,16 +83,41 @@ export async function executeForexFactoryTool(name: string, input: Record<string
       case 'forexfactory_get_calendar': {
         const week = (input.week as 'this' | 'next') ?? 'this'
         const currency = input.currency ? String(input.currency).toUpperCase() : undefined
-        const minImpact = input.min_impact ? IMPACT_RANK[String(input.min_impact).toLowerCase()] : undefined
+        // Defaults trimmed for token cost: medium+ impact, events from 12h ago onward. Low-impact
+        // noise and long-past releases were the bulk of the raw week feed and never influence
+        // the macro filter.
+        const minImpact = IMPACT_RANK[String(input.min_impact ?? 'medium').toLowerCase()] ?? IMPACT_RANK.medium
+        const includePast = input.include_past === true
+        const cutoff = Date.now() - 12 * 3600 * 1000
 
         let events = await fetchCalendar(week)
         if (currency) {
           events = events.filter((e) => e.country?.toUpperCase() === currency)
         }
-        if (minImpact !== undefined) {
-          events = events.filter((e) => (IMPACT_RANK[e.impact?.toLowerCase()] ?? 0) >= minImpact)
+        events = events.filter((e) => (IMPACT_RANK[e.impact?.toLowerCase()] ?? 0) >= minImpact)
+        if (!includePast) {
+          events = events.filter((e) => {
+            const t = new Date(e.date).getTime()
+            return Number.isNaN(t) || t >= cutoff
+          })
         }
-        return { content: JSON.stringify(events, null, 2) }
+        const lines = events.map((e) => {
+          // Feed dates carry their own offset (e.g. 2026-07-15T08:30:00-04:00) — re-render
+          // user-zone-first with a UTC anchor instead of dumping the raw string on the model.
+          const t = new Date(e.date).getTime()
+          const when = Number.isFinite(t)
+            ? `${localTimestampLabel(e.date)} (${new Date(t).toISOString().slice(11, 16)} UTC)`
+            : e.date
+          return (
+            `${when} ${e.country} [${e.impact}] ${e.title}` +
+            (e.forecast || e.previous ? ` (fcst ${e.forecast || '—'}, prev ${e.previous || '—'})` : '')
+          )
+        })
+        return {
+          content: lines.length
+            ? `${events.length} event(s), ${week} week, impact >= ${input.min_impact ?? 'medium'}:\n${lines.join('\n')}`
+            : 'No matching calendar events.',
+        }
       }
       default:
         return { content: `Unknown Forex Factory tool: ${name}`, is_error: true }

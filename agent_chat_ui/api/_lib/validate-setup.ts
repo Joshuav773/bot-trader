@@ -3,7 +3,8 @@ import { pips, rr, spreadPips as computeSpreadPips, type Direction } from './tra
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { isDistributing } from './swings.js'
+import { deriveSwingOriginZone, isDistributing } from './swings.js'
+import { parseLabeledTime } from './clock.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
 // The model proposes a setup, this disposes of it. Built specifically to catch the failure mode
@@ -36,7 +37,7 @@ export interface ValidateSetupResult {
   }
   sessionFitness: Fitness
   activeSessions: SessionName[]
-  nextBestSession?: { session: SessionName; startsInHours: number; startUtc: number }
+  nextBestSession?: { session: SessionName; startsInHours: number; startUtc: number; startsAt: string }
 }
 
 // ── Constants (tune later) ──────────────────────────────────────────────
@@ -161,6 +162,40 @@ export function checkStopBeyondZone(
     : { pass: false, reason: `Stop (${stop}) is not beyond the zone's wick extreme high (${extreme}) -- sits inside the zone's tested range.` }
 }
 
+// Zone-drift guard: the model supplies the zone it's claiming, and on 2026-07-14 it silently
+// widened a broken scanner zone (1.33839-1.34120 -> 1.34085-1.34509) mid-session to keep a
+// short thesis alive after price closed above the original zone top. Tie the claimed zone to
+// the mechanical swing-origin zone derived from the same H4 data: zero overlap is a FAIL,
+// and a claimed zone mostly outside the mechanical one is a WARN (redrawn/widened).
+export function checkZoneOrigin(
+  claimed: { lo: number; hi: number },
+  derived: { lo: number; hi: number } | undefined,
+): { failures: string[]; warnings: string[] } {
+  if (!derived) return { failures: [], warnings: [] }
+  const cLo = Math.min(claimed.lo, claimed.hi)
+  const cHi = Math.max(claimed.lo, claimed.hi)
+  const overlap = Math.max(0, Math.min(cHi, derived.hi) - Math.max(cLo, derived.lo))
+  const derivedStr = `${derived.lo}-${derived.hi}`
+  if (overlap === 0) {
+    return {
+      failures: [
+        `Zone-origin rule: claimed zone ${cLo}-${cHi} does not overlap the mechanical swing-origin zone (${derivedStr}) derived from current H4 candles — this is not a real demand/supply base.`,
+      ],
+      warnings: [],
+    }
+  }
+  const claimedHeight = cHi - cLo
+  if (claimedHeight > 0 && overlap / claimedHeight < 0.5) {
+    return {
+      failures: [],
+      warnings: [
+        `Zone-origin: claimed zone ${cLo}-${cHi} extends well beyond the mechanical swing-origin zone (${derivedStr}) — it looks redrawn/widened. Justify the extension explicitly or use the scanner's zone.`,
+      ],
+    }
+  }
+  return { failures: [], warnings: [] }
+}
+
 export function checkNews(
   events: CalendarEvent[],
   currencies: string[],
@@ -223,7 +258,10 @@ export async function validateSetup(
 
   // 3. Rejection candle (H1, fetched around the claimed timestamp)
   try {
-    const rejTime = new Date(input.rejectionCandleTime)
+    // parseLabeledTime, not new Date(): candle lines are rendered in the user's zone with a
+    // suffix ("2026-07-14 09:00EDT") and the model copies them verbatim — a bare `new Date`
+    // would read the wall time as server-local.
+    const rejTime = parseLabeledTime(input.rejectionCandleTime)
     const from = new Date(rejTime.getTime() - 2 * 3600 * 1000).toISOString()
     const to = new Date(rejTime.getTime() + 3600 * 1000).toISOString()
     const h1Candles = (await d.fetchCandles(instrument, 'H1', { from, to })).sort(
@@ -251,6 +289,10 @@ export async function validateSetup(
     const zoneCheck = checkStopBeyondZone(h4Candles, input.zone, input.stop, input.direction)
     if (!zoneCheck.pass) failures.push(zoneCheck.reason!)
 
+    const originCheck = checkZoneOrigin(input.zone, deriveSwingOriginZone(h4Candles, input.direction))
+    failures.push(...originCheck.failures)
+    warnings.push(...originCheck.warnings)
+
     const currentPrice = h4Candles[h4Candles.length - 1].close
     if (isDistributing(h4Candles, input.direction, currentPrice)) {
       failures.push(
@@ -267,7 +309,7 @@ export async function validateSetup(
     failures.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}].`)
   }
   if (isFridayCutoff(d.now)) {
-    failures.push('Friday cutoff: no new entries at or after 18:00 UTC (2 PM ET).')
+    failures.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
   }
   const nextBest = sessionFitness !== 'BEST' ? nextBestSession(instrument, d.now) : undefined
 
@@ -317,12 +359,10 @@ export const VALIDATE_SETUP_TOOLS: Anthropic.Tool[] = [
   {
     name: 'validate_setup',
     description:
-      'Run the full code-enforced gate on a proposed setup BEFORE calling log_recommendation. Recomputes R:R, ' +
-      "checks each confluence factor is actually inside the zone, fetches and checks the claimed rejection candle " +
-      "and the zone's wick extremes from real OANDA data, checks session fitness and Friday cutoff, checks news " +
-      'proximity, and runs the distribution/accumulation guard. Returns PASS or FAIL with specific failure reasons ' +
-      '-- a FAIL means the setup cannot be presented as enterable, full stop. This is the actual gate; your own ' +
-      'read of R:R or the rejection candle is not authoritative if it disagrees with this result.',
+      'Run the code-enforced gate on a proposed setup (R:R, in-zone factor score, rejection candle + zone wick ' +
+      'extremes from real OANDA data, session fitness, Friday cutoff, news proximity, distribution guard). Use it ' +
+      'to preview/iterate before log_recommendation. FAIL = the setup cannot be presented as enterable; the gate ' +
+      'outranks your own read.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -346,7 +386,7 @@ export const VALIDATE_SETUP_TOOLS: Anthropic.Tool[] = [
         entry: { type: 'number' },
         stop: { type: 'number' },
         targets: { type: 'array', items: { type: 'number' }, description: '[T1, T2, T3] in order.' },
-        rejectionCandleTime: { type: 'string', description: 'ISO timestamp of the H1 candle you are claiming as the rejection trigger.' },
+        rejectionCandleTime: { type: 'string', description: 'Timestamp of the H1 candle you are claiming as the rejection trigger — copy the candle line\'s timeLocal verbatim including its zone suffix (e.g. "2026-07-14 09:00EDT"); ISO UTC also accepted.' },
       },
       required: ['instrument', 'direction', 'structureClaim', 'zone', 'factors', 'entry', 'stop', 'targets', 'rejectionCandleTime'],
     },
@@ -362,7 +402,7 @@ export async function executeValidateSetupTool(name: string, input: Record<strin
   if (name !== 'validate_setup') return { content: `Unknown tool: ${name}`, is_error: true }
   try {
     const result = await validateSetup(input as unknown as ValidateSetupInput)
-    return { content: JSON.stringify(result, null, 2), is_error: result.verdict === 'FAIL' }
+    return { content: JSON.stringify(result), is_error: result.verdict === 'FAIL' }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return { content: `validate_setup error: ${message}`, is_error: true }

@@ -13,7 +13,7 @@ import { getRecommendationTools, executeRecommendationTool, formatOpenRecommenda
 import { getValidateSetupTools, executeValidateSetupTool } from './validate-setup.js'
 import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
 import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
-import { marketClock, toolTimeStamp } from './clock.js'
+import { marketClock, toolTimeStamp, userClockLine } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -130,54 +130,47 @@ ${fileBlocks}
 ## How to use your knowledge base
 
 The MANDATORY PRE-ANALYSIS PROTOCOL at the top of 02_CONFLUENCE_STRATEGY.md is a hard requirement,
-not a suggestion — it was added after a real direction error (logged in TRADE_JOURNAL.md, 2025-07-14)
-where macro opinion bypassed technical structure and the trade lost. Every trade analysis MUST follow
-this sequence, in order:
-
-1. **Structure first** (01_FUNDAMENTALS / Step 1): Identify trend on H4/Daily — HH/HL (bullish) or
-   LH/LL (bearish). State the structure explicitly. Consolidation = no trade.
-2. **Confluence zone** (02_CONFLUENCE_STRATEGY / Step 2): Find a price zone with 2+ factors (wick S/R,
-   supply/demand, fib PRZ, trend line, harmonic). Fewer than 2 = NEUTRAL, no trade.
-3. **Rejection candle** (02_CONFLUENCE_STRATEGY / Step 3): Price must reach the zone AND show a closed
-   rejection candle before entry is valid. No closed candle = no entry.
-4. **Additional confirmation** (03_ADVANCED_TECHNIQUES): Add Ichimoku bias, pivot level, or channel
-   context as a 3rd+ factor when available.
-5. **Macro last** (02_CONFLUENCE_STRATEGY / Step 5): Macro confirms or denies the technical direction —
-   it never creates one. If macro opposes a 3+ confluence setup, reduce conviction; do not flip direction.
-
-If steps 1-3 aren't satisfied, the only valid output is NEUTRAL with an explanation of what's missing —
-never a directional call to fill the gap. After every trade resolves, log it in TRADE_JOURNAL.md via
-GitHub tools, win or lose. Profit philosophy: no daily targets, no profit caps — run every valid winner
-to its full structural target.
+not a suggestion — it was added after a real direction error (TRADE_JOURNAL.md, 2025-07-14) where
+macro opinion bypassed technical structure and the trade lost. Follow its 5 steps, in order, on every
+trade analysis. If steps 1-3 aren't satisfied, the only valid output is NEUTRAL with an explanation of
+what's missing — never a directional call to fill the gap. After every trade resolves, log it in
+TRADE_JOURNAL.md via GitHub tools, win or lose.
 `
 }
 
 // Claude has no clock, calendar, or any access outside the text of the request — it cannot
-// know "today" on its own. Inject the real server time on every request, in US Eastern since
-// that's the timezone the markets these agents trade actually run on, so trading-day/weekend
-// reasoning (pre-market labeling, expiration math, "is the market open") is grounded in fact
-// instead of guessed or carried forward from stale conversation history.
+// know "today" on its own. Inject the real server time on every request, led by the USER'S
+// timezone (the browser reports its IANA zone per request; ET is only the fallback), so the
+// bot never reads hours ahead of the person using it. Market facts (equity hours, weekend,
+// FX session) stay anchored to ET/UTC because that's where those markets actually live.
 function currentTimeContext(): string {
   const c = marketClock()
+  const u = userClockLine()
   const isWeekend = c.weekday === 'Saturday' || c.weekday === 'Sunday'
 
   return `## Current Date & Time — ground truth, do not guess
 
-Right now it is **${c.dateET}, ${c.etClock} ET** (${c.utcISO} UTC). This is read directly from the server clock on every single request — never infer, calculate, or carry forward a date from earlier in the conversation; this line is always correct and always overrides any other impression of "today."
+Right now it is **${u.date}, ${u.clock} ${u.abbrev}** — the user's local time (zone: ${u.tz}). In market-reference terms: ${c.etClock} ET, ${c.utcISO} UTC. This is read directly from the server clock on every single request — never infer, calculate, or carry forward a date from earlier in the conversation; this line is always correct and always overrides any other impression of "today."
 
-- **Active FX session (UTC ladder): ${c.fxSession}** — use this label, do not re-derive the session yourself.
+- **Active FX session: ${c.fxSession}** — use this label, do not re-derive the session yourself.
 - **US equities: ${c.usEquities}** (regular hours 9:30 AM–4:00 PM ET, Mon–Fri; holidays not modeled — apply holiday knowledge on top).
 ${
   isWeekend
-    ? `- **Today is ${c.weekday} — US equity, options, and ETF markets are CLOSED for the weekend.** Do not present pre-market, intraday, or after-hours analysis as if markets will move today.`
-    : `- Today is ${c.weekday}, a weekday. Whether markets are pre-market, open, or after-hours is stated above — trust it, don't assume.`
+    ? `- **Today is ${c.weekday} (ET) — US equity, options, and ETF markets are CLOSED for the weekend.** Do not present pre-market, intraday, or after-hours analysis as if markets will move today.`
+    : `- Today is ${c.weekday} (ET), a weekday. Whether markets are pre-market, open, or after-hours is stated above — trust it, don't assume.`
 }
+
+**Speak the user's local time first, always.** The user's zone is ${u.tz} (currently ${u.abbrev}) — every time you mention leads with it (e.g. "9:00 AM ${u.abbrev}"), with UTC in parentheses when precision matters (e.g. for a specific candle or fill: "9:00 AM ${u.abbrev} (13:00 UTC)"). Never lead with UTC and never state a bare UTC time — a UTC-first answer reads hours in the future to the user. Candle timestamps and calendar times in tool results are already rendered in the user's zone (suffixed "${u.abbrev}") — quote them as-is, do not convert them back to UTC.
 
 Additionally, **every tool result is prefixed with a \`[server_time ...]\` stamp** captured at the moment that tool executed. In long tool loops the newest stamp is the current time — always reason from the most recent stamp, and quote it when citing "now" (e.g. time-to-news countdowns, candle-close timing, session transitions).
 `
 }
 
-export async function buildSystemPrompt(agentId: string): Promise<string> {
+// NOTE: everything returned here must be stable across requests — this string is the cached
+// prefix (see the cache_control comment in runAgentLoop). Anything volatile (clock, open
+// recommendations) belongs in the second, uncached system block instead; injecting it here
+// re-writes the whole ~25K-token prefix at the cache-write premium every time it changes.
+export function buildSystemPrompt(agentId: string): string {
   const cfg = AGENT_CONFIG[agentId] ?? AGENT_CONFIG['options-trader']
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
@@ -212,8 +205,6 @@ This is paper money. Treat it like real money. The discipline you build now is t
 `
     : ''
 
-  const openRecommendationsBlock = agentId === 'forex-trader' ? await formatOpenRecommendationsBlock() : ''
-
   const recommendationSection =
     agentId === 'forex-trader'
       ? `
@@ -225,15 +216,17 @@ You have persistent recommendation-tracking tools: \`log_recommendation\`, \`upd
 
 **Numbers you show the user must be the validator's numbers, not your own arithmetic.** Every R:R figure, pip distance, and confluence score in a trade table must be copied verbatim from \`validate_setup\`'s (or \`log_recommendation\`'s) \`computed\`/\`rrToT1\` output — if your own mental math disagrees, the validator wins, full stop. Never hand-compute pips or R:R for anything you're about to show the user.
 
-**All times you display are dual-labeled**, e.g. \`15:00 UTC (11:00 AM ET)\` — never a bare time in either zone alone. This is the fix for the specific misread that corrupted the 07-10 journal entry (11 AM ET was misread as 11:00 UTC).
+**All times you display are dual-labeled, the user's local zone first** (the CURRENT STATE block at the end of this prompt names the active zone), e.g. \`11:00 AM EDT (15:00 UTC)\` for an Eastern user — never a bare time in either zone alone, and never UTC-first. This is the fix for the specific misread that corrupted the 07-10 journal entry (11 AM ET was misread as 11:00 UTC).
 
 **Every trade table you show must include the recommendation \`id\`** (e.g. \`rec_1752...\`) so the user can reference it unambiguously later ("close rec_123") even after conversation history has been trimmed — an id in the table is not optional decoration, it's the only durable handle the user has on that specific recommendation.
 
-- When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **Never infer a bare time**: if they give one without a zone ("11am"), ask "11am ET or UTC?" before writing anything to the record — do not guess.
+- When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **A bare time from the user ("11am") means their local zone** (named in the CURRENT STATE block) — echo it back dual-labeled so they can correct you; never read a bare user time as UTC.
 - When a trade closes, call \`close_recommendation\` with the close price. Pips are computed server-side from the fill price and close price — never write a pip number into \`TRADE_JOURNAL.md\` by hand again. Generate journal entries FROM the closed recommendation record, copying its computed pips and R:R verbatim.
-- Call \`list_recommendations\` at the start of every session and whenever asked what trades are open.
+- Call \`list_recommendations\` at the start of every session and whenever asked what trades are open. Currently-open recommendations are also listed in the CURRENT STATE block at the very end of this prompt — that list is authoritative server state, refreshed on every request.
 - **Morning/session scans MUST call \`run_confluence_scan\` FIRST** and present its results as the baseline — it mechanically applies the 5-step protocol (structure, a zone anchored at a real swing origin, confluence factors, session fitness, distribution guard) across the watchlist. You may argue a pair UP from its mechanical score only by naming a specific factor and level the validator will later check. You may NEVER present a pair the scan scored below 2 as enterable. **A scan that returns mostly NO_TRADE/MARKUP_ONLY is success, not failure** — say so plainly and stage alerts at the nearest valid zones instead of manufacturing a setup to fill the silence.
-${openRecommendationsBlock}`
+- **During a scan, do NOT also call \`fetch_live_price\` per pair** — \`run_confluence_scan\` already fetched the same candles server-side, so a per-pair fetch just duplicates tens of thousands of tokens of data you already have. \`fetch_live_price\` is for the single-pair deep-dive that follows a scan, or for a direct question about one pair.
+- **After every scan, log each zone worth watching (score >= 3) via \`log_recommendation\` WITHOUT an entry** (status "watching") — that's what carries the staged zones into future sessions and the CURRENT STATE block. A watch zone that lives only in your reply text is lost the moment history trims.
+`
       : ''
 
   const oandaTradingEnv = (process.env.OANDA_TRADING_ENV === 'live' ? 'live' : 'practice') as 'live' | 'practice'
@@ -430,6 +423,40 @@ function trimToRecentTurns(messages: Anthropic.MessageParam[]): Anthropic.Messag
   return messages.slice(cutoff)
 }
 
+// Tool results are by far the heaviest content in history (candles, scans, calendars — tens of
+// thousands of tokens per turn), and every tool exists specifically so the agent can re-fetch
+// fresh data on demand; durable trade state lives in the recommendation store, not chat history.
+// So once a turn is over, its tool-result bodies are dead weight: replace them with a one-line
+// stub while keeping the conversation text and tool_use/tool_result pairing intact. Runs once
+// per new user turn (before the API call), so the current turn's tool loop is never touched.
+// The replacement is deterministic, which keeps already-elided turns byte-identical across
+// requests — only the most recently completed turn's segment gets re-written into the cache.
+const ELIDED_TOOL_RESULT =
+  '[tool result elided — data from an earlier turn goes stale; re-run the tool if you need it current]'
+
+export function elideOldToolResults(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  let currentTurnStart = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isUserPrompt(messages[i])) {
+      currentTurnStart = i
+      break
+    }
+  }
+  if (currentTurnStart <= 0) return messages
+  return messages.map((msg, i) => {
+    if (i >= currentTurnStart || msg.role !== 'user' || !Array.isArray(msg.content)) return msg
+    let changed = false
+    const content = msg.content.map((block) => {
+      if ((block as { type?: string }).type !== 'tool_result') return block
+      const b = block as Anthropic.ToolResultBlockParam
+      if (b.content === ELIDED_TOOL_RESULT) return block
+      changed = true
+      return { ...b, content: ELIDED_TOOL_RESULT }
+    })
+    return changed ? { ...msg, content } : msg
+  })
+}
+
 const DEFAULT_MODEL = 'claude-sonnet-4-6'
 
 export async function* runAgentLoop(
@@ -441,7 +468,7 @@ export async function* runAgentLoop(
   // last MAX_HISTORY_TURNS turns — both from what gets sent to Claude and from storage,
   // so the trim sticks across requests instead of being undone on the next load.
   session.messages.push({ role: 'user', content: userMessage })
-  session.messages = trimToRecentTurns(session.messages)
+  session.messages = elideOldToolResults(trimToRecentTurns(session.messages))
 
   // Add to display messages
   const userDisplay: DisplayMessage = {
@@ -460,7 +487,7 @@ export async function* runAgentLoop(
   // Persist user message immediately so a mid-stream failure doesn't lose it
   await saveSession(session)
 
-  const systemPrompt = await buildSystemPrompt(session.agentId)
+  const systemPrompt = buildSystemPrompt(session.agentId)
   const model = process.env.CLAUDE_MODEL || DEFAULT_MODEL
   const mcpServers = getMcpServers()
   const mcpTools = getMcpTools()
@@ -516,6 +543,15 @@ export async function* runAgentLoop(
     return result
   }
 
+  // CURRENT STATE — everything volatile that must reach the model but must NOT sit inside the
+  // cached prefix: the server clock, and (forex) the open-recommendations list, which changes
+  // every time a recommendation is logged/updated/closed. When this lived inside systemPrompt,
+  // every recommendation change re-wrote the whole ~25K-token prefix at the 1.25x cache-write
+  // premium; here it costs a few hundred uncached tokens per request instead.
+  const currentStateBlock =
+    currentTimeContext() +
+    (session.agentId === 'forex-trader' ? await formatOpenRecommendationsBlock().catch(() => '') : '')
+
   // System prompt is large (persona + all context .md files) and stable across a tool loop —
   // mark it as a cache breakpoint so iterations 2..N read it from cache at ~10% of fresh cost
   // instead of re-billing the full ~30K tokens on every roundtrip.
@@ -524,20 +560,25 @@ export async function* runAgentLoop(
     max_tokens: 16000,
     // Caching is a PREFIX match: the cache key covers every byte up to and including the
     // cache_control breakpoint. So the stable persona/context block goes FIRST with the
-    // breakpoint on it, and the volatile current-time block goes AFTER it (uncached). Putting
-    // the time first would make its per-request change part of the cached prefix and bust the
-    // whole ~25-30K-token system-prompt cache on every new turn — rebilling it at the 1.25x
-    // write premium instead of the 0.1x read rate. The time block is ~60 tokens, so sending it
+    // breakpoint on it, and the volatile CURRENT STATE block goes AFTER it (uncached). Putting
+    // volatile content first would make its per-request change part of the cached prefix and
+    // bust the whole ~25-30K-token system-prompt cache on every new turn — rebilling it at the
+    // write premium instead of the 0.1x read rate. The volatile block is small, so sending it
     // uncached after the breakpoint costs nothing meaningful.
+    //
+    // TTL is 1h (2x write premium instead of 1.25x, same 0.1x reads) because this app's usage
+    // pattern is a trading session with sporadic messages: gaps between user messages routinely
+    // exceed the default 5-minute TTL, and every such gap was re-writing the full prefix. One
+    // 1h write breaks even against two 5m re-writes; a typical session has far more.
     system: [
       {
         type: 'text' as const,
         text: systemPrompt,
-        cache_control: { type: 'ephemeral' as const },
+        cache_control: { type: 'ephemeral' as const, ttl: '1h' as const },
       },
       {
         type: 'text' as const,
-        text: currentTimeContext(),
+        text: currentStateBlock,
       },
     ],
   }

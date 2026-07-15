@@ -3,7 +3,7 @@ import { pips, pipSize, rr, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
+import { deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 
 // Mechanical confluence scanner — a second opinion the model can't out-talk. Ports the fractal
@@ -137,7 +137,7 @@ export function scanPairFromCandles(
     base.reasons.push(`Session fitness AVOID during [${active.join(', ')}] — markup only, no new entries.`)
   }
   if (isFridayCutoff(new Date())) {
-    base.reasons.push('Friday cutoff: no new entries at or after 18:00 UTC.')
+    base.reasons.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
   }
 
   const swingHighs = findSwingHighs(h4)
@@ -165,36 +165,25 @@ export function scanPairFromCandles(
 
   // Zone-origin rule: anchor at the origin candle of the most recent swing low (LONG) / high
   // (SHORT) — the real demand/supply base, never an intermediate fib level of the latest leg.
-  let zoneLo: number
-  let zoneHi: number
-  let legLo: number
-  let legHi: number
-  let opposing: number
-  if (direction === 'LONG') {
-    const originIdx = l2f.index
-    const origin = h4[originIdx]
-    zoneLo = Math.min(l2f.price, origin.open, origin.close)
-    zoneHi = Math.max(origin.open, origin.close)
-    legLo = l2f.price
-    legHi = h2f.price
-    opposing = h2f.price // T1 candidate = last swing high
-  } else {
-    const originIdx = h2f.index
-    const origin = h4[originIdx]
-    zoneHi = Math.max(h2f.price, origin.open, origin.close)
-    zoneLo = Math.min(origin.open, origin.close)
-    legHi = h2f.price
-    legLo = l2f.price
-    opposing = l2f.price // T1 candidate = last swing low
-  }
+  // Shared with validate_setup's zone-origin check via deriveSwingOriginZone.
+  const zone = deriveSwingOriginZone(h4, direction)!
+  const zoneLo = zone.lo
+  const zoneHi = zone.hi
+  const legLo = l2f.price
+  const legHi = h2f.price
+  const opposing = direction === 'LONG' ? h2f.price : l2f.price // T1 candidate = opposing swing
   base.zone = { lo: zoneLo, hi: zoneHi }
 
   const tol = mid * 0.0015 // zone-matching tolerance, generous enough for H4 granularity
 
-  // Factor 1: wick S/R re-test (prior swing re-tests the same level as the current one)
-  if (direction === 'LONG' && Math.abs(l1f.price - l2f.price) <= tol * 3) {
+  // Factor 1: wick S/R re-test (prior swing re-tests the same level as the current one).
+  // The re-tested level must also sit INSIDE the zone — validate_setup drops out-of-zone
+  // factors from the effective score, so counting one here would inflate the scan score
+  // relative to what the gate will actually accept (observed on the 2026-07-14 EUR/USD scan:
+  // "4/5" included a wick S/R above the zone that the validator would have dropped).
+  if (direction === 'LONG' && Math.abs(l1f.price - l2f.price) <= tol * 3 && l1f.price >= zoneLo && l1f.price <= zoneHi) {
     base.factors.push({ name: 'Wick S/R re-test', level: l1f.price })
-  } else if (direction === 'SHORT' && Math.abs(h1f.price - h2f.price) <= tol * 3) {
+  } else if (direction === 'SHORT' && Math.abs(h1f.price - h2f.price) <= tol * 3 && h1f.price >= zoneLo && h1f.price <= zoneHi) {
     base.factors.push({ name: 'Wick S/R re-test', level: h1f.price })
   }
 
@@ -284,13 +273,10 @@ export const CONFLUENCE_TOOLS: Anthropic.Tool[] = [
   {
     name: 'run_confluence_scan',
     description:
-      'Mechanically scan pairs for the 5-step confluence protocol: H4 structure, a zone anchored at a real swing ' +
-      'origin (never an intermediate fib level), confluence factors actually inside that zone, session fitness, ' +
-      'news proximity, and the distribution/accumulation guard. Morning scans MUST call this FIRST and present its ' +
-      'results as the baseline — you may argue a pair UP from its mechanical score only by naming a specific factor ' +
-      'and level the validator will later check, and you may NEVER present a pair the scan scored below 2 as ' +
-      'enterable. A scan that returns mostly NO_TRADE/MARKUP_ONLY is the expected, healthy output on a quiet day — ' +
-      'say so plainly rather than manufacturing a setup.',
+      'Mechanically scan pairs against the 5-step confluence protocol (H4 structure, swing-origin zone, in-zone ' +
+      'factors, session fitness, news, distribution guard). Call this FIRST on every morning/session scan and ' +
+      'present its results as the baseline; it also fetches all candles server-side, so do not call ' +
+      'fetch_live_price per pair afterwards.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -328,7 +314,7 @@ export async function executeConfluenceTool(name: string, input: Record<string, 
     // Session-aware ordering: BEST-fitness pairs first, then OK, then AVOID (markup-only) last.
     const order: Record<Fitness, number> = { BEST: 0, OK: 1, AVOID: 2 }
     results.sort((a, b) => (order[a.sessionFitness] ?? 1) - (order[b.sessionFitness] ?? 1))
-    return { content: JSON.stringify(results, null, 2) }
+    return { content: JSON.stringify(results) }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return { content: `run_confluence_scan error: ${message}`, is_error: true }

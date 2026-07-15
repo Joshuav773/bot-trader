@@ -4,6 +4,7 @@ import { resolve } from 'path'
 import { readFileSync, writeFileSync, existsSync, renameSync } from 'fs'
 import { tmpdir } from 'os'
 import { createClient, type RedisClientType } from 'redis'
+import { localTimestampLabel, userTimeZone } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -328,14 +329,10 @@ export function OANDA_TRADING_TOOLS(): Anthropic.Tool[] {
     {
       name: 'oanda_place_order',
       description:
-        `Open a NEW FX position on the ${envLabel} OANDA account (set by OANDA_TRADING_ENV). ONLY call this AFTER ` +
-        'the user has explicitly approved the trade. Never call on your own initiative — propose the trade in plain ' +
-        'text first and wait for confirmation. To CLOSE an existing trade, use oanda_close_trade instead.\n\n' +
-        'EVERY entry requires stop_loss_price and take_profit_price, AND a recommendation_id from a prior ' +
-        'log_recommendation call whose validate_setup gate PASSed — this tool refuses to place an order for any ' +
-        'setup that was not logged and validated first, or whose logged record already closed/expired/invalidated. ' +
-        'Submits a MARKET or LIMIT order with the stop loss and take profit attached on fill (OANDA stopLossOnFill ' +
-        '/ takeProfitOnFill) — both exits are live the moment the entry fills, no separate bracket step needed.',
+        `Open a NEW FX position on the ${envLabel} OANDA account — ONLY after the user explicitly approved the ` +
+        'proposed trade (to close a trade, use oanda_close_trade). Every entry requires stop_loss_price + ' +
+        'take_profit_price (attached on fill) AND a recommendation_id whose validate_setup gate PASSed; unlogged or ' +
+        'already-closed setups are refused.',
       input_schema: {
         type: 'object' as const,
         properties: {
@@ -479,58 +476,91 @@ export async function fetchPrice(instrument: string): Promise<{ bid: number; ask
   return { bid, ask }
 }
 
+// ── Compact candle rendering ────────────────────────────────────────────
+// Raw OANDA candle JSON pretty-printed runs ~345 chars per candle (bid+ask nested objects,
+// 2-space indent); the same candle as one whitespace-separated line of mid prices is ~55 chars.
+// Measured on a real 100-candle H4 payload: 34.5K chars -> 5.5K chars (-84%), and a bundled
+// fetch_live_price (3 granularities) drops from ~27K tokens to ~4K. Token cost was the single
+// biggest per-request driver for the forex agent, and structure/confluence analysis only ever
+// used the mid values anyway.
+
+interface RawMidCandle {
+  time: string
+  complete: boolean
+  volume: number
+  mid?: { o: string; h: string; l: string; c: string }
+}
+
+function renderCandleLines(granularity: string, raw: unknown): string {
+  const candles = ((raw as { candles?: RawMidCandle[] }).candles ?? []).filter((c) => c.mid)
+  if (candles.length === 0) return `${granularity}: no candles returned`
+  const lines = candles.map((c) => {
+    const m = c.mid!
+    // User-zone wall clock, not the raw UTC ISO — candle timestamps are the single biggest
+    // time input the model reads, and it narrates whatever zone its inputs are in. The
+    // explicit zone suffix keeps each label unambiguous and round-trippable
+    // (see clock.parseLabeledTime).
+    return `${localTimestampLabel(c.time)} ${m.o} ${m.h} ${m.l} ${m.c} ${c.volume}${c.complete ? '' : ' *'}`
+  })
+  return `${granularity} candles (${candles.length}, oldest→newest, columns: timeLocal open high low close volume, times in the user's zone ${userTimeZone()}, * = still forming):\n${lines.join('\n')}`
+}
+
+function candleUrlFor(instrument: string, granularity: string, count: number): string {
+  return `/v3/instruments/${encodeURIComponent(instrument)}/candles?count=${count}&granularity=${encodeURIComponent(granularity)}&price=M`
+}
+
 // ── fetch_live_price ────────────────────────────────────────────────────
 // Bundles pricing + H4/H1/M15 candles in one call. Always uses the LIVE OANDA_API_KEY/OANDA_ACCOUNT_ID
 // on the live host — market data always comes from the real account regardless of which account
-// (practice/live) order placement targets.
+// (practice/live) order placement targets. Returns a compact text rendering, not raw JSON.
 
-async function fetchLivePrice(pair: string): Promise<Record<string, unknown>> {
+async function fetchLivePrice(pair: string): Promise<string> {
   const token = process.env.OANDA_API_KEY
   const accountId = process.env.OANDA_ACCOUNT_ID
   if (!token || !accountId) throw new Error('OANDA_API_KEY and OANDA_ACCOUNT_ID must be set')
 
   const instrument = pair.toUpperCase()
   const base = LIVE_BASE
-  const candleUrl = (granularity: string) =>
-    `/v3/instruments/${encodeURIComponent(instrument)}/candles?count=100&granularity=${granularity}&price=BA`
 
   const [pricing, h4, h1, m15] = await Promise.all([
     oandaFetch(base, `/v3/accounts/${encodeURIComponent(accountId)}/pricing?instruments=${encodeURIComponent(instrument)}`, token),
-    oandaFetch(base, candleUrl('H4'), token),
-    oandaFetch(base, candleUrl('H1'), token),
-    oandaFetch(base, candleUrl('M15'), token),
+    oandaFetch(base, candleUrlFor(instrument, 'H4', 100), token),
+    oandaFetch(base, candleUrlFor(instrument, 'H1', 100), token),
+    oandaFetch(base, candleUrlFor(instrument, 'M15', 100), token),
   ])
 
-  const result: Record<string, unknown> = {
-    pair: instrument,
-    price: pricing,
-    candles: { H4: h4, H1: h1, M15: m15 },
+  const priceObj = pricing as {
+    prices?: Array<{ time?: string; bids?: Array<{ price: string }>; asks?: Array<{ price: string }> }>
   }
+  const p = priceObj.prices?.[0]
+  const bid = parseFloat(p?.bids?.[0]?.price ?? 'NaN')
+  const ask = parseFloat(p?.asks?.[0]?.price ?? 'NaN')
+  const priceLine = Number.isFinite(bid)
+    ? `${instrument}  bid ${bid}  ask ${ask}  @ ${p?.time?.slice(0, 19) ?? 'n/a'}Z`
+    : `${instrument}  live pricing unavailable`
+
+  const sections = [priceLine]
 
   // Check if any stored price alerts have been triggered by the current bid
   try {
-    const priceObj = pricing as { prices?: Array<{ bids?: Array<{ price: string }> }> }
-    const bid = parseFloat(priceObj?.prices?.[0]?.bids?.[0]?.price ?? '0')
-    if (bid > 0) {
+    if (Number.isFinite(bid) && bid > 0) {
       const triggered = await checkAlerts(instrument, bid)
       if (triggered.length > 0) {
-        result.ALERTS_TRIGGERED = triggered.map((a) => ({
-          label: a.label,
-          alert_price: a.price,
-          direction: a.direction,
-          current_bid: bid,
-          set_at: a.setAt,
-          next_step:
-            '⚠️ PRICE ALERT TRIGGERED — price has entered your watch zone. ' +
+        const alertLines = triggered.map(
+          (a) => `- "${a.label}" (${a.direction} ${a.price}, set ${a.setAt}) — current bid ${bid}`,
+        )
+        sections.push(
+          `⚠️ ALERTS_TRIGGERED — price has entered your watch zone(s):\n${alertLines.join('\n')}\n` +
             'Switch to the 1-hour chart and wait for an H1 candle to fully close as a rejection signal before entering.',
-        }))
+        )
       }
     }
   } catch {
     // alert check is best-effort — don't let it break price fetch
   }
 
-  return result
+  sections.push(renderCandleLines('H4', h4), renderCandleLines('H1', h1), renderCandleLines('M15', m15))
+  return sections.join('\n\n')
 }
 
 // ── Tool execution ───────────────────────────────────────────────────────
@@ -548,12 +578,15 @@ export async function executeOandaTool(name: string, input: Record<string, unkno
         const token = process.env.OANDA_API_KEY
         if (!accountId || !token) throw new Error('OANDA_API_KEY and OANDA_ACCOUNT_ID must be set')
         const instruments = String(input.instruments).toUpperCase()
-        const data = await oandaFetch(
+        const data = (await oandaFetch(
           LIVE_BASE,
           `/v3/accounts/${encodeURIComponent(accountId)}/pricing?instruments=${encodeURIComponent(instruments)}`,
           token,
+        )) as { prices?: Array<{ instrument?: string; time?: string; bids?: Array<{ price: string }>; asks?: Array<{ price: string }> }> }
+        const lines = (data.prices ?? []).map(
+          (p) => `${p.instrument}  bid ${p.bids?.[0]?.price ?? 'n/a'}  ask ${p.asks?.[0]?.price ?? 'n/a'}  @ ${p.time?.slice(0, 19) ?? 'n/a'}Z`,
         )
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: lines.join('\n') || 'No pricing returned.' }
       }
       case 'oanda_get_candles': {
         const token = process.env.OANDA_API_KEY
@@ -561,26 +594,21 @@ export async function executeOandaTool(name: string, input: Record<string, unkno
         const instrument = String(input.instrument).toUpperCase()
         const granularity = String(input.granularity).toUpperCase()
         const count = (input.count as number) ?? 100
-        const data = await oandaFetch(
-          LIVE_BASE,
-          `/v3/instruments/${encodeURIComponent(instrument)}/candles?granularity=${encodeURIComponent(granularity)}&count=${count}&price=BA`,
-          token,
-        )
-        return { content: JSON.stringify(data, null, 2) }
+        const data = await oandaFetch(LIVE_BASE, candleUrlFor(instrument, granularity, count), token)
+        return { content: `${instrument}\n${renderCandleLines(granularity, data)}` }
       }
       case 'fetch_live_price': {
-        const data = await fetchLivePrice(String(input.pair))
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: await fetchLivePrice(String(input.pair)) }
       }
       case 'oanda_get_account_summary': {
         const { base, token, accountId } = tradingCreds()
         const data = await oandaFetch(base, `/v3/accounts/${encodeURIComponent(accountId)}/summary`, token)
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: JSON.stringify(data) }
       }
       case 'oanda_get_open_trades': {
         const { base, token, accountId } = tradingCreds()
         const data = await oandaFetch(base, `/v3/accounts/${encodeURIComponent(accountId)}/openTrades`, token)
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: JSON.stringify(data) }
       }
       case 'oanda_get_trade_history': {
         const { base, token, accountId } = tradingCreds()
@@ -590,7 +618,7 @@ export async function executeOandaTool(name: string, input: Record<string, unkno
           `/v3/accounts/${encodeURIComponent(accountId)}/trades?state=CLOSED&count=${count}`,
           token,
         )
-        return { content: JSON.stringify(data, null, 2) }
+        return { content: JSON.stringify(data) }
       }
       case 'set_price_alert': {
         const alerts = await loadAlerts()
@@ -613,7 +641,7 @@ export async function executeOandaTool(name: string, input: Record<string, unkno
           ? alerts.filter((a) => a.pair.toUpperCase() === String(input.pair).toUpperCase())
           : alerts
         if (filtered.length === 0) return { content: 'No active price alerts.' }
-        return { content: JSON.stringify(filtered, null, 2) }
+        return { content: JSON.stringify(filtered) }
       }
       case 'clear_price_alerts': {
         const alerts = await loadAlerts()
@@ -768,7 +796,7 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   }
 
   const data = await oandaFetch(base, `/v3/accounts/${encodeURIComponent(accountId)}/orders`, token, orderBody)
-  return { content: `Order submitted (${label}). ${JSON.stringify(data, null, 2)}` }
+  return { content: `Order submitted (${label}). ${JSON.stringify(data)}` }
 }
 
 // ── Per-agent tool gating ────────────────────────────────────────────────
