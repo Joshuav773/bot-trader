@@ -137,7 +137,7 @@ export function scanPairFromCandles(
     base.reasons.push(`Session fitness AVOID during [${active.join(', ')}] — markup only, no new entries.`)
   }
   if (isFridayCutoff(new Date())) {
-    base.reasons.push('Friday cutoff: no new entries at or after 18:00 UTC.')
+    base.reasons.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
   }
 
   const swingHighs = findSwingHighs(h4)
