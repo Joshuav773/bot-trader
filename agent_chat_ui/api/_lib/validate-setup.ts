@@ -4,6 +4,7 @@ import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { deriveSwingOriginZone, isDistributing } from './swings.js'
+import { parseLabeledTime } from './clock.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
 // The model proposes a setup, this disposes of it. Built specifically to catch the failure mode
@@ -36,7 +37,7 @@ export interface ValidateSetupResult {
   }
   sessionFitness: Fitness
   activeSessions: SessionName[]
-  nextBestSession?: { session: SessionName; startsInHours: number; startUtc: number }
+  nextBestSession?: { session: SessionName; startsInHours: number; startUtc: number; startsAt: string }
 }
 
 // ── Constants (tune later) ──────────────────────────────────────────────
@@ -257,7 +258,10 @@ export async function validateSetup(
 
   // 3. Rejection candle (H1, fetched around the claimed timestamp)
   try {
-    const rejTime = new Date(input.rejectionCandleTime)
+    // parseLabeledTime, not new Date(): candle lines are rendered in the user's zone with a
+    // suffix ("2026-07-14 09:00EDT") and the model copies them verbatim — a bare `new Date`
+    // would read the wall time as server-local.
+    const rejTime = parseLabeledTime(input.rejectionCandleTime)
     const from = new Date(rejTime.getTime() - 2 * 3600 * 1000).toISOString()
     const to = new Date(rejTime.getTime() + 3600 * 1000).toISOString()
     const h1Candles = (await d.fetchCandles(instrument, 'H1', { from, to })).sort(
@@ -305,7 +309,7 @@ export async function validateSetup(
     failures.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}].`)
   }
   if (isFridayCutoff(d.now)) {
-    failures.push('Friday cutoff: no new entries at or after 18:00 UTC (2 PM ET).')
+    failures.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
   }
   const nextBest = sessionFitness !== 'BEST' ? nextBestSession(instrument, d.now) : undefined
 
@@ -382,7 +386,7 @@ export const VALIDATE_SETUP_TOOLS: Anthropic.Tool[] = [
         entry: { type: 'number' },
         stop: { type: 'number' },
         targets: { type: 'array', items: { type: 'number' }, description: '[T1, T2, T3] in order.' },
-        rejectionCandleTime: { type: 'string', description: 'ISO timestamp of the H1 candle you are claiming as the rejection trigger.' },
+        rejectionCandleTime: { type: 'string', description: 'Timestamp of the H1 candle you are claiming as the rejection trigger — copy the candle line\'s timeLocal verbatim including its zone suffix (e.g. "2026-07-14 09:00EDT"); ISO UTC also accepted.' },
       },
       required: ['instrument', 'direction', 'structureClaim', 'zone', 'factors', 'entry', 'stop', 'targets', 'rejectionCandleTime'],
     },

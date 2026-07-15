@@ -158,7 +158,7 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
         },
         rejectionCandleTime: {
           type: 'string',
-          description: 'REQUIRED when entry is set. ISO timestamp of the H1 candle you are claiming as the rejection trigger — fetched and checked in code, not taken on your word.',
+          description: 'REQUIRED when entry is set. Timestamp of the H1 candle you are claiming as the rejection trigger — copy the candle line\'s timeLocal verbatim including its zone suffix (e.g. "2026-07-14 09:00EDT"); ISO UTC also accepted. Fetched and checked in code, not taken on your word.',
         },
       },
       required: ['pair', 'direction', 'zone', 'stop', 'targets', 'confluenceScore', 'confluenceFactors'],

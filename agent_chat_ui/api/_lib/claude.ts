@@ -13,7 +13,7 @@ import { getRecommendationTools, executeRecommendationTool, formatOpenRecommenda
 import { getValidateSetupTools, executeValidateSetupTool } from './validate-setup.js'
 import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
 import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
-import { marketClock, toolTimeStamp } from './clock.js'
+import { marketClock, toolTimeStamp, userClockLine } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -139,25 +139,28 @@ TRADE_JOURNAL.md via GitHub tools, win or lose.
 }
 
 // Claude has no clock, calendar, or any access outside the text of the request — it cannot
-// know "today" on its own. Inject the real server time on every request, in US Eastern since
-// that's the timezone the markets these agents trade actually run on, so trading-day/weekend
-// reasoning (pre-market labeling, expiration math, "is the market open") is grounded in fact
-// instead of guessed or carried forward from stale conversation history.
+// know "today" on its own. Inject the real server time on every request, led by the USER'S
+// timezone (the browser reports its IANA zone per request; ET is only the fallback), so the
+// bot never reads hours ahead of the person using it. Market facts (equity hours, weekend,
+// FX session) stay anchored to ET/UTC because that's where those markets actually live.
 function currentTimeContext(): string {
   const c = marketClock()
+  const u = userClockLine()
   const isWeekend = c.weekday === 'Saturday' || c.weekday === 'Sunday'
 
   return `## Current Date & Time — ground truth, do not guess
 
-Right now it is **${c.dateET}, ${c.etClock} ET** (${c.utcISO} UTC). This is read directly from the server clock on every single request — never infer, calculate, or carry forward a date from earlier in the conversation; this line is always correct and always overrides any other impression of "today."
+Right now it is **${u.date}, ${u.clock} ${u.abbrev}** — the user's local time (zone: ${u.tz}). In market-reference terms: ${c.etClock} ET, ${c.utcISO} UTC. This is read directly from the server clock on every single request — never infer, calculate, or carry forward a date from earlier in the conversation; this line is always correct and always overrides any other impression of "today."
 
-- **Active FX session (UTC ladder): ${c.fxSession}** — use this label, do not re-derive the session yourself.
+- **Active FX session: ${c.fxSession}** — use this label, do not re-derive the session yourself.
 - **US equities: ${c.usEquities}** (regular hours 9:30 AM–4:00 PM ET, Mon–Fri; holidays not modeled — apply holiday knowledge on top).
 ${
   isWeekend
-    ? `- **Today is ${c.weekday} — US equity, options, and ETF markets are CLOSED for the weekend.** Do not present pre-market, intraday, or after-hours analysis as if markets will move today.`
-    : `- Today is ${c.weekday}, a weekday. Whether markets are pre-market, open, or after-hours is stated above — trust it, don't assume.`
+    ? `- **Today is ${c.weekday} (ET) — US equity, options, and ETF markets are CLOSED for the weekend.** Do not present pre-market, intraday, or after-hours analysis as if markets will move today.`
+    : `- Today is ${c.weekday} (ET), a weekday. Whether markets are pre-market, open, or after-hours is stated above — trust it, don't assume.`
 }
+
+**Speak the user's local time first, always.** The user's zone is ${u.tz} (currently ${u.abbrev}) — every time you mention leads with it (e.g. "9:00 AM ${u.abbrev}"), with UTC in parentheses when precision matters (e.g. for a specific candle or fill: "9:00 AM ${u.abbrev} (13:00 UTC)"). Never lead with UTC and never state a bare UTC time — a UTC-first answer reads hours in the future to the user. Candle timestamps and calendar times in tool results are already rendered in the user's zone (suffixed "${u.abbrev}") — quote them as-is, do not convert them back to UTC.
 
 Additionally, **every tool result is prefixed with a \`[server_time ...]\` stamp** captured at the moment that tool executed. In long tool loops the newest stamp is the current time — always reason from the most recent stamp, and quote it when citing "now" (e.g. time-to-news countdowns, candle-close timing, session transitions).
 `
@@ -215,11 +218,11 @@ You have persistent recommendation-tracking tools: \`log_recommendation\`, \`upd
 
 **Numbers you show the user must be the validator's numbers, not your own arithmetic.** Every R:R figure, pip distance, and confluence score in a trade table must be copied verbatim from \`validate_setup\`'s (or \`log_recommendation\`'s) \`computed\`/\`rrToT1\` output — if your own mental math disagrees, the validator wins, full stop. Never hand-compute pips or R:R for anything you're about to show the user.
 
-**All times you display are dual-labeled**, e.g. \`15:00 UTC (11:00 AM ET)\` — never a bare time in either zone alone. This is the fix for the specific misread that corrupted the 07-10 journal entry (11 AM ET was misread as 11:00 UTC).
+**All times you display are dual-labeled, the user's local zone first** (the CURRENT STATE block at the end of this prompt names the active zone), e.g. \`11:00 AM EDT (15:00 UTC)\` for an Eastern user — never a bare time in either zone alone, and never UTC-first. This is the fix for the specific misread that corrupted the 07-10 journal entry (11 AM ET was misread as 11:00 UTC).
 
 **Every trade table you show must include the recommendation \`id\`** (e.g. \`rec_1752...\`) so the user can reference it unambiguously later ("close rec_123") even after conversation history has been trimmed — an id in the table is not optional decoration, it's the only durable handle the user has on that specific recommendation.
 
-- When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **Never infer a bare time**: if they give one without a zone ("11am"), ask "11am ET or UTC?" before writing anything to the record — do not guess.
+- When the user reports an entry ("I entered" / "I'm in"), call \`update_recommendation\` immediately with their stated price, then echo it back dual-labeled. **A bare time from the user ("11am") means their local zone** (named in the CURRENT STATE block) — echo it back dual-labeled so they can correct you; never read a bare user time as UTC.
 - When a trade closes, call \`close_recommendation\` with the close price. Pips are computed server-side from the fill price and close price — never write a pip number into \`TRADE_JOURNAL.md\` by hand again. Generate journal entries FROM the closed recommendation record, copying its computed pips and R:R verbatim.
 - Call \`list_recommendations\` at the start of every session and whenever asked what trades are open. Currently-open recommendations are also listed in the CURRENT STATE block at the very end of this prompt — that list is authoritative server state, refreshed on every request.
 - **Morning/session scans MUST call \`run_confluence_scan\` FIRST** and present its results as the baseline — it mechanically applies the 5-step protocol (structure, a zone anchored at a real swing origin, confluence factors, session fitness, distribution guard) across the watchlist. You may argue a pair UP from its mechanical score only by naming a specific factor and level the validator will later check. You may NEVER present a pair the scan scored below 2 as enterable. **A scan that returns mostly NO_TRADE/MARKUP_ONLY is success, not failure** — say so plainly and stage alerts at the nearest valid zones instead of manufacturing a setup to fill the silence.

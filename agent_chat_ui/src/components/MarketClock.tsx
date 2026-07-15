@@ -40,8 +40,8 @@ export default function MarketClock() {
         const data = await res.json()
         if (alive && data?.clock?.epochMs) offsetRef.current = data.clock.epochMs - Date.now()
       } catch {
-        // API unreachable (e.g. vite-only dev) — fall back to device clock rendered in UTC,
-        // which is still location-independent.
+        // API unreachable (e.g. vite-only dev) — fall back to the device clock; times are
+        // still rendered through fixed zones (ET/UTC), so only clock drift can skew them.
       }
     }
 
@@ -55,24 +55,31 @@ export default function MarketClock() {
     }
   }, [])
 
-  const utc = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`
-  const utcDate = `${now.toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })}`
-  const et = now.toLocaleTimeString('en-US', {
-    timeZone: 'America/New_York',
+  // The user's own zone is the primary display — the same zone the browser reports to the
+  // backend on every chat request, so what the agents say matches this headline exactly.
+  // UTC stays as a secondary reference (hidden on small screens), not the headline.
+  const utc = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`
+  const localDate = `${now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}`
+  const local = now.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hour12: true,
   })
+  const localZone =
+    new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+      .formatToParts(now)
+      .find((p) => p.type === 'timeZoneName')?.value ?? 'local'
   const session = fxSession(now)
 
   return (
     <div className="ml-auto flex items-center gap-2 md:gap-3 text-[11px] font-mono whitespace-nowrap" title="Server-anchored clock — the agents reason from this exact time">
-      <span className="text-text-secondary hidden sm:inline">{utcDate}</span>
+      <span className="text-text-secondary hidden sm:inline">{localDate}</span>
       <span className="text-text-secondary">
-        <span className="text-text-muted">UTC</span> {utc}
+        <span className="text-text-muted">{localZone}</span> {local}
       </span>
       <span className="text-text-secondary hidden md:inline">
-        <span className="text-text-muted">ET</span> {et}
+        <span className="text-text-muted">UTC</span> {utc}
       </span>
       <span
         className={`px-1.5 py-0.5 rounded border text-[10px] tracking-wide ${

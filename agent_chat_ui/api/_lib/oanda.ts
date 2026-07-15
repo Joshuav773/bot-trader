@@ -4,6 +4,7 @@ import { resolve } from 'path'
 import { readFileSync, writeFileSync, existsSync, renameSync } from 'fs'
 import { tmpdir } from 'os'
 import { createClient, type RedisClientType } from 'redis'
+import { localTimestampLabel, userTimeZone } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -495,9 +496,13 @@ function renderCandleLines(granularity: string, raw: unknown): string {
   if (candles.length === 0) return `${granularity}: no candles returned`
   const lines = candles.map((c) => {
     const m = c.mid!
-    return `${c.time.slice(0, 16)} ${m.o} ${m.h} ${m.l} ${m.c} ${c.volume}${c.complete ? '' : ' *'}`
+    // User-zone wall clock, not the raw UTC ISO — candle timestamps are the single biggest
+    // time input the model reads, and it narrates whatever zone its inputs are in. The
+    // explicit zone suffix keeps each label unambiguous and round-trippable
+    // (see clock.parseLabeledTime).
+    return `${localTimestampLabel(c.time)} ${m.o} ${m.h} ${m.l} ${m.c} ${c.volume}${c.complete ? '' : ' *'}`
   })
-  return `${granularity} candles (${candles.length}, oldest→newest, columns: timeUTC open high low close volume, * = still forming):\n${lines.join('\n')}`
+  return `${granularity} candles (${candles.length}, oldest→newest, columns: timeLocal open high low close volume, times in the user's zone ${userTimeZone()}, * = still forming):\n${lines.join('\n')}`
 }
 
 function candleUrlFor(instrument: string, granularity: string, count: number): string {

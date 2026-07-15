@@ -2,6 +2,8 @@
 // Backs validate_setup's session guard (Phase 2) and the confluence scanner's session-aware
 // ordering (Phase 3). See docs/forex-reliability-plan.md.
 
+import { dualTimeLabel } from './clock.js'
+
 export type SessionName = 'sydney' | 'tokyo' | 'london' | 'ny' | 'overlap'
 export type Fitness = 'BEST' | 'OK' | 'AVOID'
 
@@ -84,12 +86,26 @@ function hoursUntilSessionStart(now: Date, session: SessionName): number {
 // stage an alert instead of forcing a bad-session entry), this finds the next session where the
 // pair rates BEST, so the response can say "stage an alert for London open" instead of just
 // blocking.
-export function nextBestSession(pair: string, now: Date = new Date()): { session: SessionName; startsInHours: number; startUtc: number } | undefined {
+export function nextBestSession(
+  pair: string,
+  now: Date = new Date(),
+): { session: SessionName; startsInHours: number; startUtc: number; startsAt: string } | undefined {
   const matrix = PAIR_SESSION_FITNESS[pair.toUpperCase()]
   if (!matrix) return undefined
   const candidates = (Object.keys(SESSION_WINDOWS) as SessionName[])
     .filter((s) => matrix[s] === 'BEST')
-    .map((s) => ({ session: s, startsInHours: hoursUntilSessionStart(now, s), startUtc: SESSION_WINDOWS[s].startUtc }))
+    .map((s) => {
+      const startsInHours = hoursUntilSessionStart(now, s)
+      return {
+        session: s,
+        startsInHours,
+        startUtc: SESSION_WINDOWS[s].startUtc,
+        // User-zone-first label of the actual start instant, so "stage an alert for London
+        // open" reads as e.g. "3:00 AM EDT (07:00 UTC)" instead of a bare UTC hour the user
+        // has to convert.
+        startsAt: dualTimeLabel(new Date(now.getTime() + startsInHours * 3600 * 1000)),
+      }
+    })
     .sort((a, b) => a.startsInHours - b.startsInHours)
   return candidates[0]
 }

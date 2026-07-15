@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk'
+import { localTimestampLabel } from './clock.js'
 
 // ── Free economic calendar feed ─────────────────────────────────────────
 // Forex Factory doesn't publish an official free API, but its calendar widget pulls from
@@ -100,11 +101,18 @@ export async function executeForexFactoryTool(name: string, input: Record<string
             return Number.isNaN(t) || t >= cutoff
           })
         }
-        const lines = events.map(
-          (e) =>
-            `${e.date} ${e.country} [${e.impact}] ${e.title}` +
-            (e.forecast || e.previous ? ` (fcst ${e.forecast || '—'}, prev ${e.previous || '—'})` : ''),
-        )
+        const lines = events.map((e) => {
+          // Feed dates carry their own offset (e.g. 2026-07-15T08:30:00-04:00) — re-render
+          // user-zone-first with a UTC anchor instead of dumping the raw string on the model.
+          const t = new Date(e.date).getTime()
+          const when = Number.isFinite(t)
+            ? `${localTimestampLabel(e.date)} (${new Date(t).toISOString().slice(11, 16)} UTC)`
+            : e.date
+          return (
+            `${when} ${e.country} [${e.impact}] ${e.title}` +
+            (e.forecast || e.previous ? ` (fcst ${e.forecast || '—'}, prev ${e.previous || '—'})` : '')
+          )
+        })
         return {
           content: lines.length
             ? `${events.length} event(s), ${week} week, impact >= ${input.min_impact ?? 'medium'}:\n${lines.join('\n')}`
