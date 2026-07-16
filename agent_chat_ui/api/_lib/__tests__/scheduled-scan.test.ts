@@ -134,11 +134,43 @@ describe('formatSignalDigest / sendSignalEmail', () => {
     notified: false,
   }
 
-  it('formats a single-signal digest with the ticket numbers', () => {
-    const { subject, text } = formatSignalDigest([signal], NY_ONLY)
-    expect(subject).toContain('XAU_USD SHORT break-retest')
-    expect(text).toContain('entry 3992.05 stop 4017.975 T1 3953.43')
+  it('formats a single-signal digest with the ticket numbers in both text and html', () => {
+    const { subject, text, html } = formatSignalDigest([signal], NY_ONLY)
+    expect(subject).toContain('XAU/USD SHORT break-retest')
+    expect(text).toContain('Entry 3992.05 | Stop 4017.975 | T1 3953.43')
     expect(text).toContain('not orders')
+    expect(text).toContain('What to do:')
+    // HTML carries the same ticket numbers, direction badge, and step-by-step guidance.
+    expect(html).toContain('3992.05')
+    expect(html).toContain('4017.975')
+    expect(html).toContain('SHORT')
+    expect(html).toContain('XAU/USD')
+    expect(html).toContain('What to look for')
+    expect(html).toContain('What to do, in order')
+    expect(html).toMatch(/<table/)
+  })
+
+  it('escapes HTML special characters in signal summaries', () => {
+    const withMarkup: StoredSignal = { ...signal, summary: 'Price < zone & > level "test"' }
+    const { html } = formatSignalDigest([withMarkup], NY_ONLY)
+    expect(html).not.toContain('< zone')
+    expect(html).toContain('&lt;')
+    expect(html).toContain('&amp;')
+  })
+
+  it('gives at_zone signals different (reversal-appropriate) guidance than break_retest', () => {
+    const atZone: StoredSignal = { ...signal, kind: 'at_zone', pair: 'GBP_USD', summary: 'At-zone LONG.' }
+    const { text } = formatSignalDigest([atZone], NY_ONLY)
+    expect(text).toContain('reversal-type setup')
+    expect(text).not.toContain('decays fast')
+  })
+
+  it('renders multiple signals as separate cards, each with its own guidance', () => {
+    const second: StoredSignal = { ...signal, id: 'sig_3', pair: 'GBP_USD', kind: 'at_zone', summary: 'At-zone LONG.' }
+    const { html, text } = formatSignalDigest([signal, second], NY_ONLY)
+    expect(html).toContain('XAU/USD')
+    expect(html).toContain('GBP/USD')
+    expect(text).toContain('---') // card separator in the text fallback
   })
 
   it('reports unconfigured email as {sent: false} with the reason, never a silent success', async () => {
