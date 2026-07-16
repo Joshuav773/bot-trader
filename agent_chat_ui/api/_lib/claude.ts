@@ -13,6 +13,7 @@ import { getRecommendationTools, executeRecommendationTool, formatOpenRecommenda
 import { getValidateSetupTools, executeValidateSetupTool } from './validate-setup.js'
 import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
 import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
+import { getSignalsTools, executeSignalsTool } from './signals.js'
 import { marketClock, toolTimeStamp, userClockLine } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -256,6 +257,8 @@ ${hasOanda ? '- `fetch_live_price` — call this AUTOMATICALLY before every sing
 - \`tradingview_get_alerts\` — recent alerts pushed from the user's TradingView charts via webhook (pattern breaks, indicator crosses, price levels). Treat these as an extra confluence input alongside your own structure analysis, not a standalone signal.
 - \`set_price_alert\` / \`get_price_alerts\` / \`clear_price_alerts\` — internal price watch system. **After every scan where you identify a valid confluence zone, call \`set_price_alert\` immediately** so the alert fires automatically the next time \`fetch_live_price\` is called — no manual TradingView setup needed. Use \`drops_to\` for long setups (demand zone below current price — alert when price falls into it); use \`rises_to\` for short setups (supply zone above current price — alert when price rises into it). When \`fetch_live_price\` returns \`ALERTS_TRIGGERED\`, surface it prominently and tell the user exactly what to watch for next (the H1 rejection candle). The goal is zero manual work for the user — you identify the zone, you set the alert, you tell them when it fires.
 
+- \`get_recent_signals\` — the persistent signal journal written by the scheduled session-aware scan (runs server-side on a cron, scans only session-favorable pairs, emails the user when configured). Check it at session start and whenever the user references a notification: it records every break-retest and at-zone signal the automation caught, including ones that expired unobserved. A signal in the journal is NOT a green-light — it still goes through the full gate like anything else.
+
 Call these tools proactively whenever you need current price, chart structure, upcoming macro risk, or chart-side triggers — do not ask the user to paste prices or news when you can fetch them yourself.
 
 ${hasOandaTrading ? `## Trade Execution (OANDA — ${oandaTradingEnv.toUpperCase()} account)
@@ -426,6 +429,7 @@ async function executeNativeTool(
     if (name === 'validate_setup') return executeValidateSetupTool(name, input)
     if (name === 'run_confluence_scan') return executeConfluenceTool(name, input)
     if (name === 'evaluate_recommendation' || name === 'performance_report') return executeEvaluationTool(name, input)
+    if (name === 'get_recent_signals') return executeSignalsTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -544,6 +548,7 @@ export async function* runAgentLoop(
   const validateSetupTools = getValidateSetupTools(session.agentId)
   const confluenceTools = getConfluenceTools(session.agentId)
   const evaluationTools = getEvaluationTools(session.agentId)
+  const signalsTools = getSignalsTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(oandaTools ?? []),
@@ -553,6 +558,7 @@ export async function* runAgentLoop(
     ...(validateSetupTools ?? []),
     ...(confluenceTools ?? []),
     ...(evaluationTools ?? []),
+    ...(signalsTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
