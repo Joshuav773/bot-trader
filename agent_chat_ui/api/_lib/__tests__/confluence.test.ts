@@ -200,3 +200,49 @@ describe('scanPairFromCandles — break-retest continuation wiring (2026-07-16)'
     expect(['NO_TRADE', 'SETUP_WATCH', 'MARKUP_ONLY', 'AT_ZONE']).toContain(result.verdict)
   })
 })
+
+describe('scanPairFromCandles — chop-decay guard (the 2026-07-16 USD/JPY false positive)', () => {
+  // bullishStructureCandles' zone [1.3395, 1.34] reliably scores 2/5 (S/D zone + fib 78.6%),
+  // so any NO_TRADE below must come from the chop guard specifically, not a low score.
+  it('forces NO_TRADE on a zone the recent H1 tape has chopped through, even with a qualifying score', () => {
+    const h4 = bullishStructureCandles()
+    // 29 H1 candles, 24 of which touch the zone [1.3395, 1.34] -- reproduces the USD/JPY shape
+    // (23/29, 79%) closely enough to clear the >50% threshold.
+    const h1: Candle[] = Array.from({ length: 29 }, (_, i) => {
+      const touching = i < 24
+      return {
+        time: `h1-${i}`,
+        complete: true,
+        volume: 10,
+        low: touching ? 1.3394 : 1.341,
+        high: touching ? 1.3401 : 1.342,
+        open: touching ? 1.3397 : 1.3415,
+        close: touching ? 1.3398 : 1.3417,
+      }
+    })
+    const result = scanPairFromCandles('GBP_USD', h4, h1, 1.3397, 'BEST', ['london'], undefined)
+    expect(result.structure).toBe('BULLISH')
+    expect(result.score).toBe(2) // genuinely qualifies on confluence alone
+    expect(result.reasons.some((r) => r.startsWith('CHOP'))).toBe(true)
+    expect(result.verdict).toBe('NO_TRADE')
+  })
+
+  it('does not block a zone the recent H1 tape has only lightly touched (the real GBP/USD reading)', () => {
+    const h4 = bullishStructureCandles()
+    // Only 5 of 29 H1 candles touch the zone -- a genuine, lightly-tested level.
+    const h1: Candle[] = Array.from({ length: 29 }, (_, i) => {
+      const touching = i >= 24
+      return {
+        time: `h1-${i}`,
+        complete: true,
+        volume: 10,
+        low: touching ? 1.3394 : 1.341,
+        high: touching ? 1.3401 : 1.342,
+        open: touching ? 1.3397 : 1.3415,
+        close: touching ? 1.3398 : 1.3417,
+      }
+    })
+    const result = scanPairFromCandles('GBP_USD', h4, h1, 1.3397, 'BEST', ['london'], undefined)
+    expect(result.reasons.some((r) => r.startsWith('CHOP'))).toBe(false)
+  })
+})

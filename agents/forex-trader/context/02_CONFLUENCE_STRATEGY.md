@@ -97,6 +97,7 @@ A zone is only valid if price can reach it WITHOUT first invalidating the struct
 | News day: entering spike direction mid-correction (no confirmed higher-low / exhaustion) | 🚫 NO TRADE — see Three-Phase Framework in SESSION_PLAYBOOK |
 | Live order (`OANDA_TRADING_ENV=live`) with fewer than 20 closed recommendations, or with negative expectancy | 🚫 REFUSED IN CODE — `oanda_place_order` fails the call outright, not a prose reminder. Current record (2026-07-13): 0 wins in 6. Build practice-account history first; call `performance_report()` for the live number. |
 | Zone reachable only via structure break (see Zone Reachability Gate, Step 2) | 🚫 NO TRADE — enforced in code by the scanner and by `log_recommendation` for watch zones |
+| Zone touched by >50% of the last 30 H1 candles (chop-decay — see below) | 🚫 NO TRADE — the "zone" is just the current range, not a level anyone is defending |
 | Naming an entry trigger ("if the candle closes above X, enter") before the gate has PASSed those exact parameters | 🚫 PROTOCOL VIOLATION — a conditional trigger IS a green-light (2026-07-15 lesson) |
 
 ---
@@ -110,6 +111,14 @@ A zone is only valid if price can reach it WITHOUT first invalidating the struct
 | **Break-retest continuation** (level break → retest → confirmation) | 212 | 30.7% | **+0.151R** | ✅ Enabled — the scan's `breakRetest` field; gate via `entryType: "break_retest"`. Negative on GBP_USD (−0.42R): flag that pair. |
 
 +0.151R over 212 trades is promising, not proven (~1.5 standard errors from zero, one year, one regime). Re-run `scripts/backtest-compare.mts` to reproduce these numbers — never quote them from memory.
+
+---
+
+## ⚠️ Zone Chop-Decay Guard (added 2026-07-16)
+
+> Found live in session: the scanner labeled USD/JPY a **3/5 SETUP_WATCH** while its zone had been touched by **23 of the last 30 H1 candles (79%)** — not a level price was approaching, but the range price had been oscillating inside all day. Same session, USD/CAD scored 2/5 with a **25/30 (83%)** touch rate. Both were mechanical false positives the confluence-factor score alone can't see: a zone anchored inside an active range gets touched by nearly every candle because there is no genuine "outside" to pull back from.
+>
+> **Rule now enforced in code** (`checkZoneChopDecay` in `swings.ts`, wired into both the scanner and `validate_setup`): if a claimed or scanned zone has been touched by more than 50% of the last 30 H1 candles, it's decayed — hard block, `NO_TRADE`, `CHOP` reason. Real levels found the same session (GBP/USD, GBP/JPY, USD/CHF) sat at 21–28% — well clear of the threshold. This doubles as the empirical answer to "why do you keep telling me to wait for the next candle": if a zone keeps re-testing without resolving, check its touch rate before waiting again — it may not be a level at all.
 
 ---
 

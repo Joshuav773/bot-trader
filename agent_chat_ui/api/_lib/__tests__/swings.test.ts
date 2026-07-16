@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  checkZoneChopDecay,
   checkZoneReachability,
   deriveProvisionalSwingOriginZone,
   deriveSwingOriginZone,
@@ -187,5 +188,61 @@ describe('findSwingHighs/Lows with relaxed right lookaround', () => {
     const candles: Candle[] = lows.map((low, i) => ({ time: `t${i}`, low, high: low + 0.4 }))
     expect(findSwingLows(candles).some((s) => s.index === 3)).toBe(false) // strict fractal can't
     expect(findSwingLows(candles, 2, 1).some((s) => s.index === 3)).toBe(true) // relaxed can
+  })
+})
+
+describe('checkZoneChopDecay — the 2026-07-16 USD/JPY false-positive fix', () => {
+  // Reproduces the real session data: a zone touched by ~79% of recent candles (USD/JPY) vs a
+  // zone touched by ~28% (GBP/USD, a genuine level).
+  function candlesWithTouchRate(total: number, touching: number, zone: { lo: number; hi: number }): Candle[] {
+    const out: Candle[] = []
+    for (let i = 0; i < total; i++) {
+      if (i < touching) out.push({ time: `t${i}`, low: zone.lo - 0.001, high: zone.hi + 0.001 })
+      else out.push({ time: `t${i}`, low: zone.hi + 0.01, high: zone.hi + 0.02 }) // clear of the zone
+    }
+    return out
+  }
+
+  it('flags a zone touched by 23/29 recent candles as decayed (the actual USD/JPY reading)', () => {
+    const zone = { lo: 161.982, hi: 162.1465 }
+    const candles = candlesWithTouchRate(29, 23, zone)
+    const result = checkZoneChopDecay(candles, zone)
+    expect(result.decayed).toBe(true)
+    expect(result.touches).toBe(23)
+    expect(result.reason).toMatch(/23\/29/)
+  })
+
+  it('does not flag a zone touched by 8/29 recent candles as decayed (the actual GBP/USD reading)', () => {
+    const zone = { lo: 1.34937, hi: 1.352085 }
+    const candles = candlesWithTouchRate(29, 8, zone)
+    const result = checkZoneChopDecay(candles, zone)
+    expect(result.decayed).toBe(false)
+    expect(result.touches).toBe(8)
+  })
+
+  it('does not fire on a thin sample below the minimum, even at 100% touch rate', () => {
+    const zone = { lo: 1.1, hi: 1.101 }
+    const candles = candlesWithTouchRate(10, 10, zone) // all touching, but only 10 candles
+    const result = checkZoneChopDecay(candles, zone)
+    expect(result.decayed).toBe(false)
+    expect(result.sample).toBe(10)
+  })
+
+  it('sits exactly at the 50% boundary without decaying (strictly greater-than required)', () => {
+    const zone = { lo: 1.1, hi: 1.101 }
+    const candles = candlesWithTouchRate(30, 15, zone) // exactly 50%
+    const result = checkZoneChopDecay(candles, zone)
+    expect(result.decayed).toBe(false)
+  })
+
+  it('only evaluates the most recent `lookback` candles, ignoring older history', () => {
+    const zone = { lo: 1.1, hi: 1.101 }
+    // 25 candles clear of the zone, then 25 touching it -- with lookback=30 only the recent mix matters.
+    const old = candlesWithTouchRate(25, 0, zone)
+    const recent = candlesWithTouchRate(25, 25, zone)
+    const result = checkZoneChopDecay([...old, ...recent], zone, 30)
+    // last 30 = 5 clear (tail of `old`) + 25 touching = 25/30 touches, above 50%.
+    expect(result.decayed).toBe(true)
+    expect(result.sample).toBe(30)
   })
 })
