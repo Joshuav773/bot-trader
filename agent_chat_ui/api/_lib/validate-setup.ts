@@ -3,7 +3,7 @@ import { pips, rr, spreadPips as computeSpreadPips, type Direction } from './tra
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { deriveProvisionalSwingOriginZone, deriveSwingOriginZone, isDistributing } from './swings.js'
+import { checkZoneChopDecay, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, isDistributing } from './swings.js'
 import { parseLabeledTime } from './clock.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
@@ -311,6 +311,17 @@ export async function validateSetup(
           `while price sits within 25% of the most recent swing extreme -- this reads as ${input.direction === 'LONG' ? 'distribution' : 'accumulation'}, not a healthy ${input.direction === 'LONG' ? 'demand' : 'supply'} base.`,
       )
     }
+  }
+
+  // 4b. Chop-decay: independent re-check (a model could claim a zone directly via
+  // log_recommendation without it ever passing through run_confluence_scan's own chop filter).
+  // Separate H1 fetch (count, not the rejection-candle's narrow from/to window) — see swings.ts.
+  try {
+    const recentH1 = await d.fetchCandles(instrument, 'H1', { count: 30 })
+    const chop = checkZoneChopDecay(recentH1, input.zone)
+    if (chop.decayed) failures.push(`Chop-decay guard: ${chop.reason}`)
+  } catch (err) {
+    warnings.push(`Could not fetch recent H1 candles for the chop-decay check: ${err instanceof Error ? err.message : String(err)}`)
   }
 
   // 5. Session + Friday cutoff

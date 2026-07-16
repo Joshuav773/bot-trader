@@ -3,8 +3,9 @@ import { pips, pipSize, rr, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
+import { checkZoneChopDecay, checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
+import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
 
 // Mechanical confluence scanner — a second opinion the model can't out-talk. Ports the fractal
 // swing -> structure -> zone -> fib/trendline/wick-S-R -> rejection-candle pipeline prototyped
@@ -43,6 +44,11 @@ export interface PairScanResult {
   rejectionCandle?: { pass: boolean; reason?: string }
   distributionWarning?: string
   computed?: { entry: number; stop: number; t1: number; riskPips: number; t1Pips: number; rrT1: number | null }
+  // Fresh break-retest continuation setup, detected in code (continuation.ts) — the second
+  // sanctioned entry type (2026-07-16 shootout: +0.151R/212 trades vs −0.496R for reversal).
+  // Independent of the zone verdict above; enterable only via log_recommendation with
+  // entryType "break_retest", which re-detects it server-side.
+  breakRetest?: BreakRetestSetup
   nextHighImpactNews?: { inHours: number; currency: string; title: string }
   verdict: ScanVerdict
   reasons: string[]
@@ -73,9 +79,11 @@ export async function scanPair(pair: string, deps: Partial<ScanDeps> = {}): Prom
   const d = { ...defaultDeps, ...deps }
   const instrument = pair.toUpperCase()
 
+  // H1 count 60 (was 10): the break-retest detector needs the break candle, which can sit a day
+  // or two behind the fresh retest confirmation; 10 candles only ever covered the confirmation.
   const [h4, h1, { bid, ask }] = await Promise.all([
     d.fetchCandles(instrument, 'H4', { count: 150 }),
-    d.fetchCandles(instrument, 'H1', { count: 10 }),
+    d.fetchCandles(instrument, 'H1', { count: 60 }),
     d.fetchPrice(instrument),
   ])
   const mid = (bid + ask) / 2
@@ -141,6 +149,22 @@ export function scanPairFromCandles(
   }
   if (isFridayCutoff(new Date())) {
     base.reasons.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
+  }
+
+  // Break-retest continuation detection — before the structure early-returns, because it derives
+  // its own direction from the broken level and legitimately fires when the zone pipeline is
+  // silent (CONSOLIDATION range breaks, or price running away from the base). It never affects
+  // the zone verdict: 'BREAK-RETEST' is deliberately absent from the hard-block regex below.
+  const br = findBreakRetest(
+    pair,
+    h4.filter((c) => c.complete !== false),
+    h1.filter((c) => c.complete !== false),
+  )
+  if (br) {
+    base.breakRetest = br
+    base.reasons.push(
+      `BREAK-RETEST: fresh ${br.direction} continuation setup at broken level ${br.level} (entry ${br.entry}, stop ${br.stop}, T1 ${br.targets[0]}) — enterable only via log_recommendation entryType "break_retest".`,
+    )
   }
 
   const swingHighs = findSwingHighs(h4)
@@ -264,13 +288,19 @@ export function scanPairFromCandles(
     if (!reach.reachable) base.reasons.push(`REACHABILITY: ${reach.reason}`)
   }
 
+  // Chop-decay (2026-07-16 USD/JPY false positive): a zone price has been oscillating through
+  // for most of the recent session isn't a level anyone is defending — see swings.ts. Runs
+  // regardless of atZoneNow (a zone chopped through an hour ago is still decayed now).
+  const chop = checkZoneChopDecay(h1.filter((c) => c.complete !== false), zone)
+  if (chop.decayed) base.reasons.push(`CHOP: ${chop.reason}`)
+
   if (base.atZoneNow && h1.length >= 2) {
     const last = h1[h1.length - 1]
     const prior = h1[h1.length - 2]
     base.rejectionCandle = checkRejectionCandle(last, prior, direction)
   }
 
-  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|REACHABILITY|DISTRIBUTION|ACCUMULATION|Session fitness AVOID|Friday cutoff)/.test(r))
+  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|REACHABILITY|CHOP|DISTRIBUTION|ACCUMULATION|Session fitness AVOID|Friday cutoff)/.test(r))
 
   if (sessionFitness === 'AVOID') {
     base.verdict = 'MARKUP_ONLY'

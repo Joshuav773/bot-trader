@@ -150,6 +150,43 @@ export function checkZoneReachability(
   return { reachable: true }
 }
 
+// Zone chop-decay guard (the 2026-07-16 USD/JPY false positive): a zone the swing detector
+// anchors inside an active trading range gets touched by nearly every recent candle, because in a
+// range "the zone" IS wherever price already is -- there's no genuine outside for price to pull
+// back FROM. This is invisible to the confluence-factor score: USD/JPY's zone still scored 3/5
+// and returned SETUP_WATCH while having been touched by 23 of the last 29 closed H1 candles
+// (79%); real levels found the same session (GBP/USD, GBP/JPY, USD/CHF) sat at 21-28%. The 50%
+// threshold sits well clear of both observed clusters. A short candle history (e.g. early in a
+// session, or a thinly-traded pair) can't establish chop either way, so a minimum sample is
+// required before the guard can fire -- silence, not a false "not decayed", when data is thin.
+const CHOP_LOOKBACK = 30
+const CHOP_MIN_SAMPLE = 20
+const CHOP_TOUCH_RATE = 0.5
+
+export function checkZoneChopDecay(
+  recentCandles: Candle[],
+  zone: { lo: number; hi: number },
+  lookback = CHOP_LOOKBACK,
+): { decayed: boolean; touches: number; sample: number; reason?: string } {
+  const sample = recentCandles.slice(-lookback)
+  if (sample.length < CHOP_MIN_SAMPLE) return { decayed: false, touches: 0, sample: sample.length }
+  const lo = Math.min(zone.lo, zone.hi)
+  const hi = Math.max(zone.lo, zone.hi)
+  const touches = sample.filter((c) => c.low <= hi && c.high >= lo).length
+  const rate = touches / sample.length
+  if (rate > CHOP_TOUCH_RATE) {
+    return {
+      decayed: true,
+      touches,
+      sample: sample.length,
+      reason:
+        `Zone touched by ${touches}/${sample.length} of the most recent candles (${(rate * 100).toFixed(0)}%) -- ` +
+        'this reads as the current chop range price has been oscillating through, not a distinct level being approached from outside.',
+    }
+  }
+  return { decayed: false, touches, sample: sample.length }
+}
+
 // The distribution guard (the 2026-07-10 killer): the setup that lost money was a "long" at what
 // looked like a pullback entry, but the last 3 H4 swing highs were successively lower while price
 // sat in the top quarter of its recent range -- distribution, not a healthy demand base. Mirrors

@@ -206,6 +206,55 @@ describe('validateSetup (orchestrator, injected deps)', () => {
     expect(result.verdict).toBe('FAIL')
     expect(result.failures.some((f) => f.includes('rrT1'))).toBe(true)
   })
+
+  it('FAILs a chopped zone independently of the scanner (2026-07-16 fix) -- the model claiming a zone directly must still clear the chop-decay check', async () => {
+    // 30 recent H1 candles, 25 touching the claimed zone [1.1, 1.102] -- reproduces the
+    // USD/JPY-style false positive for a zone claimed directly via log_recommendation, never
+    // having passed through run_confluence_scan's own filter.
+    const choppedH1: Candle[] = Array.from({ length: 30 }, (_, i) => {
+      const touching = i < 25
+      return {
+        time: `chop${i}`,
+        complete: true,
+        volume: 10,
+        low: touching ? 1.0995 : 1.103,
+        high: touching ? 1.1025 : 1.104,
+        open: touching ? 1.1 : 1.1035,
+        close: touching ? 1.101 : 1.1038,
+      }
+    })
+    const deps = {
+      now: new Date('2026-07-15T09:05:00.000Z'),
+      fetchCandles: async (_instrument: string, granularity: string, options: Record<string, unknown>) => {
+        if (granularity === 'H1' && options?.count === 30) return choppedH1 // the chop-check fetch
+        if (granularity === 'H1') return h1Candles // the narrow rejection-candle window
+        if (granularity === 'H4') return h4Candles
+        return []
+      },
+      fetchCalendar: async () => [] as CalendarEvent[],
+      fetchPrice: async () => ({ bid: 1.1014, ask: 1.1016 }),
+    }
+    const result = await validateSetup(goldenSetup, deps)
+    expect(result.verdict).toBe('FAIL')
+    expect(result.failures.some((f) => f.includes('Chop-decay guard'))).toBe(true)
+  })
+
+  it('PASSes the golden setup unaffected when the chop-check fetch errors (degrades to a warning)', async () => {
+    const deps = {
+      now: new Date('2026-07-15T09:05:00.000Z'),
+      fetchCandles: async (_instrument: string, granularity: string, options: Record<string, unknown>) => {
+        if (granularity === 'H1' && options?.count === 30) throw new Error('OANDA 503')
+        if (granularity === 'H1') return h1Candles
+        if (granularity === 'H4') return h4Candles
+        return []
+      },
+      fetchCalendar: async () => [] as CalendarEvent[],
+      fetchPrice: async () => ({ bid: 1.1014, ask: 1.1016 }),
+    }
+    const result = await validateSetup(goldenSetup, deps)
+    expect(result.verdict).toBe('PASS')
+    expect(result.warnings.some((w) => w.includes('chop-decay check'))).toBe(true)
+  })
 })
 
 describe('checkZoneOrigin — the 2026-07-14 zone-drift guard', () => {
