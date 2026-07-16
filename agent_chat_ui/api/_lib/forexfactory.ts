@@ -17,8 +17,7 @@ export interface CalendarEvent {
   previous: string
 }
 
-// Exported for direct use by validate-setup.ts's news-proximity checks (not just the tool wrapper).
-export async function fetchCalendar(week: 'this' | 'next'): Promise<CalendarEvent[]> {
+async function fetchCalendarUncached(week: 'this' | 'next'): Promise<CalendarEvent[]> {
   const url = `${FEED_BASE}/ff_calendar_${week}week.json`
   const res = await fetch(url, { headers: { accept: 'application/json' } })
   const text = await res.text()
@@ -29,6 +28,37 @@ export async function fetchCalendar(week: 'this' | 'next'): Promise<CalendarEven
     return JSON.parse(text) as CalendarEvent[]
   } catch {
     throw new Error('Forex Factory feed returned non-JSON payload')
+  }
+}
+
+// TTL cache (2026-07-16): FF's feed updates once per HOUR and aggressively 429s repeat pulls —
+// their block page says so explicitly, and we proved it live: scanPair fetches the calendar
+// per-pair, so one 8-pair scan fired 8 concurrent pulls and every manual scan that day ran
+// rate-limited, silently degrading the news gate to "unverified". The 30-min cron would have
+// made that permanent (384 pulls/day). 15 minutes is fresh enough for a feed that changes
+// hourly while cutting the cron's pull count to ~30/day.
+//
+// The PROMISE is cached synchronously (not the resolved value) so concurrent callers — the
+// scanner's Promise.all over 8 pairs — share a single in-flight request. Failures are evicted
+// immediately (a 429 must not poison the cache for 15 min); if a refresh fails while an older
+// successful copy exists, the stale copy is served — hour-stale news beats no news, and the
+// per-check "calendar unavailable" warnings only fire when there's truly nothing to serve.
+const CALENDAR_CACHE_TTL_MS = 15 * 60 * 1000
+const calendarCache = new Map<string, { at: number; promise: Promise<CalendarEvent[]> }>()
+
+// Exported for direct use by validate-setup.ts's news-proximity checks (not just the tool wrapper).
+export async function fetchCalendar(week: 'this' | 'next'): Promise<CalendarEvent[]> {
+  const cached = calendarCache.get(week)
+  if (cached && Date.now() - cached.at < CALENDAR_CACHE_TTL_MS) return cached.promise
+
+  const promise = fetchCalendarUncached(week)
+  calendarCache.set(week, { at: Date.now(), promise })
+  try {
+    return await promise
+  } catch (err) {
+    calendarCache.delete(week)
+    if (cached) return cached.promise // expired-but-successful copy beats nothing
+    throw err
   }
 }
 
