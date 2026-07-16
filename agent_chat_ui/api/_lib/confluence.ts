@@ -3,7 +3,7 @@ import { pips, pipSize, rr, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
+import { checkZoneChopDecay, checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
 
@@ -288,13 +288,19 @@ export function scanPairFromCandles(
     if (!reach.reachable) base.reasons.push(`REACHABILITY: ${reach.reason}`)
   }
 
+  // Chop-decay (2026-07-16 USD/JPY false positive): a zone price has been oscillating through
+  // for most of the recent session isn't a level anyone is defending — see swings.ts. Runs
+  // regardless of atZoneNow (a zone chopped through an hour ago is still decayed now).
+  const chop = checkZoneChopDecay(h1.filter((c) => c.complete !== false), zone)
+  if (chop.decayed) base.reasons.push(`CHOP: ${chop.reason}`)
+
   if (base.atZoneNow && h1.length >= 2) {
     const last = h1[h1.length - 1]
     const prior = h1[h1.length - 2]
     base.rejectionCandle = checkRejectionCandle(last, prior, direction)
   }
 
-  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|REACHABILITY|DISTRIBUTION|ACCUMULATION|Session fitness AVOID|Friday cutoff)/.test(r))
+  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|REACHABILITY|CHOP|DISTRIBUTION|ACCUMULATION|Session fitness AVOID|Friday cutoff)/.test(r))
 
   if (sessionFitness === 'AVOID') {
     base.verdict = 'MARKUP_ONLY'
