@@ -75,6 +75,22 @@ export function pairSessionFitness(pair: string, sessions: SessionName[]): Fitne
   return 'AVOID'
 }
 
+// Session-targeted scan universe (2026-07-16): rank a watchlist by fitness for the sessions
+// active RIGHT NOW, dropping AVOID pairs entirely. This is what turns the fitness matrix from a
+// per-setup gate into a scan-time targeting decision — the XAU/USD break-retest missed live on
+// 2026-07-16 formed during NY, where XAU_USD rates BEST; a scheduled scan using this selection
+// would have had it at the top of the list.
+export function sessionFavoredPairs(
+  universe: string[],
+  now: Date = new Date(),
+): { pair: string; fitness: Fitness }[] {
+  const active = activeSessions(now)
+  return universe
+    .map((pair) => ({ pair, fitness: pairSessionFitness(pair, active) }))
+    .filter((p) => p.fitness !== 'AVOID')
+    .sort((a, b) => (a.fitness === b.fitness ? 0 : a.fitness === 'BEST' ? -1 : 1))
+}
+
 function hoursUntilSessionStart(now: Date, session: SessionName): number {
   const nowHour = now.getUTCHours() + now.getUTCMinutes() / 60
   let diff = SESSION_WINDOWS[session].startUtc - nowHour
