@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type Candle } from '../swings.js'
+import {
+  checkZoneReachability,
+  deriveProvisionalSwingOriginZone,
+  deriveSwingOriginZone,
+  findSwingHighs,
+  findSwingLows,
+  isDistributing,
+  type Candle,
+  type OhlcCandle,
+} from '../swings.js'
 
 // Three clean 5-bar-fractal swing highs at indices 2, 7, 12 (values 3.0, 2.5, 2.0 -- descending),
 // with one swing low at index 9 (0.3) sitting between the last two highs.
@@ -86,5 +95,97 @@ describe('deriveSwingOriginZone', () => {
     const flat = Array.from({ length: 10 }, (_, i) => ({ time: `t${i}`, high: 1, low: 1, open: 1, close: 1 }))
     expect(deriveSwingOriginZone(flat, 'LONG')).toBeUndefined()
     expect(deriveSwingOriginZone(flat, 'SHORT')).toBeUndefined()
+  })
+})
+
+describe('deriveProvisionalSwingOriginZone — the 2026-07-15 freshness fix', () => {
+  // A confirmed swing low early (idx 2), then a fresh sweep low at the second-to-last candle:
+  // full left-side confirmation but only ONE candle after it, so the strict 5-bar fractal cannot
+  // see it yet — exactly the EUR/USD 1.14060 morning sweep the gate missed.
+  function freshSweepCandles(): OhlcCandle[] {
+    const lows = [1.0, 1.0, 0.3, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.8]
+    return lows.map((low, i) => ({
+      time: `t${i}`,
+      low,
+      high: low + 0.4,
+      open: i === 8 ? 0.7 : low + 0.2,
+      close: i === 8 ? 0.65 : low + 0.3,
+    }))
+  }
+
+  it('finds the fresh sweep low the confirmed fractal cannot see yet (LONG)', () => {
+    const candles = freshSweepCandles()
+    // Confirmed detector still points at the old base…
+    expect(deriveSwingOriginZone(candles, 'LONG')!.lo).toBeCloseTo(0.3, 10)
+    // …while the provisional zone anchors at the fresh sweep origin (idx 8).
+    const zone = deriveProvisionalSwingOriginZone(candles, 'LONG')!
+    expect(zone.lo).toBeCloseTo(0.5, 10)
+    expect(zone.hi).toBeCloseTo(0.7, 10)
+  })
+
+  it('returns undefined when no swing is newer than the last confirmed one', () => {
+    // Monotonic rise after the confirmed swing low — no fresh local minimum exists.
+    const lows = [1.0, 1.0, 0.3, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6]
+    const candles: OhlcCandle[] = lows.map((low, i) => ({ time: `t${i}`, low, high: low + 0.4, open: low + 0.2, close: low + 0.3 }))
+    expect(deriveProvisionalSwingOriginZone(candles, 'LONG')).toBeUndefined()
+  })
+
+  it('mirrors for SHORT: finds the fresh sweep high', () => {
+    const highs = [2.0, 2.0, 3.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.7, 2.3]
+    const candles: OhlcCandle[] = highs.map((high, i) => ({
+      time: `t${i}`,
+      high,
+      low: high - 0.4,
+      open: i === 8 ? 2.5 : high - 0.3,
+      close: i === 8 ? 2.55 : high - 0.2,
+    }))
+    const zone = deriveProvisionalSwingOriginZone(candles, 'SHORT')!
+    expect(zone.hi).toBeCloseTo(2.7, 10)
+    expect(zone.lo).toBeCloseTo(2.5, 10)
+  })
+})
+
+describe('checkZoneReachability — the 2026-07-15 GBP/JPY unreachable-watch fix', () => {
+  function flatCandles(low: number, high: number, n = 15): Candle[] {
+    return Array.from({ length: n }, (_, i) => ({ time: `t${i}`, low, high }))
+  }
+
+  it('flags a LONG zone below the entire recent range as unreachable', () => {
+    // Every recent low sits at 217.4; the zone tops out at 216.926 — price must break the
+    // near-term base to reach it (the staged GBP/JPY watch the user caught by hand).
+    const result = checkZoneReachability(flatCandles(217.4, 217.9), { lo: 216.6725, hi: 216.926 }, 'LONG')
+    expect(result.reachable).toBe(false)
+    expect(result.reason).toMatch(/breaking the near-term base/)
+  })
+
+  it('accepts a LONG zone the recent range has actually traded into', () => {
+    const candles = [...flatCandles(217.4, 217.9, 10), { time: 'dip', low: 216.9, high: 217.5 }]
+    expect(checkZoneReachability(candles, { lo: 216.6725, hi: 216.926 }, 'LONG').reachable).toBe(true)
+  })
+
+  it('mirrors for SHORT: a supply zone above the entire recent range is unreachable', () => {
+    const result = checkZoneReachability(flatCandles(1.13, 1.135), { lo: 1.145, hi: 1.147 }, 'SHORT')
+    expect(result.reachable).toBe(false)
+    expect(result.reason).toMatch(/near-term ceiling/)
+  })
+
+  it('only looks at the recent window, not ancient history', () => {
+    // An old dip into the zone 20 candles ago does not make it reachable today.
+    const old = { time: 'old-dip', low: 216.8, high: 217.2 }
+    const candles = [old, ...flatCandles(217.4, 217.9, 14)]
+    expect(checkZoneReachability(candles, { lo: 216.6725, hi: 216.926 }, 'LONG', 12).reachable).toBe(false)
+  })
+
+  it('treats an empty candle set as reachable (no evidence to block on)', () => {
+    expect(checkZoneReachability([], { lo: 1, hi: 2 }, 'LONG').reachable).toBe(true)
+  })
+})
+
+describe('findSwingHighs/Lows with relaxed right lookaround', () => {
+  it('sees a swing with only one right-side candle when rightLookaround=1', () => {
+    const lows = [1.0, 1.0, 1.0, 0.5, 0.8]
+    const candles: Candle[] = lows.map((low, i) => ({ time: `t${i}`, low, high: low + 0.4 }))
+    expect(findSwingLows(candles).some((s) => s.index === 3)).toBe(false) // strict fractal can't
+    expect(findSwingLows(candles, 2, 1).some((s) => s.index === 3)).toBe(true) // relaxed can
   })
 })

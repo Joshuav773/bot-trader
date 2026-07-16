@@ -3,7 +3,7 @@ import { pips, rr, spreadPips as computeSpreadPips, type Direction } from './tra
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { deriveSwingOriginZone, isDistributing } from './swings.js'
+import { deriveProvisionalSwingOriginZone, deriveSwingOriginZone, isDistributing } from './swings.js'
 import { parseLabeledTime } from './clock.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
@@ -167,29 +167,36 @@ export function checkStopBeyondZone(
 // short thesis alive after price closed above the original zone top. Tie the claimed zone to
 // the mechanical swing-origin zone derived from the same H4 data: zero overlap is a FAIL,
 // and a claimed zone mostly outside the mechanical one is a WARN (redrawn/widened).
+// The claimed zone is accepted if it matches EITHER the confirmed swing-origin zone OR the
+// provisional (freshest-swing) one — full fractal confirmation lags ~8h on H4, and on
+// 2026-07-15 that lag made this check FAIL the day's one genuine base (EUR/USD 1.1406) while
+// pointing at a stale zone 170 pips lower.
 export function checkZoneOrigin(
   claimed: { lo: number; hi: number },
   derived: { lo: number; hi: number } | undefined,
+  provisional?: { lo: number; hi: number },
 ): { failures: string[]; warnings: string[] } {
-  if (!derived) return { failures: [], warnings: [] }
+  const candidates = [derived, provisional].filter((z): z is { lo: number; hi: number } => !!z)
+  if (candidates.length === 0) return { failures: [], warnings: [] }
   const cLo = Math.min(claimed.lo, claimed.hi)
   const cHi = Math.max(claimed.lo, claimed.hi)
-  const overlap = Math.max(0, Math.min(cHi, derived.hi) - Math.max(cLo, derived.lo))
-  const derivedStr = `${derived.lo}-${derived.hi}`
-  if (overlap === 0) {
+  const overlaps = candidates.map((z) => Math.max(0, Math.min(cHi, z.hi) - Math.max(cLo, z.lo)))
+  const bestOverlap = Math.max(...overlaps)
+  const zonesStr = candidates.map((z) => `${z.lo}-${z.hi}`).join(' or ')
+  if (bestOverlap === 0) {
     return {
       failures: [
-        `Zone-origin rule: claimed zone ${cLo}-${cHi} does not overlap the mechanical swing-origin zone (${derivedStr}) derived from current H4 candles — this is not a real demand/supply base.`,
+        `Zone-origin rule: claimed zone ${cLo}-${cHi} does not overlap any mechanical swing-origin zone (${zonesStr}) derived from current H4 candles — this is not a real demand/supply base.`,
       ],
       warnings: [],
     }
   }
   const claimedHeight = cHi - cLo
-  if (claimedHeight > 0 && overlap / claimedHeight < 0.5) {
+  if (claimedHeight > 0 && bestOverlap / claimedHeight < 0.5) {
     return {
       failures: [],
       warnings: [
-        `Zone-origin: claimed zone ${cLo}-${cHi} extends well beyond the mechanical swing-origin zone (${derivedStr}) — it looks redrawn/widened. Justify the extension explicitly or use the scanner's zone.`,
+        `Zone-origin: claimed zone ${cLo}-${cHi} extends well beyond the mechanical swing-origin zone(s) (${zonesStr}) — it looks redrawn/widened. Justify the extension explicitly or use the scanner's zone.`,
       ],
     }
   }
@@ -289,7 +296,11 @@ export async function validateSetup(
     const zoneCheck = checkStopBeyondZone(h4Candles, input.zone, input.stop, input.direction)
     if (!zoneCheck.pass) failures.push(zoneCheck.reason!)
 
-    const originCheck = checkZoneOrigin(input.zone, deriveSwingOriginZone(h4Candles, input.direction))
+    const originCheck = checkZoneOrigin(
+      input.zone,
+      deriveSwingOriginZone(h4Candles, input.direction),
+      deriveProvisionalSwingOriginZone(h4Candles, input.direction),
+    )
     failures.push(...originCheck.failures)
     warnings.push(...originCheck.warnings)
 

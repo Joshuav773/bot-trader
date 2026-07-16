@@ -3,7 +3,7 @@ import { pips, pipSize, rr, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
+import { checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 
 // Mechanical confluence scanner — a second opinion the model can't out-talk. Ports the fractal
@@ -33,6 +33,9 @@ export interface PairScanResult {
   activeSessions: SessionName[]
   nextBestSession?: { session: SessionName; startsInHours: number; startUtc: number }
   zone?: { lo: number; hi: number }
+  // Which swing the zone is anchored at: 'confirmed' = full 5-bar fractal; 'provisional' = the
+  // freshest swing (full left leg, only one right-side candle so far — real but not final).
+  zoneBasis?: 'confirmed' | 'provisional'
   factors: { name: string; level: number }[]
   score: number
   distanceToZonePips?: number
@@ -165,8 +168,15 @@ export function scanPairFromCandles(
 
   // Zone-origin rule: anchor at the origin candle of the most recent swing low (LONG) / high
   // (SHORT) — the real demand/supply base, never an intermediate fib level of the latest leg.
-  // Shared with validate_setup's zone-origin check via deriveSwingOriginZone.
-  const zone = deriveSwingOriginZone(h4, direction)!
+  // Shared with validate_setup's zone-origin check via deriveSwingOriginZone. When a FRESHER
+  // swing exists that full fractal confirmation hasn't caught up to yet (H4 confirmation lags
+  // ~8h), prefer its origin — on 2026-07-15 the confirmed zone pointed 170 pips below the real
+  // intraday base (EUR/USD 1.1406) because the day's sweep low couldn't be a confirmed fractal
+  // yet. The basis is reported so the model must label provisional zones as such.
+  const confirmedZone = deriveSwingOriginZone(h4, direction)!
+  const provisionalZone = deriveProvisionalSwingOriginZone(h4, direction)
+  const zone = provisionalZone ?? confirmedZone
+  base.zoneBasis = provisionalZone ? 'provisional' : 'confirmed'
   const zoneLo = zone.lo
   const zoneHi = zone.hi
   const legLo = l2f.price
@@ -246,13 +256,21 @@ export function scanPairFromCandles(
   base.distanceToZonePips = distanceToZonePips
   base.atZoneNow = zoneLo <= mid && mid <= zoneHi
 
+  // Reachability (2026-07-15 GBP/JPY): a zone price can only reach by breaking the near-term
+  // base/ceiling is not a watchable setup — reaching it invalidates the very structure the
+  // trade direction depends on. Hard block, same tier as STRUCTURE.
+  if (!base.atZoneNow) {
+    const reach = checkZoneReachability(h4, zone, direction)
+    if (!reach.reachable) base.reasons.push(`REACHABILITY: ${reach.reason}`)
+  }
+
   if (base.atZoneNow && h1.length >= 2) {
     const last = h1[h1.length - 1]
     const prior = h1[h1.length - 2]
     base.rejectionCandle = checkRejectionCandle(last, prior, direction)
   }
 
-  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|DISTRIBUTION|ACCUMULATION|Session fitness AVOID|Friday cutoff)/.test(r))
+  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|REACHABILITY|DISTRIBUTION|ACCUMULATION|Session fitness AVOID|Friday cutoff)/.test(r))
 
   if (sessionFitness === 'AVOID') {
     base.verdict = 'MARKUP_ONLY'
