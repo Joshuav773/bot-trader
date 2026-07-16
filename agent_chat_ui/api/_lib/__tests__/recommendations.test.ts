@@ -25,6 +25,14 @@ vi.mock('../oanda.js', () => ({
   fetchCandles: vi.fn(),
 }))
 
+// The break-retest gate (2026-07-16) does its own live fetches -- mocked the same way as
+// validate-setup: this file only proves recommendations.ts WIRES it correctly (calls it for
+// entryType "break_retest", rejects on FAIL, persists on PASS); the gate's own logic is covered
+// in validate-continuation.test.ts.
+vi.mock('../validate-continuation.js', () => ({
+  validateBreakRetest: vi.fn(),
+}))
+
 function passResult(rrT1: number): ValidateSetupResult {
   return {
     verdict: 'PASS',
@@ -52,6 +60,7 @@ function failResult(reason: string): ValidateSetupResult {
 describe('recommendations store (file-fallback, no REDIS_URL)', () => {
   let recommendations: typeof import('../recommendations.js')
   let validateSetupMock: typeof import('../validate-setup.js').validateSetup
+  let validateBreakRetestMock: typeof import('../validate-continuation.js').validateBreakRetest
   let fetchCandlesMock: typeof import('../oanda.js').fetchCandles
 
   beforeEach(async () => {
@@ -60,8 +69,10 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     vi.resetModules()
     recommendations = await import('../recommendations.js')
     validateSetupMock = (await import('../validate-setup.js')).validateSetup
+    validateBreakRetestMock = (await import('../validate-continuation.js')).validateBreakRetest
     fetchCandlesMock = (await import('../oanda.js')).fetchCandles
     vi.mocked(validateSetupMock).mockReset()
+    vi.mocked(validateBreakRetestMock).mockReset()
     vi.mocked(fetchCandlesMock).mockReset()
     vi.mocked(fetchCandlesMock).mockResolvedValue([])
   })
@@ -342,6 +353,81 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     const record = JSON.parse(result.content)
     expect(record.status).toBe('watching')
     expect(record.events[0].note).toMatch(/reachability unchecked/)
+  })
+
+  it('routes entryType "break_retest" through the break-retest gate and persists on PASS with codeVerdict PASS', async () => {
+    const { executeRecommendationTool } = recommendations
+    vi.mocked(validateBreakRetestMock).mockResolvedValue({
+      verdict: 'PASS',
+      failures: [],
+      warnings: [],
+      computed: { rrT1: 2.1, rrLast: 3.4 },
+      sessionFitness: 'BEST',
+      activeSessions: ['london'],
+    })
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'LONG',
+      entryType: 'break_retest',
+      zone: { lo: 1.3495, hi: 1.3512 },
+      entry: 1.3528,
+      stop: 1.349,
+      targets: [1.357, 1.361],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBeFalsy()
+    const record = JSON.parse(result.content)
+    expect(record.entryType).toBe('break_retest')
+    expect(record.status).toBe('triggered')
+    expect(record.codeVerdict).toBe('PASS')
+    expect(record.rrToT1).toBeCloseTo(2.1, 5)
+    expect(validateBreakRetestMock).toHaveBeenCalledOnce()
+    expect(validateSetupMock).not.toHaveBeenCalled() // the zone gate must NOT run for this type
+  })
+
+  it('rejects a break_retest recommendation outright when the gate FAILs — nothing persisted', async () => {
+    const { executeRecommendationTool } = recommendations
+    vi.mocked(validateBreakRetestMock).mockResolvedValue({
+      verdict: 'FAIL',
+      failures: ['No fresh break-retest setup detected server-side.'],
+      warnings: [],
+      computed: { rrT1: null, rrLast: null },
+      sessionFitness: 'BEST',
+      activeSessions: ['london'],
+    })
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'LONG',
+      entryType: 'break_retest',
+      zone: { lo: 1.3495, hi: 1.3512 },
+      entry: 1.3528,
+      stop: 1.349,
+      targets: [1.357, 1.361],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/No fresh break-retest setup detected/)
+    const listResult = await executeRecommendationTool('list_recommendations', {})
+    expect(JSON.parse(listResult.content).open).toHaveLength(0)
+  })
+
+  it('rejects a watch-only break_retest recommendation — continuation entries are immediate, not staged', async () => {
+    const { executeRecommendationTool } = recommendations
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'LONG',
+      entryType: 'break_retest',
+      zone: { lo: 1.3495, hi: 1.3512 },
+      stop: 1.349,
+      targets: [1.357],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/not a watch zone/)
+    expect(validateBreakRetestMock).not.toHaveBeenCalled()
   })
 
   it('persists across a fresh module load via the /tmp file (file-fallback works without REDIS_URL)', async () => {

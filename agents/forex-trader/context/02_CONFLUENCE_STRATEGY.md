@@ -101,6 +101,18 @@ A zone is only valid if price can reach it WITHOUT first invalidating the struct
 
 ---
 
+## 📐 Sanctioned Entry Types & Measured Expectancy (2026-07-16 walk-forward backtest, ~1 year, 8 pairs)
+
+| Entry type | Trades | Win rate | Expectancy | Status |
+|---|---|---|---|---|
+| Reversal (zone + rejection candle — Steps 1–5 above) | 31 | 19.4% | **−0.496R** | Wired; measured negative — treat its signals with humility |
+| PRZ ladder (38.2/50/61.8 + independent factor) | 61 | 18.0% | **−0.487R** | Built, tested, **NOT enabled** — never present as enterable |
+| **Break-retest continuation** (level break → retest → confirmation) | 212 | 30.7% | **+0.151R** | ✅ Enabled — the scan's `breakRetest` field; gate via `entryType: "break_retest"`. Negative on GBP_USD (−0.42R): flag that pair. |
+
++0.151R over 212 trades is promising, not proven (~1.5 standard errors from zero, one year, one regime). Re-run `scripts/backtest-compare.mts` to reproduce these numbers — never quote them from memory.
+
+---
+
 ## 🔒 Open Positions Are Managed by Structure, Not Re-Gated
 
 `validate_setup` judges NEW entries only. Once a position exists — whatever the gate would have said about the entry — the rules are:
