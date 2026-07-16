@@ -22,13 +22,15 @@ export interface SwingPoint {
 
 // Standard N-bar fractal: a candle is a swing high if its high is strictly greater than every
 // candle within `lookaround` bars on both sides (and the mirror for swing lows). Default 2 (a
-// classic 5-bar fractal).
-export function findSwingHighs(candles: Candle[], lookaround = 2): SwingPoint[] {
+// classic 5-bar fractal). `rightLookaround` can be relaxed independently (see
+// deriveProvisionalSwingOriginZone) — the left side stays strict so a "fresh swing" still needs
+// a real leg into it.
+export function findSwingHighs(candles: Candle[], lookaround = 2, rightLookaround = lookaround): SwingPoint[] {
   const swings: SwingPoint[] = []
-  for (let i = lookaround; i < candles.length - lookaround; i++) {
+  for (let i = lookaround; i < candles.length - rightLookaround; i++) {
     const centerHigh = candles[i].high
     let isSwing = true
-    for (let j = i - lookaround; j <= i + lookaround; j++) {
+    for (let j = i - lookaround; j <= i + rightLookaround; j++) {
       if (j === i) continue
       if (candles[j].high >= centerHigh) {
         isSwing = false
@@ -40,12 +42,12 @@ export function findSwingHighs(candles: Candle[], lookaround = 2): SwingPoint[] 
   return swings
 }
 
-export function findSwingLows(candles: Candle[], lookaround = 2): SwingPoint[] {
+export function findSwingLows(candles: Candle[], lookaround = 2, rightLookaround = lookaround): SwingPoint[] {
   const swings: SwingPoint[] = []
-  for (let i = lookaround; i < candles.length - lookaround; i++) {
+  for (let i = lookaround; i < candles.length - rightLookaround; i++) {
     const centerLow = candles[i].low
     let isSwing = true
-    for (let j = i - lookaround; j <= i + lookaround; j++) {
+    for (let j = i - lookaround; j <= i + rightLookaround; j++) {
       if (j === i) continue
       if (candles[j].low <= centerLow) {
         isSwing = false
@@ -79,6 +81,73 @@ export function deriveSwingOriginZone(
   const swing = highs[highs.length - 1]
   const origin = candles[swing.index]
   return { lo: Math.min(origin.open, origin.close), hi: Math.max(swing.price, origin.open, origin.close) }
+}
+
+// Provisional (freshest) swing-origin zone. The standard fractal needs `lookaround` complete
+// candles on BOTH sides, so on H4 the most recent ~8 hours can never contain a confirmed swing —
+// which is exactly where the day's real base often is. Observed 2026-07-15 (EUR/USD): the 05:00
+// EDT sweep low at 1.14060 was the genuine higher-low demand base the whole session traded off,
+// but the confirmed-swing zone still pointed 170 pips lower at 1.1378, so the gate FAILed the one
+// honest zone of the day. This derives the same origin-candle zone from the most recent swing
+// that has full left-side confirmation but only ONE right-side candle (forming candle counts —
+// its extreme so far is real evidence, it just isn't final). Returns undefined when no such swing
+// exists NEWER than the last fully-confirmed one; callers must label the result provisional.
+export function deriveProvisionalSwingOriginZone(
+  candles: OhlcCandle[],
+  direction: 'LONG' | 'SHORT',
+): { lo: number; hi: number } | undefined {
+  const confirmed = direction === 'LONG' ? findSwingLows(candles) : findSwingHighs(candles)
+  const relaxed = direction === 'LONG' ? findSwingLows(candles, 2, 1) : findSwingHighs(candles, 2, 1)
+  if (relaxed.length === 0) return undefined
+  const freshest = relaxed[relaxed.length - 1]
+  const lastConfirmedIdx = confirmed.length ? confirmed[confirmed.length - 1].index : -1
+  if (freshest.index <= lastConfirmedIdx) return undefined
+  const origin = candles[freshest.index]
+  if (direction === 'LONG') {
+    return { lo: Math.min(freshest.price, origin.open, origin.close), hi: Math.max(origin.open, origin.close) }
+  }
+  return { lo: Math.min(origin.open, origin.close), hi: Math.max(freshest.price, origin.open, origin.close) }
+}
+
+// Zone reachability (the 2026-07-15 GBP/JPY failure): the scanner staged a LONG watch at a zone
+// 84 pips below price and it was presented as "the trade of the day" — but every low of the last
+// two trading days sat well ABOVE the zone top, so price could only reach the zone by breaking
+// the near-term base that made the structure bullish in the first place. The user caught it; the
+// code didn't. Rule: for a LONG, if the lowest low of the most recent `recentBars` candles is
+// still above the zone top, the zone is only reachable via a structure break — same mirrored for
+// shorts. `recentBars` default 12 = two trading days on H4.
+export function checkZoneReachability(
+  candles: Candle[],
+  zone: { lo: number; hi: number },
+  direction: 'LONG' | 'SHORT',
+  recentBars = 12,
+): { reachable: boolean; reason?: string } {
+  const recent = candles.slice(-recentBars)
+  if (recent.length === 0) return { reachable: true }
+  const lo = Math.min(zone.lo, zone.hi)
+  const hi = Math.max(zone.lo, zone.hi)
+  if (direction === 'LONG') {
+    const recentLow = Math.min(...recent.map((c) => c.low))
+    if (recentLow > hi) {
+      return {
+        reachable: false,
+        reason:
+          `Zone reachability: the lowest low of the last ${recent.length} candles (${recentLow}) sits above the zone top (${hi}) — ` +
+          `price can only reach this demand zone by breaking the near-term base, which would invalidate the bullish structure the long depends on.`,
+      }
+    }
+    return { reachable: true }
+  }
+  const recentHigh = Math.max(...recent.map((c) => c.high))
+  if (recentHigh < lo) {
+    return {
+      reachable: false,
+      reason:
+        `Zone reachability: the highest high of the last ${recent.length} candles (${recentHigh}) sits below the zone bottom (${lo}) — ` +
+        `price can only reach this supply zone by breaking the near-term ceiling, which would invalidate the bearish structure the short depends on.`,
+    }
+  }
+  return { reachable: true }
 }
 
 // The distribution guard (the 2026-07-10 killer): the setup that lost money was a "long" at what

@@ -4,6 +4,8 @@ import { resolve } from 'path'
 import { createKvStore } from './kv-store.js'
 import { pips, rr, type Direction } from './trade-math.js'
 import { validateSetup } from './validate-setup.js'
+import { checkZoneReachability } from './swings.js'
+import { fetchCandles } from './oanda.js'
 import { dualTimeLabel } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -123,7 +125,9 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
       'Persist a trade recommendation. REQUIRED before telling the user any setup is enterable — the record IS the ' +
       'ticket. Omit entry for a watch-only zone (status "watching"); set entry for an enterable-now setup (status ' +
       '"triggered"), which also requires structureClaim + rejectionCandleTime and runs the full validate_setup gate ' +
-      'server-side — a FAIL rejects the whole call.',
+      'server-side — a FAIL rejects the whole call. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
+      'the position is reality and must be recorded no matter what the gate thinks of it; the gate result is stored ' +
+      'as advisory context (a FAILed gate on an open trade means "manage by structure", never "dump the position").',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -136,6 +140,11 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
           description: 'The confluence zone this setup is anchored to.',
         },
         entry: { type: 'number', description: 'Recommended entry price. Omit for a watch-only zone not yet actionable.' },
+        fillPrice: {
+          type: 'number',
+          description:
+            "The user's ACTUAL fill price when they are already in the trade (status becomes user_filled). Use this to record an existing live position — the call never rejects on gate FAIL in this mode, because an open position must always be tracked.",
+        },
         stop: { type: 'number', description: 'Invalidation level.' },
         targets: {
           type: 'array',
@@ -258,11 +267,58 @@ export async function executeRecommendationTool(
         const confluenceScore = Number(input.confluenceScore)
         const confluenceFactors = (input.confluenceFactors as { name: string; level: number }[] | undefined) ?? []
 
+        const fillPrice = input.fillPrice !== undefined && input.fillPrice !== null ? Number(input.fillPrice) : null
+        if (fillPrice !== null && !Number.isFinite(fillPrice)) {
+          return { content: `Invalid fillPrice: ${input.fillPrice}`, is_error: true }
+        }
+
         let rrToT1: number
         let codeVerdict = ''
         let gateNote = 'logged, watching'
 
-        if (entry !== null) {
+        if (fillPrice !== null) {
+          // The user is ALREADY IN this trade. Reality outranks the gate: the record must exist
+          // no matter what validate_setup thinks, or the open position becomes invisible to the
+          // system — exactly what happened on 2026-07-15, when a live EUR/USD fill could never
+          // be persisted (the gate kept rejecting it), so there was no anchored management plan,
+          // the model flip-flopped hold/close/hold within minutes, and a later turn re-judged
+          // the trade from a trimmed history with fabricated numbers. The gate still runs when
+          // the claim inputs are present, but as ADVISORY context recorded on the record.
+          try {
+            rrToT1 = rr(fillPrice, stop, targets[0], direction)
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err)
+            return { content: `Recommendation rejected: ${message} (check stop/target sides against the fill).`, is_error: true }
+          }
+          const structureClaim = input.structureClaim !== undefined ? String(input.structureClaim) : ''
+          const rejectionCandleTime = input.rejectionCandleTime !== undefined ? String(input.rejectionCandleTime) : ''
+          if (structureClaim && rejectionCandleTime) {
+            try {
+              const validation = await validateSetup({
+                instrument: pair,
+                direction,
+                structureClaim,
+                zone,
+                factors: confluenceFactors,
+                entry: fillPrice,
+                stop,
+                targets,
+                rejectionCandleTime,
+              })
+              codeVerdict = `${validation.verdict} (advisory — recorded live fill)`
+              gateNote =
+                validation.verdict === 'PASS'
+                  ? 'logged, user_filled (validate_setup PASS)'
+                  : `logged, user_filled DESPITE gate FAIL (advisory): ${validation.failures.join(' | ')}`
+            } catch (err) {
+              codeVerdict = 'UNVALIDATED (gate errored)'
+              gateNote = `logged, user_filled; gate errored: ${err instanceof Error ? err.message : String(err)}`
+            }
+          } else {
+            codeVerdict = 'UNVALIDATED (live fill recorded without structure claim)'
+            gateNote = 'logged, user_filled without gate inputs'
+          }
+        } else if (entry !== null) {
           // Actionable green-light: run the full code-enforced gate (validate_setup) internally.
           // A FAIL here rejects the whole log_recommendation call — nothing gets persisted, and
           // the model has nothing to point to as "the ticket" that would let it green-light this.
@@ -306,6 +362,19 @@ export async function executeRecommendationTool(
             const message = err instanceof Error ? err.message : String(err)
             return { content: `Recommendation rejected: ${message}`, is_error: true }
           }
+          // Reachability gate for staged watches (2026-07-15 GBP/JPY): a watch zone price can
+          // only reach by breaking the structure the direction depends on is not a watch — it's
+          // a different trade pretending to be this one. Reject it here so it can never be
+          // presented as "staged and logged". Data outage degrades to a warning note, not a block.
+          try {
+            const h4 = await fetchCandles(pair, 'H4', { count: 100 })
+            const reach = checkZoneReachability(h4, zone, direction)
+            if (!reach.reachable) {
+              return { content: `Recommendation rejected: ${reach.reason}`, is_error: true }
+            }
+          } catch (err) {
+            gateNote = `logged, watching (reachability unchecked — candle fetch failed: ${err instanceof Error ? err.message : String(err)})`
+          }
         }
 
         const now = new Date().toISOString()
@@ -313,7 +382,7 @@ export async function executeRecommendationTool(
           id: newId(),
           pair,
           direction,
-          status: entry !== null ? 'triggered' : 'watching',
+          status: fillPrice !== null ? 'user_filled' : entry !== null ? 'triggered' : 'watching',
           zone,
           entry,
           stop,
@@ -324,6 +393,7 @@ export async function executeRecommendationTool(
           rrToT1,
           createdAt: now,
           events: [{ at: now, note: gateNote }],
+          ...(fillPrice !== null ? { userFill: { price: fillPrice, at: now } } : {}),
         }
 
         const all = await store.load()

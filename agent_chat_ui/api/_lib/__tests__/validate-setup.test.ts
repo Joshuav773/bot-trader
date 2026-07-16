@@ -233,3 +233,26 @@ describe('checkZoneOrigin — the 2026-07-14 zone-drift guard', () => {
     expect(result.warnings).toHaveLength(0)
   })
 })
+
+describe('checkZoneOrigin — provisional zone acceptance (2026-07-15 freshness fix)', () => {
+  it('accepts a claimed zone matching only the provisional (fresh-swing) zone', () => {
+    // The 2026-07-15 EUR/USD shape: confirmed base 170 pips lower, fresh sweep base at 1.1406.
+    const result = checkZoneOrigin(
+      { lo: 1.1406, hi: 1.1417 },
+      { lo: 1.13775, hi: 1.13889 }, // confirmed — no overlap
+      { lo: 1.1405, hi: 1.1418 }, // provisional — overlaps
+    )
+    expect(result.failures).toHaveLength(0)
+    expect(result.warnings).toHaveLength(0)
+  })
+
+  it('still fails when the claimed zone matches neither confirmed nor provisional zone', () => {
+    const result = checkZoneOrigin(
+      { lo: 1.34, hi: 1.3418 },
+      { lo: 1.3379, hi: 1.3388 },
+      { lo: 1.336, hi: 1.337 },
+    )
+    expect(result.failures).toHaveLength(1)
+    expect(result.failures[0]).toMatch(/does not overlap any mechanical swing-origin zone/)
+  })
+})

@@ -18,6 +18,13 @@ vi.mock('../validate-setup.js', () => ({
   validateSetup: vi.fn(),
 }))
 
+// The watch-only path now fetches H4 candles for the zone-reachability gate (2026-07-15 fix) --
+// mocked so tests never hit live OANDA. Default is an empty candle set (= reachability trivially
+// passes); individual tests override to exercise the unreachable-zone rejection.
+vi.mock('../oanda.js', () => ({
+  fetchCandles: vi.fn(),
+}))
+
 function passResult(rrT1: number): ValidateSetupResult {
   return {
     verdict: 'PASS',
@@ -45,6 +52,7 @@ function failResult(reason: string): ValidateSetupResult {
 describe('recommendations store (file-fallback, no REDIS_URL)', () => {
   let recommendations: typeof import('../recommendations.js')
   let validateSetupMock: typeof import('../validate-setup.js').validateSetup
+  let fetchCandlesMock: typeof import('../oanda.js').fetchCandles
 
   beforeEach(async () => {
     vi.stubEnv('REDIS_URL', '')
@@ -52,7 +60,10 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     vi.resetModules()
     recommendations = await import('../recommendations.js')
     validateSetupMock = (await import('../validate-setup.js')).validateSetup
+    fetchCandlesMock = (await import('../oanda.js')).fetchCandles
     vi.mocked(validateSetupMock).mockReset()
+    vi.mocked(fetchCandlesMock).mockReset()
+    vi.mocked(fetchCandlesMock).mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -214,6 +225,123 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     expect(record.entry).toBeNull()
     // provisional entry = zone.hi (1.101): risk 0.003, reward 0.004 -> rr 1.333
     expect(record.rrToT1).toBeCloseTo(1.333, 3)
+  })
+
+  it('records a live fill even when the gate FAILs — reality outranks the gate (2026-07-15 fix)', async () => {
+    const { executeRecommendationTool } = recommendations
+    vi.mocked(validateSetupMock).mockResolvedValue(failResult('rrT1 < 1.0 (computed 0.62, required >= 1.0).'))
+
+    // Mirrors the actual 2026-07-15 EUR/USD trade: user already filled at 1.1438, gate fails on
+    // 5 counts — the old behavior rejected the call, leaving a real open position untracked.
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'LONG',
+      zone: { lo: 1.1406, hi: 1.1417 },
+      fillPrice: 1.1438,
+      stop: 1.1404,
+      targets: [1.1459, 1.14628],
+      confluenceScore: 3,
+      confluenceFactors: [],
+      structureClaim: 'HH/HL',
+      rejectionCandleTime: '2026-07-15T14:00:00.000Z',
+    })
+    expect(result.is_error).toBeFalsy()
+    const record = JSON.parse(result.content)
+    expect(record.status).toBe('user_filled')
+    expect(record.userFill.price).toBe(1.1438)
+    expect(record.codeVerdict).toBe('FAIL (advisory — recorded live fill)')
+    expect(record.events[0].note).toMatch(/DESPITE gate FAIL/)
+    expect(record.events[0].note).toMatch(/rrT1 < 1\.0/)
+
+    // The record is open and closable like any other — outcome tracking works on it.
+    const closeResult = await executeRecommendationTool('close_recommendation', { id: record.id, closePrice: 1.144 })
+    const closed = JSON.parse(closeResult.content)
+    expect(closed.outcome.pips).toBeCloseTo(2.0, 5)
+  })
+
+  it('records a live fill with no structure claim as UNVALIDATED without calling the gate', async () => {
+    const { executeRecommendationTool } = recommendations
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'LONG',
+      zone: { lo: 1.1406, hi: 1.1417 },
+      fillPrice: 1.1438,
+      stop: 1.1404,
+      targets: [1.1459],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBeFalsy()
+    const record = JSON.parse(result.content)
+    expect(record.status).toBe('user_filled')
+    expect(record.codeVerdict).toMatch(/UNVALIDATED/)
+    expect(validateSetupMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a live fill whose stop/target sides are impossible for the direction', async () => {
+    const { executeRecommendationTool } = recommendations
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'LONG',
+      zone: { lo: 1.1406, hi: 1.1417 },
+      fillPrice: 1.1438,
+      stop: 1.145, // stop above fill on a LONG
+      targets: [1.1459],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/stop/i)
+  })
+
+  it('rejects a watch-only zone that is unreachable without a structure break (2026-07-15 GBP/JPY fix)', async () => {
+    const { executeRecommendationTool } = recommendations
+    // Recent H4 lows all sit far above the zone top: a LONG watch at this zone means price must
+    // break the near-term base to get there — exactly the staged GBP/JPY watch the user caught.
+    const candles = Array.from({ length: 20 }, (_, i) => ({
+      time: `t${i}`,
+      complete: true,
+      volume: 100,
+      open: 217.6,
+      high: 217.9,
+      low: 217.4,
+      close: 217.8,
+    }))
+    vi.mocked(fetchCandlesMock).mockResolvedValue(candles)
+
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'GBP_JPY',
+      direction: 'LONG',
+      zone: { lo: 216.6725, hi: 216.926 },
+      stop: 216.6225,
+      targets: [217.467, 218.2, 218.8],
+      confluenceScore: 3,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/reachab/i)
+
+    const listResult = await executeRecommendationTool('list_recommendations', {})
+    const { open } = JSON.parse(listResult.content)
+    expect(open).toHaveLength(0)
+  })
+
+  it('still logs a watch when the reachability candle fetch fails (data outage degrades, never blocks)', async () => {
+    const { executeRecommendationTool } = recommendations
+    vi.mocked(fetchCandlesMock).mockRejectedValue(new Error('OANDA 503'))
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'LONG',
+      zone: { lo: 1.1, hi: 1.101 },
+      stop: 1.098,
+      targets: [1.105],
+      confluenceScore: 3,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBeFalsy()
+    const record = JSON.parse(result.content)
+    expect(record.status).toBe('watching')
+    expect(record.events[0].note).toMatch(/reachability unchecked/)
   })
 
   it('persists across a fresh module load via the /tmp file (file-fallback works without REDIS_URL)', async () => {

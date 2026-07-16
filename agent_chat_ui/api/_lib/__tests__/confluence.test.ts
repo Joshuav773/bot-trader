@@ -122,3 +122,52 @@ describe('scanPairFromCandles — structure and session gates', () => {
     expect(result.reasons.some((r) => r.startsWith('STRUCTURE'))).toBe(true)
   })
 })
+
+// Bullish HH/HL structure builder with clean anchors and FLAT plateaus everywhere else — equal
+// highs/lows can never form a strict fractal, so no stray swings appear. Swing lows at idx 2
+// (1.300) and idx 12 (1.310, the HL and zone anchor); swing highs at idx 7 (1.340) and idx 17
+// (1.350, the HH). `tailLows` (idx 18+) controls whether the zone stays reachable.
+function bullishWithTail(tailLows: number[], tailOverrides: Record<number, Partial<Candle>> = {}): Candle[] {
+  const lows = [1.318, 1.318, 1.3, 1.318, 1.318, 1.318, 1.318, 1.318, 1.318, 1.318, 1.318, 1.318, 1.31, 1.318, 1.318, 1.318, 1.318, 1.318, ...tailLows]
+  return lows.map((low, i) => ({
+    time: `t${i}`,
+    complete: true,
+    volume: 100,
+    low,
+    high: i === 7 ? 1.34 : i === 17 ? 1.35 : 1.33,
+    open: i === 12 ? 1.3125 : low + 0.001,
+    close: i === 12 ? 1.3115 : low + 0.003,
+    ...tailOverrides[i],
+  }))
+}
+
+describe('scanPairFromCandles — zone reachability (the 2026-07-15 GBP/JPY fix)', () => {
+  it('hard-blocks a bullish setup whose zone is only reachable via a structure break', () => {
+    // Tail rallies away and never comes back down: every recent low sits above the zone top —
+    // mirrors the GBP/JPY morning scan (zone 84 pips below price, staged as "trade of the day").
+    const h4 = bullishWithTail([1.32, 1.321, 1.322, 1.323, 1.324, 1.325, 1.326])
+    const result = scanPairFromCandles('EUR_USD', h4, [], 1.3395, 'BEST', ['london'], undefined)
+    expect(result.structure).toBe('BULLISH')
+    expect(result.zoneBasis).toBe('confirmed')
+    expect(result.reasons.some((r) => r.startsWith('REACHABILITY'))).toBe(true)
+    expect(result.verdict).toBe('NO_TRADE')
+  })
+})
+
+describe('scanPairFromCandles — provisional zone (the 2026-07-15 EUR/USD freshness fix)', () => {
+  it('anchors the zone at a fresh sweep low the strict fractal cannot confirm yet, and labels the basis', () => {
+    // Flat 1.320 plateau, then a sweep to 1.315 two candles from the end with a bounce — the
+    // day's real demand base, invisible to the 5-bar fractal for another ~8 hours.
+    const h4 = bullishWithTail(
+      [1.32, 1.32, 1.32, 1.32, 1.32, 1.315, 1.319],
+      { 23: { open: 1.319, close: 1.317 } }, // idx 23 = the sweep candle's origin body
+    )
+    const result = scanPairFromCandles('EUR_USD', h4, [], 1.328, 'BEST', ['london'], undefined)
+    expect(result.structure).toBe('BULLISH')
+    expect(result.zoneBasis).toBe('provisional')
+    expect(result.zone!.lo).toBeCloseTo(1.315, 10)
+    expect(result.zone!.hi).toBeCloseTo(1.319, 10)
+    // The fresh zone is reachable (price just traded there) — no reachability block.
+    expect(result.reasons.some((r) => r.startsWith('REACHABILITY'))).toBe(false)
+  })
+})

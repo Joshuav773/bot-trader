@@ -34,6 +34,23 @@ Stack these at the SAME price zone:
 - 🔥 3+ boxes = high conviction
 - 💀 5 boxes = maximum conviction — full aggression
 
+#### ✅ Zone Reachability Gate (apply to EVERY zone before scoring)
+
+> Added 2026-07-15 after the GBP/JPY watch failure: a 3/5 zone 84 pips below price was staged as
+> "the trade of the day" when every low of the prior two days sat above the zone top — price could
+> only reach it by breaking the bullish structure the long depended on. The user caught it; the
+> checklist didn't. Now enforced in code (`checkZoneReachability` — the scanner hard-blocks it and
+> `log_recommendation` rejects unreachable watch zones), and required in reasoning:
+
+Before counting any zone as valid, answer explicitly: **"What does price have to do to GET to this zone?"**
+
+- Price drifts/pulls back naturally within the current trend → ✅ zone valid
+- Price must break a Higher Low to get there (long setup) → 🚫 ZONE INVALID
+- Price must break a Lower High to get there (short setup) → 🚫 ZONE INVALID
+- Price must violate the structure that defines the trade bias → 🚫 ZONE INVALID
+
+A zone is only valid if price can reach it WITHOUT first invalidating the structure that makes the setup directional. If price ever does break down to an "invalid" deep zone, that is a NEW situation with NEW (probably opposite-leaning) structure — re-scan from Step 1, don't recycle the old plan.
+
 #### Zone Quality Upgrades (apply before Step 3)
 | Signal | Adjustment |
 |---|---|
@@ -79,6 +96,18 @@ Stack these at the SAME price zone:
 | Macro used as primary direction reason | 🚫 NO TRADE |
 | News day: entering spike direction mid-correction (no confirmed higher-low / exhaustion) | 🚫 NO TRADE — see Three-Phase Framework in SESSION_PLAYBOOK |
 | Live order (`OANDA_TRADING_ENV=live`) with fewer than 20 closed recommendations, or with negative expectancy | 🚫 REFUSED IN CODE — `oanda_place_order` fails the call outright, not a prose reminder. Current record (2026-07-13): 0 wins in 6. Build practice-account history first; call `performance_report()` for the live number. |
+| Zone reachable only via structure break (see Zone Reachability Gate, Step 2) | 🚫 NO TRADE — enforced in code by the scanner and by `log_recommendation` for watch zones |
+| Naming an entry trigger ("if the candle closes above X, enter") before the gate has PASSed those exact parameters | 🚫 PROTOCOL VIOLATION — a conditional trigger IS a green-light (2026-07-15 lesson) |
+
+---
+
+## 🔒 Open Positions Are Managed by Structure, Not Re-Gated
+
+`validate_setup` judges NEW entries only. Once a position exists — whatever the gate would have said about the entry — the rules are:
+
+1. **Record it immediately** (`log_recommendation` with `fillPrice` if it was never logged; `update_recommendation` with `fillPrice` if it was). An open position with no record is how the 2026-07-15 EUR/USD chaos happened: no anchor, so every re-read started from zero and contradicted the last one.
+2. **One management plan**: stop at the structural invalidation level, targets at structure. State it once.
+3. **The plan changes only when a structural fact changes**: stop hit, target hit, opposing structure break on the entry timeframe, or imminent high-impact news. "The entry gate would have failed this" is NOT a structural fact — it's regret, and acting on it turned a winning trade into a scratched one on 2026-07-15.
 
 ---
 
