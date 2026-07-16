@@ -135,6 +135,15 @@ A mechanical second opinion the model can't out-talk — ports the fractal swing
 - **The PRZ ladder (`prz.ts`) and indicator/pattern library (`indicators.ts`) are built and tested but NOT enabled as entry types** — PRZ measured negative; the system prompt forbids presenting shallow-PRZ levels as enterable. They stay in the repo as measured-and-rejected (re-runnable via the compare script), not deleted, so the decision is reproducible.
 - The reversal path remains wired (its negative measurement is disclosed in the system prompt); demoting it is a product decision, not yet taken.
 
+#### Scheduled session-aware scan + signal journal + notifications (2026-07-16)
+
+Built after a gate-PASSing XAU/USD break-retest formed during NY (XAU_USD rates BEST there), expired unobserved between manual scans, and was found 2.5h later past its tradeable window — detection worked, delivery didn't exist.
+
+- `api/cron/scan.ts` + `vercel.json` cron (`*/30 * * * *`) — runs `runScheduledScan()` (`scheduled-scan.ts`): picks the scan universe via `sessionFavoredPairs()` (`trading-sessions.ts` — fitness matrix applied at scan time, AVOID pairs dropped, BEST first), scans, extracts notify-worthy signals (any fresh `breakRetest`; `AT_ZONE` only with a CLOSED passing rejection candle and score ≥ 2), dedupes against the journal (same pair+kind within 15 pips inside 6h — a 30-min cron would otherwise send ~6 copies of one setup), journals, and emails a digest. Auth: `CRON_SECRET` (Vercel cron convention) or `AGENT_CHAT_API_KEY` bearer; open only when neither env var exists.
+- `api/_lib/signals.ts` — the persistent signal journal (`bot-trader:signals`, rolling 500): every detected signal recorded whether or not anyone was watching, with the full setup verbatim — the backtest feed and notification audit trail. `get_recent_signals` tool (forex-trader only) lets the chat agent reconcile an email with its setup.
+- `api/_lib/notify.ts` — email via Resend's plain HTTP API, gated on `RESEND_API_KEY` + `ALERT_EMAIL_TO` (optional `ALERT_EMAIL_FROM`, defaults to Resend's onboarding sender). Unconfigured = explicit `{sent: false, reason}` recorded on the signal, never silent.
+- **Deployment reality**: the Vercel cron only fires on a real production deployment with env vars set — as of 2026-07-16 the Vercel project has NO env vars (the app runs via `vercel dev` locally), so until that changes the endpoint must be triggered manually/by an external scheduler (`curl -H "Authorization: Bearer $AGENT_CHAT_API_KEY" <host>/api/cron/scan`). Also verify the Vercel plan supports 30-min crons (Hobby historically limits cron frequency).
+
 #### Outcome tracking (`agent_chat_ui/api/_lib/evaluation.ts`)
 
 `evaluate_recommendation(id)` pulls real OANDA H1 candles between fill and now/close and computes MFE/MAE in pips and which of stop/T1 was touched first (a candle-order walk — a single candle whose range spans both is a real OHLC ambiguity, resolved conservatively toward "stop"), writing the result onto the recommendation record. `performance_report()` aggregates every closed recommendation into count, win rate, avg R, expectancy (in R — mathematically identical to avg R by construction, reported separately per convention), max drawdown (in R, peak-to-trough on the cumulative-R equity curve), and a breakdown by pair/session/confluence score. This replaces narrative weekly reviews.
@@ -200,6 +209,8 @@ If a conversation is already over the token cap when this lands, it self-heals o
 - `OANDA_PAPER_API_KEY`, `OANDA_PAPER_ACCOUNT_ID` — the **paper/practice** OANDA account, used for order placement and position tracking by default (`OANDA_TRADING_ENV=practice`).
 - `OANDA_TRADING_ENV` — `practice` (default) or `live`; selects which OANDA account `oanda_place_order`/`oanda_cancel_order`/`oanda_close_trade` and the account-state tools (`oanda_get_account_summary`/`open_trades`/`trade_history`) target. Defaults to practice so the forex agent never touches the real account unless this is explicitly set to `live` — mirrors the Alpaca paper-only guard.
 - `TRADINGVIEW_WEBHOOK_SECRET` — Shared secret expected in the JSON body of TradingView alert webhooks (`/api/webhooks/tradingview`). If unset, the endpoint accepts any payload — set it once you have a webhook configured.
+- `RESEND_API_KEY`, `ALERT_EMAIL_TO` — enable signal-notification emails from the scheduled scan (`notify.ts`); both required, otherwise sends are recorded as `{sent: false}` on the signal. `ALERT_EMAIL_FROM` optional (defaults to Resend's onboarding sender; set a verified domain sender for production).
+- `CRON_SECRET` — bearer token Vercel sends on cron invocations of `/api/cron/scan`; the endpoint also accepts `AGENT_CHAT_API_KEY` for manual triggers.
 
 ## Commands
 - `cd agent_chat_ui && npm run dev` — Vite dev server (frontend only, API routes won't work)

@@ -339,7 +339,7 @@ export const CONFLUENCE_TOOLS: Anthropic.Tool[] = [
   },
 ]
 
-const DEFAULT_PAIRS = ['GBP_USD', 'EUR_USD', 'GBP_JPY', 'EUR_JPY', 'USD_CHF', 'XAU_USD', 'USD_JPY', 'USD_CAD']
+export const DEFAULT_PAIRS = ['GBP_USD', 'EUR_USD', 'GBP_JPY', 'EUR_JPY', 'USD_CHF', 'XAU_USD', 'USD_JPY', 'USD_CAD']
 
 export interface ToolResult {
   content: string
