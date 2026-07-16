@@ -12,31 +12,181 @@ export interface SendResult {
   reason?: string
 }
 
-// Pure digest formatting — one email per scan tick, covering every new signal in it.
-export function formatSignalDigest(signals: StoredSignal[], now: Date): { subject: string; text: string } {
+function prettyPair(pair: string): string {
+  return pair.replace('_', '/')
+}
+
+const DIRECTION_STYLE: Record<'LONG' | 'SHORT', { label: string; color: string; bg: string; verb: string }> = {
+  LONG: { label: 'LONG', color: '#0a7a3d', bg: '#e6f7ee', verb: 'buy' },
+  SHORT: { label: 'SHORT', color: '#b3261e', bg: '#fdecea', verb: 'sell' },
+}
+
+const FITNESS_LABEL: Record<string, string> = {
+  BEST: '🔥 Best session for this pair right now',
+  OK: '🟡 Tradeable session, not peak',
+  AVOID: '⚠️ Weak session for this pair',
+}
+
+// Per-signal-kind guidance: what the detector already confirmed, what to verify before acting,
+// and the exact step order — the same discipline enforced in the system prompt (gate before
+// trigger, never chase a stale price), written out for a human reading on a phone.
+function signalGuidance(s: StoredSignal): { lookFor: string[]; steps: string[] } {
+  if (s.kind === 'break_retest') {
+    return {
+      lookFor: [
+        `A confirmed level break at ${s.level}, a retest, and a closing confirmation candle — already detected in code, not eyeballed.`,
+        'This decays fast: the tradeable window is roughly 3 hourly candles from confirmation. The longer you wait, the more likely the entry price below has already drifted.',
+      ],
+      steps: [
+        'Open the chat and ask to re-verify this signal — do not act on the numbers in this email alone.',
+        'The gate re-detects the setup from live candles independently. If price has moved too far from the entry below, it will FAIL on drift — that means the trade is gone, not that the alert was wrong.',
+        'If it PASSes, confirm there is no high-impact news in the next 30 minutes.',
+        'Only after you say "yes" / "place it" does an order get submitted — nothing executes automatically.',
+      ],
+    }
+  }
+  return {
+    lookFor: [
+      `Price sitting inside the ${s.pair} confluence zone with a closed H1 candle that already showed a valid rejection wick.`,
+      'This is a reversal-type setup — historically the weaker of the two entry types this system trades. Treat it as a candidate to verify, not a strong lean.',
+    ],
+    steps: [
+      'Open the chat and ask to re-verify this zone before doing anything — price may have already moved on.',
+      'Confirm the R:R still clears the required minimum once re-gated.',
+      'Check for news in the next 30 minutes to ~13 hours (the likely hold window).',
+      'Only after you say "yes" / "place it" does an order get submitted — nothing executes automatically.',
+    ],
+  }
+}
+
+function ticketRows(details: Record<string, unknown>): { label: string; value: string }[] {
+  const rows: { label: string; value: string }[] = []
+  if (typeof details.entry === 'number') rows.push({ label: 'Entry', value: String(details.entry) })
+  if (typeof details.stop === 'number') rows.push({ label: 'Stop', value: String(details.stop) })
+  const targets = details.targets
+  if (Array.isArray(targets) && targets.length) rows.push({ label: 'T1', value: String(targets[0]) })
+  if (Array.isArray(targets) && targets.length > 1) rows.push({ label: 'T2', value: String(targets[1]) })
+  return rows
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function signalCardHtml(s: StoredSignal, index: number): string {
+  const dir = DIRECTION_STYLE[s.direction]
+  const kindLabel = s.kind === 'break_retest' ? 'Break-Retest Continuation' : 'At-Zone Reversal'
+  const rows = ticketRows(s.details)
+  const { lookFor, steps } = signalGuidance(s)
+  const fitness = FITNESS_LABEL[s.sessionFitness] ?? s.sessionFitness
+
+  const ticketHtml = rows.length
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0;border-collapse:collapse;">
+        ${rows
+          .map(
+            (r) =>
+              `<tr>
+                <td style="padding:8px 12px;background:#f5f5f7;border:1px solid #e2e2e6;font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;color:#666;width:90px;">${escapeHtml(r.label)}</td>
+                <td style="padding:8px 12px;background:#fff;border:1px solid #e2e2e6;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;font-weight:600;color:#1a1a1a;">${escapeHtml(r.value)}</td>
+              </tr>`,
+          )
+          .join('')}
+      </table>`
+    : ''
+
+  return `
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:${index === 0 ? '0' : '28px'} 0 0;border:1px solid #e2e2e6;border-radius:10px;overflow:hidden;">
+    <tr>
+      <td style="background:${dir.bg};padding:16px 20px;border-bottom:3px solid ${dir.color};">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+          <td style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;">
+            <span style="display:inline-block;background:${dir.color};color:#fff;font-weight:700;font-size:12px;letter-spacing:.04em;padding:3px 9px;border-radius:5px;">${dir.label}</span>
+            <span style="font-size:20px;font-weight:700;color:#1a1a1a;margin-left:8px;">${escapeHtml(prettyPair(s.pair))}</span>
+          </td>
+          <td align="right" style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;color:#555;">${escapeHtml(kindLabel)}</td>
+        </tr></table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:20px;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#333;">
+        <p style="margin:0 0 4px;font-size:13px;color:#666;">${escapeHtml(fitness)} · ${escapeHtml(s.activeSessions.join(', '))}</p>
+        <p style="margin:0 0 16px;font-size:14px;line-height:1.5;">${escapeHtml(s.summary)}</p>
+
+        ${ticketHtml}
+
+        <p style="margin:20px 0 6px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:#444;">👀 What to look for</p>
+        <ul style="margin:0 0 16px;padding-left:20px;font-size:14px;line-height:1.6;color:#333;">
+          ${lookFor.map((l) => `<li style="margin-bottom:4px;">${escapeHtml(l)}</li>`).join('')}
+        </ul>
+
+        <p style="margin:0 0 6px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:#444;">✅ What to do, in order</p>
+        <ol style="margin:0;padding-left:20px;font-size:14px;line-height:1.6;color:#333;">
+          ${steps.map((st) => `<li style="margin-bottom:4px;">${escapeHtml(st)}</li>`).join('')}
+        </ol>
+      </td>
+    </tr>
+  </table>`
+}
+
+function signalCardText(s: StoredSignal): string {
+  const rows = ticketRows(s.details)
+  const { lookFor, steps } = signalGuidance(s)
+  const ticket = rows.length ? rows.map((r) => `${r.label} ${r.value}`).join(' | ') : ''
+  const kindLabel = s.kind === 'break_retest' ? 'break-retest' : 'at-zone reversal'
+  return (
+    `${prettyPair(s.pair)} ${s.direction} — ${kindLabel} (session fitness ${s.sessionFitness})\n` +
+    `${s.summary}\n` +
+    (ticket ? `Ticket: ${ticket}\n` : '') +
+    `\nWhat to look for:\n${lookFor.map((l) => `- ${l}`).join('\n')}\n` +
+    `\nWhat to do:\n${steps.map((st, i) => `${i + 1}. ${st}`).join('\n')}`
+  )
+}
+
+// Pure content builder — signals + timestamp in, subject/text/html out. Text is the plain-text
+// fallback every email client falls back to; html is the version most people actually see.
+export function formatSignalDigest(
+  signals: StoredSignal[],
+  now: Date,
+): { subject: string; text: string; html: string } {
   const headline =
     signals.length === 1
-      ? `${signals[0].pair} ${signals[0].direction} ${signals[0].kind === 'break_retest' ? 'break-retest' : 'at-zone rejection'}`
+      ? `${prettyPair(signals[0].pair)} ${signals[0].direction} ${signals[0].kind === 'break_retest' ? 'break-retest' : 'at-zone reversal'}`
       : `${signals.length} setups detected`
   const subject = `[bot-trader] ${headline}`
-  const lines = signals.map((s) => {
-    const d = s.details as { entry?: number; stop?: number; targets?: number[] }
-    const ticket =
-      d.entry !== undefined && d.stop !== undefined
-        ? ` | entry ${d.entry} stop ${d.stop}${Array.isArray(d.targets) && d.targets.length ? ` T1 ${d.targets[0]}` : ''}`
-        : ''
-    return `- ${s.pair} ${s.direction} ${s.kind} @ level ${s.level} (session fitness ${s.sessionFitness})${ticket}\n  ${s.summary}`
-  })
+  const when = dualTimeLabel(now)
+  const sessions = signals[0]?.activeSessions.join(', ') ?? ''
+
+  const disclaimer =
+    'These are code-detected signals, not orders — nothing executes without your explicit confirmation. ' +
+    'Break-retest setups decay within a few hours; verify freshness through the gate before entering. ' +
+    'The news calendar is best-effort and may have been unavailable at detection time.'
+
   const text =
-    `Detected ${dualTimeLabel(now)} during [${signals[0]?.activeSessions.join(', ') ?? ''}].\n\n` +
-    `${lines.join('\n\n')}\n\n` +
-    `These are code-detected signals, not orders. Break-retest setups decay fast (~3h freshness window) — ` +
-    `verify with the gate before entering, and check news: the calendar feed is best-effort and may have been unavailable at detection time.\n`
-  return { subject, text }
+    `Detected ${when} during [${sessions}].\n\n` +
+    signals.map(signalCardText).join('\n\n---\n\n') +
+    `\n\n${disclaimer}\n`
+
+  const html = `
+<div style="max-width:600px;margin:0 auto;padding:24px 16px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+    <td style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;">
+      <p style="margin:0 0 2px;font-size:12px;color:#888;text-transform:uppercase;letter-spacing:.06em;">Bot Trader — Signal Alert</p>
+      <p style="margin:0;font-size:14px;color:#555;">Detected ${escapeHtml(when)} during <strong>${escapeHtml(sessions)}</strong></p>
+    </td>
+  </tr></table>
+
+  ${signals.map((s, i) => signalCardHtml(s, i)).join('')}
+
+  <p style="margin:24px 0 0;padding:14px 16px;background:#fff8e6;border:1px solid #f0dca0;border-radius:8px;font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:12.5px;line-height:1.5;color:#6b5a1e;">
+    ⚠️ ${escapeHtml(disclaimer)}
+  </p>
+</div>`
+
+  return { subject, text, html }
 }
 
 export async function sendSignalEmail(
-  digest: { subject: string; text: string },
+  digest: { subject: string; text: string; html?: string },
   fetchImpl: typeof fetch = fetch,
 ): Promise<SendResult> {
   const apiKey = process.env.RESEND_API_KEY
@@ -49,7 +199,13 @@ export async function sendSignalEmail(
     const res = await fetchImpl('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to: [to], subject: digest.subject, text: digest.text }),
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject: digest.subject,
+        text: digest.text,
+        ...(digest.html ? { html: digest.html } : {}),
+      }),
     })
     if (!res.ok) {
       const body = await res.text()
