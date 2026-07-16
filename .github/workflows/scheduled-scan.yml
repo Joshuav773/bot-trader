@@ -1,0 +1,21 @@
+# The 30-minute signal-scan heartbeat (2026-07-16). Vercel's Hobby plan refuses sub-daily crons
+# at deploy time ("Hobby accounts are limited to daily cron jobs"), so the real cadence lives
+# here — GitHub Actions is free and already part of this repo's infrastructure. The Vercel-side
+# cron in vercel.json remains as a once-daily safety net; the signal journal's 6h dedupe makes
+# the overlap harmless. NOTE: GitHub schedules only activate once this file is on the default
+# branch, and firing can drift a few minutes past the half-hour — fine for a 30-min cadence.
+name: scheduled-scan
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger /api/cron/scan
+        run: |
+          curl -sS --fail-with-body -m 120 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ vars.SCAN_URL }}"
