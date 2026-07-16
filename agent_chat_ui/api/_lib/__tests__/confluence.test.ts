@@ -171,3 +171,32 @@ describe('scanPairFromCandles — provisional zone (the 2026-07-15 EUR/USD fresh
     expect(result.reasons.some((r) => r.startsWith('REACHABILITY'))).toBe(false)
   })
 })
+
+describe('scanPairFromCandles — break-retest continuation wiring (2026-07-16)', () => {
+  it('surfaces a fresh break-retest setup in the breakRetest field without touching the zone verdict', () => {
+    // H4: confirmed swing high at 1.35 (the level) + confirmed swing low at 1.335 (for the
+    // measured-move target); flat plateaus elsewhere.
+    const h4: Candle[] = Array.from({ length: 30 }, (_, i) => {
+      const base = { time: `t${i}`, complete: true, volume: 100 }
+      if (i === 15) return { ...base, open: 1.341, high: 1.35, low: 1.34, close: 1.342 }
+      if (i === 10) return { ...base, open: 1.336, high: 1.344, low: 1.335, close: 1.342 }
+      return { ...base, open: 1.341, high: 1.344, low: 1.34, close: 1.342 }
+    })
+    // H1: five candles below the level, a break close above it, a retest dip within tolerance,
+    // and a fresh engulfing confirmation at the end.
+    const mk = (o: number, h: number, l: number, c: number, i: number): Candle => ({ time: `u${i}`, open: o, high: h, low: l, close: c, complete: true, volume: 10 })
+    const h1: Candle[] = [
+      ...Array.from({ length: 5 }, (_, i) => mk(1.346, 1.349, 1.345, 1.348, i)),
+      mk(1.348, 1.3512, 1.3478, 1.351, 5),
+      mk(1.3508, 1.3512, 1.3495, 1.3502, 6),
+      mk(1.3502, 1.353, 1.3501, 1.3528, 7),
+    ]
+    const result = scanPairFromCandles('EUR_USD', h4, h1, 1.3528, 'BEST', ['london'], undefined)
+    expect(result.breakRetest).toBeDefined()
+    expect(result.breakRetest!.direction).toBe('LONG')
+    expect(result.breakRetest!.level).toBe(1.35)
+    expect(result.reasons.some((r) => r.startsWith('BREAK-RETEST'))).toBe(true)
+    // The continuation setup must never masquerade as a zone verdict.
+    expect(['NO_TRADE', 'SETUP_WATCH', 'MARKUP_ONLY', 'AT_ZONE']).toContain(result.verdict)
+  })
+})

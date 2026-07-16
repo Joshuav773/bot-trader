@@ -4,6 +4,7 @@ import { resolve } from 'path'
 import { createKvStore } from './kv-store.js'
 import { pips, rr, type Direction } from './trade-math.js'
 import { validateSetup } from './validate-setup.js'
+import { validateBreakRetest } from './validate-continuation.js'
 import { checkZoneReachability } from './swings.js'
 import { fetchCandles } from './oanda.js'
 import { dualTimeLabel } from './clock.js'
@@ -26,6 +27,9 @@ export interface TradeRecommendation {
   id: string
   pair: string
   direction: Direction
+  // Which gate this recommendation went through: 'reversal' (validate-setup.ts, the default) or
+  // 'break_retest' (validate-continuation.ts). Absent on records predating 2026-07-16.
+  entryType?: 'reversal' | 'break_retest'
   status: RecommendationStatus
   zone: { lo: number; hi: number }
   entry: number | null
@@ -125,7 +129,10 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
       'Persist a trade recommendation. REQUIRED before telling the user any setup is enterable — the record IS the ' +
       'ticket. Omit entry for a watch-only zone (status "watching"); set entry for an enterable-now setup (status ' +
       '"triggered"), which also requires structureClaim + rejectionCandleTime and runs the full validate_setup gate ' +
-      'server-side — a FAIL rejects the whole call. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
+      'server-side — a FAIL rejects the whole call. For a break-retest continuation setup (surfaced by ' +
+      'run_confluence_scan\'s breakRetest field), set entryType "break_retest" — the gate then independently ' +
+      're-detects the level-break/retest/confirmation from live candles instead of the zone checks, and rejects if ' +
+      'it cannot. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
       'the position is reality and must be recorded no matter what the gate thinks of it; the gate result is stored ' +
       'as advisory context (a FAILed gate on an open trade means "manage by structure", never "dump the position").',
     input_schema: {
@@ -140,6 +147,12 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
           description: 'The confluence zone this setup is anchored to.',
         },
         entry: { type: 'number', description: 'Recommended entry price. Omit for a watch-only zone not yet actionable.' },
+        entryType: {
+          type: 'string',
+          enum: ['reversal', 'break_retest'],
+          description:
+            'Which entry mechanism this is. "reversal" (default): pullback to a demand/supply zone — gated by validate_setup. "break_retest": level break -> retest -> confirmation continuation, from the scan\'s breakRetest field — gated by independent server-side re-detection. Use the detected setup\'s exact numbers.',
+        },
         fillPrice: {
           type: 'number',
           description:
@@ -271,6 +284,16 @@ export async function executeRecommendationTool(
         if (fillPrice !== null && !Number.isFinite(fillPrice)) {
           return { content: `Invalid fillPrice: ${input.fillPrice}`, is_error: true }
         }
+        const entryType = (input.entryType as 'reversal' | 'break_retest' | undefined) ?? 'reversal'
+        if (entryType !== 'reversal' && entryType !== 'break_retest') {
+          return { content: `Invalid entryType: ${input.entryType}. Must be "reversal" or "break_retest".`, is_error: true }
+        }
+        if (entryType === 'break_retest' && entry === null && fillPrice === null) {
+          return {
+            content: 'Recommendation rejected: a break_retest recommendation is an immediate continuation entry, not a watch zone — it requires entry (or fillPrice for an existing position).',
+            is_error: true,
+          }
+        }
 
         let rrToT1: number
         let codeVerdict = ''
@@ -318,6 +341,27 @@ export async function executeRecommendationTool(
             codeVerdict = 'UNVALIDATED (live fill recorded without structure claim)'
             gateNote = 'logged, user_filled without gate inputs'
           }
+        } else if (entry !== null && entryType === 'break_retest') {
+          // Break-retest continuation green-light: gated by independent server-side re-detection
+          // (validate-continuation.ts) instead of the zone checks — a zone-origin test would
+          // always reject a continuation entry, which by definition sits at a broken level, not
+          // at a base. Same reject-on-FAIL contract as the reversal gate.
+          const validation = await validateBreakRetest({
+            instrument: pair,
+            direction,
+            entry,
+            stop,
+            targets,
+          })
+          if (validation.verdict === 'FAIL') {
+            return {
+              content: `Recommendation rejected by the break-retest gate:\n${validation.failures.map((f) => `- ${f}`).join('\n')}`,
+              is_error: true,
+            }
+          }
+          rrToT1 = validation.computed.rrT1 ?? 0
+          codeVerdict = 'PASS'
+          gateNote = 'logged, triggered (break-retest gate PASS)'
         } else if (entry !== null) {
           // Actionable green-light: run the full code-enforced gate (validate_setup) internally.
           // A FAIL here rejects the whole log_recommendation call — nothing gets persisted, and
@@ -382,6 +426,7 @@ export async function executeRecommendationTool(
           id: newId(),
           pair,
           direction,
+          entryType,
           status: fillPrice !== null ? 'user_filled' : entry !== null ? 'triggered' : 'watching',
           zone,
           entry,
