@@ -6,6 +6,8 @@ import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, ty
 import { checkZoneChopDecay, checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
+import { findBosSetup, type BosSetup } from './bos.js'
+import { findXabcdPatterns, type HarmonicPattern } from './harmonics.js'
 
 // Mechanical confluence scanner — a second opinion the model can't out-talk. Ports the fractal
 // swing -> structure -> zone -> fib/trendline/wick-S-R -> rejection-candle pipeline prototyped
@@ -49,6 +51,14 @@ export interface PairScanResult {
   // Independent of the zone verdict above; enterable only via log_recommendation with
   // entryType "break_retest", which re-detects it server-side.
   breakRetest?: BreakRetestSetup
+  // Fresh BOS first-entry setup (bos.ts) — the third sanctioned entry type (2026-07-16 round-2
+  // shootout: +0.308R/159 trades, 66% win rate, the strongest aggregate measured). Enterable
+  // only via log_recommendation with entryType "bos" (validate-bos.ts re-detects server-side).
+  bosSetup?: BosSetup
+  // Harmonic XABCD pattern whose projected D zone contains current price (harmonics.ts).
+  // PROVISIONAL: measured +0.103R over only 51 trades — positive but too thin to gate an entry
+  // type on yet. Context only; never enterable on its own.
+  harmonicD?: HarmonicPattern
   nextHighImpactNews?: { inHours: number; currency: string; title: string }
   verdict: ScanVerdict
   reasons: string[]
@@ -165,6 +175,30 @@ export function scanPairFromCandles(
     base.reasons.push(
       `BREAK-RETEST: fresh ${br.direction} continuation setup at broken level ${br.level} (entry ${br.entry}, stop ${br.stop}, T1 ${br.targets[0]}) — enterable only via log_recommendation entryType "break_retest".`,
     )
+  }
+
+  // BOS first-entry detection (2026-07-16, +0.308R/159 backtested) — like break-retest, it
+  // derives its own direction (from the broken structure) and runs before the early-returns.
+  const closedH4 = h4.filter((c) => c.complete !== false)
+  const bos = findBosSetup(pair, closedH4)
+  if (bos) {
+    base.bosSetup = bos
+    base.reasons.push(
+      `BOS: fresh ${bos.direction} first-entry after structure break (entry ${bos.entry}, stop ${bos.stop}, T1 ${bos.targets[0]}) — enterable only via log_recommendation entryType "bos".`,
+    )
+  }
+
+  // Harmonic D-completion visibility (PROVISIONAL — +0.103R/51 trades, context only, not
+  // enterable): surfaced when current price sits inside a projected D zone.
+  for (const dir of ['LONG', 'SHORT'] as Direction[]) {
+    const pattern = findXabcdPatterns(pair, closedH4, dir).find((p) => mid >= p.dZone.lo && mid <= p.dZone.hi)
+    if (pattern) {
+      base.harmonicD = pattern
+      base.reasons.push(
+        `HARMONIC (provisional, not enterable): price inside ${pattern.name} ${dir} D-completion zone ${pattern.dZone.lo}-${pattern.dZone.hi} — context only, measured +0.103R over just 51 trades.`,
+      )
+      break
+    }
   }
 
   const swingHighs = findSwingHighs(h4)

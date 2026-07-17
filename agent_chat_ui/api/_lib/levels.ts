@@ -222,7 +222,7 @@ export interface LevelFactor {
 // the caller wants baked in, so no pair-aware tolerance is computed here; it's kept in the
 // signature so callers don't need a different call shape once this needs pair-specific behavior.
 export function levelFactorsNearZone(
-  pair: string,
+  _pair: string,
   zone: { lo: number; hi: number },
   inputs: { pivots?: WeeklyPivots; ichimokuBaseline?: number },
 ): LevelFactor[] {

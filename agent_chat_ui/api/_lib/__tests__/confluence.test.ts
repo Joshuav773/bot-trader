@@ -246,3 +246,35 @@ describe('scanPairFromCandles — chop-decay guard (the 2026-07-16 USD/JPY false
     expect(result.reasons.some((r) => r.startsWith('CHOP'))).toBe(false)
   })
 })
+
+describe('scanPairFromCandles — BOS first-entry wiring (2026-07-16 round-2)', () => {
+  it('surfaces a fresh BOS setup in the bosSetup field with its reason line', () => {
+    // Same fixture geometry as bos.test.ts / validate-bos.test.ts: HL at idx7 (1.105) broken by
+    // two full bearish closes (idx12/13), first counter-swing high at idx17 (fresh at length 20).
+    const anchors: Record<number, Partial<Candle>> = {
+      2: { open: 1.108, high: 1.115, low: 1.1, close: 1.11 },
+      7: { open: 1.11, high: 1.115, low: 1.105, close: 1.113 },
+      12: { open: 1.106, high: 1.1065, low: 1.101, close: 1.102 },
+      13: { open: 1.1015, high: 1.1018, low: 1.096, close: 1.098 },
+      17: { open: 1.122, high: 1.125, low: 1.118, close: 1.12 },
+    }
+    const h4: Candle[] = Array.from({ length: 20 }, (_, i) => {
+      const a = anchors[i]
+      return {
+        time: `t${i}`,
+        complete: true,
+        volume: 100,
+        high: a?.high ?? 1.12,
+        low: a?.low ?? 1.115,
+        open: a?.open ?? 1.117,
+        close: a?.close ?? 1.118,
+      }
+    })
+    const result = scanPairFromCandles('EUR_USD', h4, [], 1.119, 'BEST', ['london'], undefined)
+    expect(result.bosSetup).toBeDefined()
+    expect(result.bosSetup!.direction).toBe('SHORT')
+    expect(result.reasons.some((r) => r.startsWith('BOS:'))).toBe(true)
+    // BOS is not a zone verdict and must never masquerade as one.
+    expect(result.reasons.some((r) => r.startsWith('BOS:') && /entryType "bos"/.test(r))).toBe(true)
+  })
+})

@@ -125,6 +125,16 @@ A zone is only valid if price can reach it WITHOUT first invalidating the struct
 
 **AUD_JPY break-retest is the strongest single-pair result measured in this system so far** — worth real conviction. AUD_USD and NZD_USD break-retest both measured negative: disclosed in the prompt (same treatment as the GBP_USD caveat above), not disabled — consistent with the reversal path staying wired despite its own negative aggregate. Reversal samples on all three new pairs (4-12 closed trades) are too thin to conclude anything either way.
 
+### Round 2 (2026-07-16 PM): the full-context swarm, measured
+
+| Signal | Trades | Win% | Expectancy | Status |
+|---|---|---|---|---|
+| **BOS first-entry** (01 §7: two full closes through the HL/LH, then the first counter-swing) | 159 | 66.0% | **+0.308R** | ✅ **Enabled — third entry type** (`bosSetup` scan field, `entryType: "bos"`). T1 is the broken level itself: near target, high win rate, modest average win — present it that way. |
+| Harmonic D-completion (02 §5 XABCD) | 51 | 39.2% | +0.103R | 👁 PROVISIONAL — `harmonicD` scan field, context only, never enterable until the sample grows |
+| Reversal + engulfing confirmation (02 STEP 3's own wording) | 90 | 32.2% | **−0.149R** | ❌ Measured and REJECTED — the live gate stays wick-only; an engulfing at a zone is context, not confirmation |
+
+Also enforced in code as of 2026-07-16 (policy, not signals): the **session-discipline gate** (2 realized losses or 3 trades in a UTC day locks new entries — 04_PSYCHOLOGY's "stop for the day", now unarguable) and the **news-phase guard** (every entry gate FAILs during the impulse/correction phases after a high-impact release — this playbook's own three-phase framework, born from the 2026-07-02 NFP loss). Re-run `scripts/backtest-full.mts` to reproduce the round-2 numbers — never quote them from memory.
+
 ---
 
 ## ⚠️ Zone Chop-Decay Guard (added 2026-07-16)

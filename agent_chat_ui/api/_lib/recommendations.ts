@@ -5,6 +5,8 @@ import { createKvStore } from './kv-store.js'
 import { pips, rr, type Direction } from './trade-math.js'
 import { validateSetup } from './validate-setup.js'
 import { validateBreakRetest } from './validate-continuation.js'
+import { validateBos } from './validate-bos.js'
+import { disciplineGate } from './discipline.js'
 import { checkZoneReachability } from './swings.js'
 import { fetchCandles } from './oanda.js'
 import { dualTimeLabel } from './clock.js'
@@ -27,9 +29,10 @@ export interface TradeRecommendation {
   id: string
   pair: string
   direction: Direction
-  // Which gate this recommendation went through: 'reversal' (validate-setup.ts, the default) or
-  // 'break_retest' (validate-continuation.ts). Absent on records predating 2026-07-16.
-  entryType?: 'reversal' | 'break_retest'
+  // Which gate this recommendation went through: 'reversal' (validate-setup.ts, the default),
+  // 'break_retest' (validate-continuation.ts), or 'bos' (validate-bos.ts). Absent on records
+  // predating 2026-07-16.
+  entryType?: 'reversal' | 'break_retest' | 'bos'
   status: RecommendationStatus
   zone: { lo: number; hi: number }
   entry: number | null
@@ -149,9 +152,9 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
         entry: { type: 'number', description: 'Recommended entry price. Omit for a watch-only zone not yet actionable.' },
         entryType: {
           type: 'string',
-          enum: ['reversal', 'break_retest'],
+          enum: ['reversal', 'break_retest', 'bos'],
           description:
-            'Which entry mechanism this is. "reversal" (default): pullback to a demand/supply zone — gated by validate_setup. "break_retest": level break -> retest -> confirmation continuation, from the scan\'s breakRetest field — gated by independent server-side re-detection. Use the detected setup\'s exact numbers.',
+            'Which entry mechanism this is. "reversal" (default): pullback to a demand/supply zone — gated by validate_setup. "break_retest": level break -> retest -> confirmation continuation, from the scan\'s breakRetest field. "bos": first-entry after a break of structure, from the scan\'s bosSetup field. Both non-default types are gated by independent server-side re-detection — use the detected setup\'s exact numbers.',
         },
         fillPrice: {
           type: 'number',
@@ -284,14 +287,30 @@ export async function executeRecommendationTool(
         if (fillPrice !== null && !Number.isFinite(fillPrice)) {
           return { content: `Invalid fillPrice: ${input.fillPrice}`, is_error: true }
         }
-        const entryType = (input.entryType as 'reversal' | 'break_retest' | undefined) ?? 'reversal'
-        if (entryType !== 'reversal' && entryType !== 'break_retest') {
-          return { content: `Invalid entryType: ${input.entryType}. Must be "reversal" or "break_retest".`, is_error: true }
+        const entryType = (input.entryType as 'reversal' | 'break_retest' | 'bos' | undefined) ?? 'reversal'
+        if (entryType !== 'reversal' && entryType !== 'break_retest' && entryType !== 'bos') {
+          return { content: `Invalid entryType: ${input.entryType}. Must be "reversal", "break_retest", or "bos".`, is_error: true }
         }
-        if (entryType === 'break_retest' && entry === null && fillPrice === null) {
+        if (entryType !== 'reversal' && entry === null && fillPrice === null) {
           return {
-            content: 'Recommendation rejected: a break_retest recommendation is an immediate continuation entry, not a watch zone — it requires entry (or fillPrice for an existing position).',
+            content: `Recommendation rejected: a ${entryType} recommendation is an immediate entry signal, not a watch zone — it requires entry (or fillPrice for an existing position).`,
             is_error: true,
+          }
+        }
+
+        // Session-discipline gate (discipline.ts, 2026-07-16): "2 losses = stop for the day" and
+        // the 3-trades/day cap move from prose (04_PSYCHOLOGY / SESSION_PLAYBOOK) into code.
+        // Applies to NEW entries only — recording an already-filled position (fillPrice) is
+        // reality-tracking and must never be blocked, and staging a watch zone is not a trade.
+        if (entry !== null && fillPrice === null) {
+          const existing = await store.load()
+          const today = new Date().toISOString().slice(0, 10)
+          const openToday = existing.filter(
+            (r) => (r.status === 'triggered' || r.status === 'user_filled') && r.createdAt.slice(0, 10) === today,
+          ).length
+          const gate = disciplineGate(existing, new Date(), openToday)
+          if (gate.locked) {
+            return { content: `Recommendation rejected by the session-discipline gate: ${gate.reason}`, is_error: true }
           }
         }
 
@@ -341,6 +360,20 @@ export async function executeRecommendationTool(
             codeVerdict = 'UNVALIDATED (live fill recorded without structure claim)'
             gateNote = 'logged, user_filled without gate inputs'
           }
+        } else if (entry !== null && entryType === 'bos') {
+          // BOS first-entry green-light: gated by independent server-side re-detection
+          // (validate-bos.ts) — same reject-on-FAIL contract as the other gates. Zone checks
+          // don't apply: a BOS entry sits at a post-break counter-swing, not a demand/supply base.
+          const validation = await validateBos({ instrument: pair, direction, entry, stop, targets })
+          if (validation.verdict === 'FAIL') {
+            return {
+              content: `Recommendation rejected by the BOS gate:\n${validation.failures.map((f) => `- ${f}`).join('\n')}`,
+              is_error: true,
+            }
+          }
+          rrToT1 = validation.computed.rrT1 ?? 0
+          codeVerdict = 'PASS'
+          gateNote = 'logged, triggered (BOS gate PASS)'
         } else if (entry !== null && entryType === 'break_retest') {
           // Break-retest continuation green-light: gated by independent server-side re-detection
           // (validate-continuation.ts) instead of the zone checks — a zone-origin test would
