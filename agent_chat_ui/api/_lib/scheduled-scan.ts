@@ -57,6 +57,19 @@ export function extractSignals(results: PairScanResult[], now: Date): Omit<Store
         details: r.breakRetest as unknown as Record<string, unknown>,
       })
     }
+    if (r.bosSetup) {
+      out.push({
+        at: now.toISOString(),
+        pair: r.pair,
+        kind: 'bos',
+        direction: r.bosSetup.direction,
+        level: r.bosSetup.targets[0], // T1 = the broken structure level — the setup's anchor
+        summary: `BOS first-entry ${r.bosSetup.direction}: structure broke, first counter-swing confirmed. Gate it with entryType "bos" before any entry.`,
+        sessionFitness: r.sessionFitness,
+        activeSessions: r.activeSessions,
+        details: r.bosSetup as unknown as Record<string, unknown>,
+      })
+    }
     if (r.verdict === 'AT_ZONE' && r.rejectionCandle?.pass && r.direction && r.zone && r.score >= 2) {
       out.push({
         at: now.toISOString(),

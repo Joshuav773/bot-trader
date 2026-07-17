@@ -5,6 +5,8 @@ import { createKvStore } from './kv-store.js'
 import { pips, rr, type Direction } from './trade-math.js'
 import { validateSetup } from './validate-setup.js'
 import { validateBreakRetest } from './validate-continuation.js'
+import { validateBos } from './validate-bos.js'
+import { disciplineGate } from './discipline.js'
 import { checkZoneReachability } from './swings.js'
 import { fetchCandles } from './oanda.js'
 import { dualTimeLabel } from './clock.js'
@@ -27,9 +29,10 @@ export interface TradeRecommendation {
   id: string
   pair: string
   direction: Direction
-  // Which gate this recommendation went through: 'reversal' (validate-setup.ts, the default) or
-  // 'break_retest' (validate-continuation.ts). Absent on records predating 2026-07-16.
-  entryType?: 'reversal' | 'break_retest'
+  // Which gate this recommendation went through: 'reversal' (validate-setup.ts, the default),
+  // 'break_retest' (validate-continuation.ts), or 'bos' (validate-bos.ts). Absent on records
+  // predating 2026-07-16.
+  entryType?: 'reversal' | 'break_retest' | 'bos'
   status: RecommendationStatus
   zone: { lo: number; hi: number }
   entry: number | null
@@ -127,12 +130,11 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
     name: 'log_recommendation',
     description:
       'Persist a trade recommendation. REQUIRED before telling the user any setup is enterable — the record IS the ' +
-      'ticket. Omit entry for a watch-only zone (status "watching"); set entry for an enterable-now setup (status ' +
-      '"triggered"), which also requires structureClaim + rejectionCandleTime and runs the full validate_setup gate ' +
-      'server-side — a FAIL rejects the whole call. For a break-retest continuation setup (surfaced by ' +
-      'run_confluence_scan\'s breakRetest field), set entryType "break_retest" — the gate then independently ' +
-      're-detects the level-break/retest/confirmation from live candles instead of the zone checks, and rejects if ' +
-      'it cannot. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
+      'ticket. Omit entry for a watch-only zone (status "watching"). NEW ENTRIES: only entryType "bos" (primary — ' +
+      'the sole entry type with a measured post-cost edge, +0.219R) and "break_retest" (≈breakeven after real ' +
+      'costs — disclose that) can green-light; each is independently re-detected server-side and rejects on ' +
+      'mismatch. Reversal-type entries are DISABLED as of 2026-07-17 (measured negative in three independent ' +
+      'evaluations) — reversal zones may only be staged as watches. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
       'the position is reality and must be recorded no matter what the gate thinks of it; the gate result is stored ' +
       'as advisory context (a FAILed gate on an open trade means "manage by structure", never "dump the position").',
     input_schema: {
@@ -149,9 +151,9 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
         entry: { type: 'number', description: 'Recommended entry price. Omit for a watch-only zone not yet actionable.' },
         entryType: {
           type: 'string',
-          enum: ['reversal', 'break_retest'],
+          enum: ['reversal', 'break_retest', 'bos'],
           description:
-            'Which entry mechanism this is. "reversal" (default): pullback to a demand/supply zone — gated by validate_setup. "break_retest": level break -> retest -> confirmation continuation, from the scan\'s breakRetest field — gated by independent server-side re-detection. Use the detected setup\'s exact numbers.',
+            'Which entry mechanism this is. "reversal" (default): pullback to a demand/supply zone — gated by validate_setup. "break_retest": level break -> retest -> confirmation continuation, from the scan\'s breakRetest field. "bos": first-entry after a break of structure, from the scan\'s bosSetup field. Both non-default types are gated by independent server-side re-detection — use the detected setup\'s exact numbers.',
         },
         fillPrice: {
           type: 'number',
@@ -284,14 +286,45 @@ export async function executeRecommendationTool(
         if (fillPrice !== null && !Number.isFinite(fillPrice)) {
           return { content: `Invalid fillPrice: ${input.fillPrice}`, is_error: true }
         }
-        const entryType = (input.entryType as 'reversal' | 'break_retest' | undefined) ?? 'reversal'
-        if (entryType !== 'reversal' && entryType !== 'break_retest') {
-          return { content: `Invalid entryType: ${input.entryType}. Must be "reversal" or "break_retest".`, is_error: true }
+        const entryType = (input.entryType as 'reversal' | 'break_retest' | 'bos' | undefined) ?? 'reversal'
+        if (entryType !== 'reversal' && entryType !== 'break_retest' && entryType !== 'bos') {
+          return { content: `Invalid entryType: ${input.entryType}. Must be "reversal", "break_retest", or "bos".`, is_error: true }
         }
-        if (entryType === 'break_retest' && entry === null && fillPrice === null) {
+        if (entryType !== 'reversal' && entry === null && fillPrice === null) {
           return {
-            content: 'Recommendation rejected: a break_retest recommendation is an immediate continuation entry, not a watch zone — it requires entry (or fillPrice for an existing position).',
+            content: `Recommendation rejected: a ${entryType} recommendation is an immediate entry signal, not a watch zone — it requires entry (or fillPrice for an existing position).`,
             is_error: true,
+          }
+        }
+
+        // Reversal entry green-lights DISABLED (2026-07-17): the reversal entry type measured
+        // negative in three independent evaluations across two days — the original walk-forward
+        // (−0.496R/31), the post-timeframe-fix re-run, and the cost-corrected shootout
+        // (−0.458R/52, 23% win rate). Per the standing rule (nothing negative stays enterable),
+        // it can no longer be green-lit. Watch-only zone staging (entry omitted) and recording an
+        // already-executed position (fillPrice) are unaffected — this blocks NEW reversal entries
+        // only. validate_setup remains callable for analysis.
+        if (entryType === 'reversal' && entry !== null && fillPrice === null) {
+          return {
+            content:
+              'Recommendation rejected: reversal-type entry green-lights are disabled (measured negative in three independent evaluations, most recently −0.458R over 52 trades with real spread costs, 2026-07-17). Stage the zone as a watch (omit entry), or use entryType "bos" (+0.219R cost-corrected, the only entry type with a measured post-cost edge) / "break_retest" (≈breakeven after costs — flag that) for setups their detectors verify.',
+            is_error: true,
+          }
+        }
+
+        // Session-discipline gate (discipline.ts, 2026-07-16): "2 losses = stop for the day" and
+        // the 3-trades/day cap move from prose (04_PSYCHOLOGY / SESSION_PLAYBOOK) into code.
+        // Applies to NEW entries only — recording an already-filled position (fillPrice) is
+        // reality-tracking and must never be blocked, and staging a watch zone is not a trade.
+        if (entry !== null && fillPrice === null) {
+          const existing = await store.load()
+          const today = new Date().toISOString().slice(0, 10)
+          const openToday = existing.filter(
+            (r) => (r.status === 'triggered' || r.status === 'user_filled') && r.createdAt.slice(0, 10) === today,
+          ).length
+          const gate = disciplineGate(existing, new Date(), openToday)
+          if (gate.locked) {
+            return { content: `Recommendation rejected by the session-discipline gate: ${gate.reason}`, is_error: true }
           }
         }
 
@@ -341,6 +374,20 @@ export async function executeRecommendationTool(
             codeVerdict = 'UNVALIDATED (live fill recorded without structure claim)'
             gateNote = 'logged, user_filled without gate inputs'
           }
+        } else if (entry !== null && entryType === 'bos') {
+          // BOS first-entry green-light: gated by independent server-side re-detection
+          // (validate-bos.ts) — same reject-on-FAIL contract as the other gates. Zone checks
+          // don't apply: a BOS entry sits at a post-break counter-swing, not a demand/supply base.
+          const validation = await validateBos({ instrument: pair, direction, entry, stop, targets })
+          if (validation.verdict === 'FAIL') {
+            return {
+              content: `Recommendation rejected by the BOS gate:\n${validation.failures.map((f) => `- ${f}`).join('\n')}`,
+              is_error: true,
+            }
+          }
+          rrToT1 = validation.computed.rrT1 ?? 0
+          codeVerdict = 'PASS'
+          gateNote = 'logged, triggered (BOS gate PASS)'
         } else if (entry !== null && entryType === 'break_retest') {
           // Break-retest continuation green-light: gated by independent server-side re-detection
           // (validate-continuation.ts) instead of the zone checks — a zone-origin test would

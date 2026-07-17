@@ -1,9 +1,10 @@
 import type Anthropic from '@anthropic-ai/sdk'
-import { pips, rr, spreadPips as computeSpreadPips, type Direction } from './trade-math.js'
+import { pips, pipSize, rr, spreadPips as computeSpreadPips, typicalSpreadPips, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { checkZoneChopDecay, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, isDistributing } from './swings.js'
+import { newsPhaseGuard } from './news-phases.js'
 import { parseLabeledTime } from './clock.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
@@ -58,6 +59,13 @@ export function checkRR(
   stop: number,
   targets: number[],
   direction: Direction,
+  // When the instrument is provided, the floors are ALSO enforced on spread-adjusted NET reward
+  // (2026-07-17): the cost-corrected shootout's starkest finding was AUD_JPY BOS winning 64.3% of
+  // trades and still losing money -- small target ranges eaten by a 3-pip spread the gates never
+  // modeled. Gross R:R stays the reported number (it describes the market geometry); the net
+  // check is what stops a thin-target setup from green-lighting on arithmetic that ignores the
+  // broker. Optional so existing pure-math callers/tests are unaffected until they opt in.
+  instrument?: string,
 ): { rrValues: (number | null)[]; failures: string[] } {
   const failures: string[] = []
   const rrValues = targets.map((t) => {
@@ -80,6 +88,29 @@ export function checkRR(
       `rrLastTarget < 2.0 (computed ${lastRR === null ? 'invalid geometry' : lastRR.toFixed(3)}, required >= ${RR_LAST_TARGET_MIN.toFixed(1)}).`,
     )
   }
+
+  if (instrument && failures.length === 0) {
+    const spread = typicalSpreadPips(instrument)
+    const size = pipSize(instrument)
+    const riskPips = Math.abs(entry - stop) / size
+    const netRR = (t: number) => {
+      const rewardPips = Math.abs(t - entry) / size
+      return riskPips > 0 ? (rewardPips - spread) / riskPips : null
+    }
+    const netT1 = netRR(targets[0])
+    if (netT1 === null || netT1 < RR_T1_MIN) {
+      failures.push(
+        `NET rrT1 < 1.0 after ~${spread}-pip round-trip spread (computed ${netT1 === null ? 'invalid' : netT1.toFixed(3)}) -- the target is too thin to survive real transaction cost.`,
+      )
+    }
+    const netLast = netRR(targets[targets.length - 1])
+    if (netLast === null || netLast < RR_LAST_TARGET_MIN) {
+      failures.push(
+        `NET rrLastTarget < 2.0 after ~${spread}-pip round-trip spread (computed ${netLast === null ? 'invalid' : netLast.toFixed(3)}).`,
+      )
+    }
+  }
+
   return { rrValues, failures }
 }
 
@@ -256,7 +287,7 @@ export async function validateSetup(
   const warnings: string[] = []
 
   // 1. R:R
-  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction)
+  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction, instrument)
   failures.push(...rrFailures)
 
   // 2. Zone-factor score
@@ -335,13 +366,18 @@ export async function validateSetup(
   }
   const nextBest = sessionFitness !== 'BEST' ? nextBestSession(instrument, d.now) : undefined
 
-  // 6. News proximity
+  // 6. News proximity — upcoming events (checkNews: 30-min pre-event FAIL, hold-window WARN)
+  // plus the post-event three-phase guard (news-phases.ts, added 2026-07-16): entering during
+  // the IMPULSE or CORRECTION phase of a just-released high-impact event is the exact shape of
+  // the 2026-07-02 NFP loss ("the peak is NOT the finish").
   try {
     const currencies = instrument.split('_')
     const events = await d.fetchCalendar('this')
     const newsCheck = checkNews(events, currencies, d.now)
     failures.push(...newsCheck.failures)
     warnings.push(...newsCheck.warnings)
+    const phaseCheck = newsPhaseGuard(events, currencies, d.now)
+    if (phaseCheck.blocked && phaseCheck.reason) failures.push(`News-phase guard: ${phaseCheck.reason}`)
   } catch (err) {
     warnings.push(`Could not fetch the economic calendar -- news proximity unchecked: ${err instanceof Error ? err.message : String(err)}`)
   }

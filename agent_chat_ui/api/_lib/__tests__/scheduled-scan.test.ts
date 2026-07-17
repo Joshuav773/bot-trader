@@ -161,7 +161,8 @@ describe('formatSignalDigest / sendSignalEmail', () => {
   it('gives at_zone signals different (reversal-appropriate) guidance than break_retest', () => {
     const atZone: StoredSignal = { ...signal, kind: 'at_zone', pair: 'GBP_USD', summary: 'At-zone LONG.' }
     const { text } = formatSignalDigest([atZone], NY_ONLY)
-    expect(text).toContain('reversal-type setup')
+    expect(text).toContain('reversal-type zone alert')
+    expect(text).toContain('disabled')
     expect(text).not.toContain('decays fast')
   })
 

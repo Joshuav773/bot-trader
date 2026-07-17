@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { walkForward, type SignalFn } from '../backtest.js'
+import { typicalSpreadPips, walkForward, type SignalFn } from '../backtest.js'
 import type { OhlcCandle } from '../swings.js'
 
 // EUR_USD -> pipSize 0.0001 (trade-math.ts default), so 0.002 price distance = 20 pips throughout.
@@ -95,7 +95,7 @@ describe('walkForward — conservative both-touched exit resolution', () => {
       return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
     }
 
-    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal, spreadPips: 0 })
     expect(report.trades).toHaveLength(1)
     expect(report.trades[0].status).toBe('loss')
     expect(report.trades[0].exitPrice).toBe(1.098)
@@ -119,7 +119,7 @@ describe('walkForward — R accounting', () => {
       fired = true
       return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
     }
-    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal, spreadPips: 0 })
     expect(report.trades).toHaveLength(1)
     expect(report.trades[0].status).toBe('win')
     expect(report.trades[0].r).toBeCloseTo(2.0, 5)
@@ -143,7 +143,7 @@ describe('walkForward — R accounting', () => {
       fired = true
       return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
     }
-    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal, spreadPips: 0 })
     expect(report.trades[0].status).toBe('loss')
     expect(report.trades[0].r).toBeCloseTo(-1.0, 5)
     expect(report.trades[0].pips).toBeCloseTo(-20, 5)
@@ -165,7 +165,7 @@ describe('walkForward — R accounting', () => {
       fired = true
       return { direction: 'SHORT', entry: 1.1, stop: 1.102, target: 1.096 }
     }
-    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal, spreadPips: 0 })
     expect(report.trades[0].status).toBe('win')
     expect(report.trades[0].r).toBeCloseTo(2.0, 5) // 40 pip reward / 20 pip risk
     expect(report.trades[0].pips).toBeCloseTo(40, 5)
@@ -184,7 +184,7 @@ describe('walkForward — R accounting', () => {
       if (calls > 2) return undefined
       return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
     }
-    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal, spreadPips: 0 })
 
     expect(report.trades).toHaveLength(2)
     // Trade B's entryTime (an H4 step's own open time, not its close) is exactly h4[4] -- proof
@@ -199,6 +199,101 @@ describe('walkForward — R accounting', () => {
     expect(report.avgR).toBeCloseTo(0.5, 5) // (2.0 + -1.0) / 2
     expect(report.grossPips).toBeCloseTo(20, 5) // 40 - 20
     expect(report.maxDrawdownR).toBeCloseTo(1.0, 5) // cumulative R: 2.0 -> 1.0, peak 2.0, trough 1.0
+  })
+})
+
+describe('typicalSpreadPips — per-pair cost lookup (2026-07-17)', () => {
+  it('returns the documented estimate for known pairs', () => {
+    expect(typicalSpreadPips('EUR_USD')).toBe(1.0)
+    expect(typicalSpreadPips('gbp_jpy')).toBe(2.5) // case-insensitive
+    expect(typicalSpreadPips('XAU_USD')).toBe(3.0)
+  })
+
+  it('falls back to the conservative default for an unlisted pair', () => {
+    expect(typicalSpreadPips('USD_SEK')).toBe(2.0)
+  })
+})
+
+describe('walkForward — spread cost deduction (2026-07-17)', () => {
+  it('deducts the per-pair spread from a winning trade\'s realized pips/R, leaving the gross level and win status untouched', () => {
+    const h4 = buildH4(6)
+    const h1 = [
+      ...buildH1(17),
+      h1Candle(17, { open: 1.1, high: 1.101, low: 1.0995, close: 1.1005 }),
+      h1Candle(18, { open: 1.1005, high: 1.1045, low: 1.1, close: 1.104 }), // touches target only
+    ]
+    let fired = false
+    const signal: SignalFn = () => {
+      if (fired) return undefined
+      fired = true
+      return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
+    }
+    // EUR_USD typical spread = 1.0 pip -> net pips = 40 - 1.0 = 39; risk stays 20 pips (spread
+    // isn't applied to the stop distance, only to what you actually keep from the outcome).
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    expect(report.trades[0].status).toBe('win') // gross outcome unaffected by cost
+    expect(report.trades[0].exitPrice).toBe(1.104) // the real level touched, not cost-adjusted
+    expect(report.trades[0].costPips).toBeCloseTo(1.0, 5)
+    expect(report.trades[0].pips).toBeCloseTo(39, 5)
+    expect(report.trades[0].r).toBeCloseTo(1.95, 5) // 39 / 20
+  })
+
+  it('deducts spread from a losing trade too -- a round trip costs the spread regardless of outcome', () => {
+    const h4 = buildH4(6)
+    const h1 = [
+      ...buildH1(17),
+      h1Candle(17, { open: 1.1, high: 1.1005, low: 1.0995, close: 1.0998 }),
+      h1Candle(18, { open: 1.0998, high: 1.1, low: 1.0975, close: 1.098 }), // touches stop only
+    ]
+    let fired = false
+    const signal: SignalFn = () => {
+      if (fired) return undefined
+      fired = true
+      return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
+    }
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    expect(report.trades[0].status).toBe('loss')
+    expect(report.trades[0].costPips).toBeCloseTo(1.0, 5)
+    expect(report.trades[0].pips).toBeCloseTo(-21, 5) // -20 gross - 1.0 spread
+    expect(report.trades[0].r).toBeCloseTo(-1.05, 5) // -21 / 20
+  })
+
+  it('is overridable via opts.spreadPips, independent of the per-pair default', () => {
+    const h4 = buildH4(6)
+    const h1 = [
+      ...buildH1(17),
+      h1Candle(17, { open: 1.1, high: 1.101, low: 1.0995, close: 1.1005 }),
+      h1Candle(18, { open: 1.1005, high: 1.1045, low: 1.1, close: 1.104 }),
+    ]
+    let fired = false
+    const signal: SignalFn = () => {
+      if (fired) return undefined
+      fired = true
+      return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
+    }
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal, spreadPips: 5 })
+    expect(report.trades[0].costPips).toBeCloseTo(5, 5)
+    expect(report.trades[0].pips).toBeCloseTo(35, 5) // 40 - 5
+  })
+
+  it('a thin enough target can flip net-negative after cost even though the level was a real "win" touch', () => {
+    // Target only 0.5 pips away from entry -- smaller than EUR_USD's 1.0-pip typical spread, so
+    // even though price genuinely touched the target (status stays 'win', a signal-quality
+    // label), the trade nets a real loss once the round-trip cost is paid.
+    const h4 = buildH4(6)
+    const h1 = [
+      ...buildH1(17),
+      h1Candle(17, { open: 1.1, high: 1.10006, low: 1.0995, close: 1.09998 }), // touches target only
+    ]
+    let fired = false
+    const signal: SignalFn = () => {
+      if (fired) return undefined
+      fired = true
+      return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.10005 }
+    }
+    const report = walkForward(PAIR, h4, h1, { warmup: 3, signal })
+    expect(report.trades[0].status).toBe('win')
+    expect(report.trades[0].pips).toBeLessThan(0) // 0.5 gross - 1.0 spread = net loss despite the "win"
   })
 })
 
@@ -220,6 +315,7 @@ describe('walkForward — open-trade exclusion', () => {
     expect(report.trades[0].exitPrice).toBeNull()
     expect(report.trades[0].r).toBeNull()
     expect(report.trades[0].pips).toBeNull()
+    expect(report.trades[0].costPips).toBeNull()
 
     // Excluded from every stat -- report.trades still has the record, but count/wins/losses/avgR
     // all read as if it never happened.

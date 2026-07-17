@@ -1,6 +1,7 @@
 import { fetchCandles } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { checkNews, checkRR } from './validate-setup.js'
+import { newsPhaseGuard } from './news-phases.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
 import { activeSessions, isFridayCutoff, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { pipSize, type Direction } from './trade-math.js'
@@ -86,7 +87,7 @@ export async function validateBreakRetest(
   }
 
   // 2. R:R on the claimed numbers — same floors as the reversal gate (T1 >= 1:1, last >= 1:2).
-  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction)
+  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction, instrument)
   failures.push(...rrFailures)
 
   // 3. Session, Friday cutoff, news — identical policy to validate-setup.ts.
@@ -100,9 +101,14 @@ export async function validateBreakRetest(
   }
   try {
     const events = await d.fetchCalendar('this')
-    const newsCheck = checkNews(events, instrument.split('_'), d.now)
+    const currencies = instrument.split('_')
+    const newsCheck = checkNews(events, currencies, d.now)
     failures.push(...newsCheck.failures)
     warnings.push(...newsCheck.warnings)
+    // Post-event three-phase guard (news-phases.ts): a break-retest firing inside the impulse or
+    // correction of a fresh high-impact release is momentum noise, not structure.
+    const phaseCheck = newsPhaseGuard(events, currencies, d.now)
+    if (phaseCheck.blocked && phaseCheck.reason) failures.push(`News-phase guard: ${phaseCheck.reason}`)
   } catch (err) {
     warnings.push(`Could not fetch the economic calendar -- news proximity unchecked: ${err instanceof Error ? err.message : String(err)}`)
   }

@@ -172,24 +172,28 @@ describe('scanPairFromCandles — provisional zone (the 2026-07-15 EUR/USD fresh
   })
 })
 
-describe('scanPairFromCandles — break-retest continuation wiring (2026-07-16)', () => {
+describe('scanPairFromCandles — break-retest continuation wiring (2026-07-16, same-timeframe fix 2026-07-17)', () => {
   it('surfaces a fresh break-retest setup in the breakRetest field without touching the zone verdict', () => {
     // H4: confirmed swing high at 1.35 (the level) + confirmed swing low at 1.335 (for the
-    // measured-move target); flat plateaus elsewhere.
+    // measured-move target); the BREAK now lives here too (indices 28-29, outside the level's
+    // fractal-confirming window so it can't outrank it as "most recent") -- flat plateaus
+    // elsewhere. Mirrors validate-continuation.test.ts's fixture exactly.
     const h4: Candle[] = Array.from({ length: 30 }, (_, i) => {
       const base = { time: `t${i}`, complete: true, volume: 100 }
       if (i === 15) return { ...base, open: 1.341, high: 1.35, low: 1.34, close: 1.342 }
       if (i === 10) return { ...base, open: 1.336, high: 1.344, low: 1.335, close: 1.342 }
+      if (i === 28) return { ...base, open: 1.3495, high: 1.3505, low: 1.349, close: 1.3502 } // break candle 1
+      if (i === 29) return { ...base, open: 1.3502, high: 1.3515, low: 1.3498, close: 1.351 } // break candle 2
       return { ...base, open: 1.341, high: 1.344, low: 1.34, close: 1.342 }
     })
-    // H1: five candles below the level, a break close above it, a retest dip within tolerance,
-    // and a fresh engulfing confirmation at the end.
+    // H1: retest/confirmation only -- the break is H4-only now. First candle sits clear of the
+    // level (already-broken-out state); time filtering is skipped for bare "uN" labels so
+    // findRetest scans from index 0.
     const mk = (o: number, h: number, l: number, c: number, i: number): Candle => ({ time: `u${i}`, open: o, high: h, low: l, close: c, complete: true, volume: 10 })
     const h1: Candle[] = [
-      ...Array.from({ length: 5 }, (_, i) => mk(1.346, 1.349, 1.345, 1.348, i)),
-      mk(1.348, 1.3512, 1.3478, 1.351, 5),
-      mk(1.3508, 1.3512, 1.3495, 1.3502, 6),
-      mk(1.3502, 1.353, 1.3501, 1.3528, 7),
+      mk(1.351, 1.3515, 1.352, 1.3518, 0), // comfortably clear, outside retest tolerance
+      mk(1.3508, 1.3512, 1.3495, 1.3502, 1), // retest dip within tolerance
+      mk(1.3502, 1.353, 1.3501, 1.3528, 2), // engulfing confirmation
     ]
     const result = scanPairFromCandles('EUR_USD', h4, h1, 1.3528, 'BEST', ['london'], undefined)
     expect(result.breakRetest).toBeDefined()
@@ -244,5 +248,37 @@ describe('scanPairFromCandles — chop-decay guard (the 2026-07-16 USD/JPY false
     })
     const result = scanPairFromCandles('GBP_USD', h4, h1, 1.3397, 'BEST', ['london'], undefined)
     expect(result.reasons.some((r) => r.startsWith('CHOP'))).toBe(false)
+  })
+})
+
+describe('scanPairFromCandles — BOS first-entry wiring (2026-07-16 round-2)', () => {
+  it('surfaces a fresh BOS setup in the bosSetup field with its reason line', () => {
+    // Same fixture geometry as bos.test.ts / validate-bos.test.ts: HL at idx7 (1.105) broken by
+    // two full bearish closes (idx12/13), first counter-swing high at idx17 (fresh at length 20).
+    const anchors: Record<number, Partial<Candle>> = {
+      2: { open: 1.108, high: 1.115, low: 1.1, close: 1.11 },
+      7: { open: 1.11, high: 1.115, low: 1.105, close: 1.113 },
+      12: { open: 1.106, high: 1.1065, low: 1.101, close: 1.102 },
+      13: { open: 1.1015, high: 1.1018, low: 1.096, close: 1.098 },
+      17: { open: 1.122, high: 1.125, low: 1.118, close: 1.12 },
+    }
+    const h4: Candle[] = Array.from({ length: 20 }, (_, i) => {
+      const a = anchors[i]
+      return {
+        time: `t${i}`,
+        complete: true,
+        volume: 100,
+        high: a?.high ?? 1.12,
+        low: a?.low ?? 1.115,
+        open: a?.open ?? 1.117,
+        close: a?.close ?? 1.118,
+      }
+    })
+    const result = scanPairFromCandles('EUR_USD', h4, [], 1.119, 'BEST', ['london'], undefined)
+    expect(result.bosSetup).toBeDefined()
+    expect(result.bosSetup!.direction).toBe('SHORT')
+    expect(result.reasons.some((r) => r.startsWith('BOS:'))).toBe(true)
+    // BOS is not a zone verdict and must never masquerade as one.
+    expect(result.reasons.some((r) => r.startsWith('BOS:') && /entryType "bos"/.test(r))).toBe(true)
   })
 })

@@ -1,7 +1,7 @@
 import type { OhlcCandle } from './swings.js'
 import type { Candle as OandaCandle } from './oanda.js'
 import { scanPairFromCandles } from './confluence.js'
-import { pips, type Direction } from './trade-math.js'
+import { pips, typicalSpreadPips, type Direction } from './trade-math.js'
 
 // Walk-forward backtest engine. Replays history through a signal function (the mechanical
 // confluence scanner by default) and simulates the resulting trades mechanically against real
@@ -33,6 +33,10 @@ export interface WalkForwardOptions {
   // own H4 fetch count (150, in confluence.ts's scanPair / oanda.ts's fetch_live_price H4 leg).
   warmup?: number
   signal?: SignalFn
+  // Round-trip spread cost in pips, deducted from every trade's realized P&L (see
+  // typicalSpreadPips below for the default per-pair lookup). Override for sensitivity testing —
+  // e.g. spreadPips: 0 reproduces the old (2026-07-16/17) spread-free numbers for comparison.
+  spreadPips?: number
 }
 
 export interface SimTrade {
@@ -47,7 +51,16 @@ export interface SimTrade {
   status: 'win' | 'loss' | 'open'
   r: number | null
   pips: number | null
+  // Spread cost already subtracted from `pips`/`r` above -- kept separately so a trade record is
+  // auditable (gross pips = pips + costPips) rather than silently baking the deduction in.
+  costPips: number | null
 }
+
+// The per-pair cost model itself moved to trade-math.ts on 2026-07-17 (same day it was added
+// here) so the LIVE entry gates share the exact table without an import cycle -- a backtest that
+// pays spread while the live gates pretend it's free would just move the honesty gap around.
+// Re-exported so scripts/tests keep one import site.
+export { typicalSpreadPips }
 
 export interface BacktestReport {
   pair: string
@@ -149,6 +162,7 @@ function summarize(pair: string, trades: SimTrade[]): BacktestReport {
 export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], opts: WalkForwardOptions = {}): BacktestReport {
   const warmup = opts.warmup ?? DEFAULT_WARMUP
   const signal = opts.signal ?? defaultSignal(pair)
+  const spread = opts.spreadPips ?? typicalSpreadPips(pair)
   const trades: SimTrade[] = []
 
   let i = warmup
@@ -192,7 +206,17 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
     if (exit) {
       // Realized pips convention from trade-math.ts: a LONG's realized pips are
       // pips(instrument, entry, exit); a SHORT's are pips(instrument, exit, entry).
-      const realizedPips = sig.direction === 'LONG' ? pips(pair, sig.entry, exit.price) : pips(pair, exit.price, sig.entry)
+      const grossPips = sig.direction === 'LONG' ? pips(pair, sig.entry, exit.price) : pips(pair, exit.price, sig.entry)
+      // Spread cost (2026-07-17): a round trip always costs the spread regardless of direction or
+      // outcome -- you cross it once entering, once exiting, whether that exit is a win or a
+      // stop-out. Subtracted from realized pips/R, never from the raw stop/target LEVELS (those
+      // are real market prices the candle data actually touched -- the cost only affects what you
+      // net from having been filled, not whether the level was reached). `status` (win/loss) stays
+      // tied to which level was touched first: a signal-quality label, not a net-of-cost one -- a
+      // trade can show `status: 'win'` with `pips` still small or, in an extreme thin-target case,
+      // negative after cost. Both fields are kept, not merged, so this is auditable rather than
+      // silently baked in.
+      const netPips = grossPips - spread
       trades.push({
         pair,
         direction: sig.direction,
@@ -203,8 +227,9 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
         exitTime: exit.time,
         exitPrice: exit.price,
         status: exit.status,
-        r: riskPips > 0 ? realizedPips / riskPips : 0,
-        pips: realizedPips,
+        r: riskPips > 0 ? netPips / riskPips : 0,
+        pips: netPips,
+        costPips: spread,
       })
       // Skip signals while a trade is open: resume scanning only from the first H4 candle whose
       // own close comes after this trade's exit.
@@ -225,6 +250,7 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
         status: 'open',
         r: null,
         pips: null,
+        costPips: null,
       })
       break
     }

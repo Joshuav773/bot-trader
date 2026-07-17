@@ -9,27 +9,32 @@ function candle(o: number, h: number, l: number, c: number, i: number): Candle {
   return { time: `t${i}`, open: o, high: h, low: l, close: c, complete: true, volume: 100 }
 }
 
-// H4 set with one confirmed swing high at 1.35 and one confirmed swing low at 1.335 (needed by
-// computeTargets' measured-move projection); flat plateaus everywhere else — equal highs/lows
-// can't form stray fractals — and closes that never breach the level on H4.
+// H4 set: a confirmed swing low at index 10 (1.335, for computeTargets' measured-move projection)
+// and a confirmed swing high (the LEVEL) at index 15 (1.35), same as before the 2026-07-17
+// same-timeframe fix. The BREAK now lives here too (was H1-only pre-fix): indices 28-29 -- the
+// last two of a 30-length array, deliberately outside findSwingHighs' confirmable range (a
+// candidate needs `lookaround`=2 full candles after it to be evaluated) -- carry two consecutive
+// closes above 1.35, so they can never register as a new, even-higher swing that would silently
+// outrank index 15 as "the most recent" level.
 function h4Fixture(): Candle[] {
-  return Array.from({ length: 30 }, (_, i) =>
-    i === 15
-      ? candle(1.341, 1.35, 1.34, 1.342, i)
-      : i === 10
-        ? candle(1.336, 1.344, 1.335, 1.342, i)
-        : candle(1.341, 1.344, 1.34, 1.342, i),
-  )
+  return Array.from({ length: 30 }, (_, i) => {
+    if (i === 10) return candle(1.336, 1.344, 1.335, 1.342, i)
+    if (i === 15) return candle(1.341, 1.35, 1.34, 1.342, i)
+    if (i === 28) return candle(1.3495, 1.3505, 1.349, 1.3502, i) // break candle 1: close > 1.35
+    if (i === 29) return candle(1.3502, 1.3515, 1.3498, 1.351, i) // break candle 2: close > 1.35
+    return candle(1.341, 1.344, 1.34, 1.342, i)
+  })
 }
 
-// H1 tape: five candles below the 1.35 level, an H1 break close above it, a retest dip to
-// within tolerance, and an engulfing confirmation candle at the very end (fresh).
+// H1 tape: the retest/confirmation sequence only (the break is H4-only now). Time filtering is
+// skipped for these bare "tN" labels (unparseable), so findRetest scans from index 0 -- the first
+// candle must therefore already sit clear of the level (representing "already broken out"), not
+// below it, or it would immediately register as a failed break.
 function h1Fixture(): Candle[] {
-  const pre = Array.from({ length: 5 }, (_, i) => candle(1.346, 1.349, 1.345, 1.348, i))
-  const breakCandle = candle(1.348, 1.3512, 1.3478, 1.351, 5)
-  const retest = candle(1.3508, 1.3512, 1.3495, 1.3502, 6)
-  const confirmation = candle(1.3502, 1.353, 1.3501, 1.3528, 7)
-  return [...pre, breakCandle, retest, confirmation]
+  const aboveLevel = candle(1.351, 1.3515, 1.352, 1.3518, 0) // comfortably clear, outside retest tolerance
+  const retest = candle(1.3508, 1.3512, 1.3495, 1.3502, 1) // dips to within tolerance of 1.35
+  const confirmation = candle(1.3502, 1.353, 1.3501, 1.3528, 2) // engulfs the retest candle, closes above level
+  return [aboveLevel, retest, confirmation]
 }
 
 function deps(overrides: Partial<{ h4: Candle[]; h1: Candle[] }> = {}) {
@@ -61,6 +66,23 @@ describe('validateBreakRetest — the break-retest continuation gate', () => {
     const result = await validateBreakRetest(
       { instrument: 'EUR_USD', direction: 'LONG', entry: 1.3528, stop: 1.349, targets: [1.357, 1.361] },
       deps({ h1: flatH1 }),
+    )
+    expect(result.verdict).toBe('FAIL')
+    expect(result.failures.join(' ')).toMatch(/No fresh break-retest setup detected server-side/)
+  })
+
+  it('FAILs when no H4-confirmed break exists, even if the H1 tape looks break-like', async () => {
+    // 2026-07-17 same-timeframe regression guard: a single H1-shaped "break" against an
+    // unbroken H4 level must not pass -- this is the exact bug the fix closes (the 2026-07-17
+    // EUR/USD reversal traced back to exactly this gap).
+    const unbrokenH4 = Array.from({ length: 30 }, (_, i) => {
+      if (i === 10) return candle(1.336, 1.344, 1.335, 1.342, i)
+      if (i === 15) return candle(1.341, 1.35, 1.34, 1.342, i)
+      return candle(1.341, 1.344, 1.34, 1.342, i) // no break candles at all
+    })
+    const result = await validateBreakRetest(
+      { instrument: 'EUR_USD', direction: 'LONG', entry: 1.3528, stop: 1.349, targets: [1.357, 1.361] },
+      deps({ h4: unbrokenH4 }),
     )
     expect(result.verdict).toBe('FAIL')
     expect(result.failures.join(' ')).toMatch(/No fresh break-retest setup detected server-side/)

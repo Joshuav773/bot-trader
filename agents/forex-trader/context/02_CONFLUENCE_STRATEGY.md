@@ -112,6 +112,42 @@ A zone is only valid if price can reach it WITHOUT first invalidating the struct
 
 +0.151R over 212 trades is promising, not proven (~1.5 standard errors from zero, one year, one regime). Re-run `scripts/backtest-compare.mts` to reproduce these numbers — never quote them from memory.
 
+### Scan universe expansion (2026-07-16): Sydney/Tokyo pairs
+
+`DEFAULT_PAIRS` grew from 8 to 11 (`AUD_USD`, `AUD_JPY`, `NZD_USD` added) — these are the pairs the session fitness matrix already rated BEST for Sydney/Tokyo, just never scanned. A 3-agent parallel backtest (one pair each, identical `walkForward` methodology) preceded the addition:
+
+| Pair | Entry | Trades | Win% | Expectancy | Max DD |
+|---|---|---|---|---|---|
+| AUD_USD | break_retest | 31 | 25.8% | **−0.030R** | 7.16R |
+| AUD_JPY | break_retest | 23 | 43.5% | **+0.570R** | 3.92R |
+| NZD_USD | break_retest | 25 | 32.0% | **−0.168R** | 11.96R |
+| AUD_USD / AUD_JPY / NZD_USD | reversal | 5 / 12 / 4 | — | mixed, thin | — |
+
+**AUD_JPY break-retest is the strongest single-pair result measured in this system so far** — worth real conviction. AUD_USD and NZD_USD break-retest both measured negative: disclosed in the prompt (same treatment as the GBP_USD caveat above), not disabled — consistent with the reversal path staying wired despite its own negative aggregate. Reversal samples on all three new pairs (4-12 closed trades) are too thin to conclude anything either way.
+
+### Round 2 (2026-07-16 PM): the full-context swarm, measured
+
+| Signal | Trades | Win% | Expectancy | Status |
+|---|---|---|---|---|
+| **BOS first-entry** (01 §7: two full closes through the HL/LH, then the first counter-swing) | 159 | 66.0% | **+0.308R** | ✅ **Enabled — third entry type** (`bosSetup` scan field, `entryType: "bos"`). T1 is the broken level itself: near target, high win rate, modest average win — present it that way. |
+| Harmonic D-completion (02 §5 XABCD) | 51 | 39.2% | +0.103R | 👁 PROVISIONAL — `harmonicD` scan field, context only, never enterable until the sample grows |
+| Reversal + engulfing confirmation (02 STEP 3's own wording) | 90 | 32.2% | **−0.149R** | ❌ Measured and REJECTED — the live gate stays wick-only; an engulfing at a zone is context, not confirmation |
+
+### Round 3 (2026-07-17): transaction costs modeled — the current authoritative numbers
+
+The backtest engine had modeled trading as FREE until 2026-07-17 — zero spread anywhere in the measurement or the live gates. Cost-corrected (realistic per-pair round-trip spread deducted from every trade), the hierarchy is:
+
+| Entry type | Trades | Win% | Net expectancy | Status |
+|---|---|---|---|---|
+| **BOS first-entry** | 160 | 66.3% | **+0.219R** | ✅ **PRIMARY — the only entry type with a measured post-cost edge** |
+| Break-retest (H4-confirmed, post same-timeframe fix) | 177 | 37.9% | **−0.022R** | ⚠️ Demoted — gate-able but ≈breakeven after costs; always disclose this number |
+| Reversal (zone + rejection candle) | 52 | 23.1% | **−0.458R** | ❌ **Entry path DISABLED in code** (third consecutive negative measurement); zones may be staged as watches only |
+| Harmonic D | 51 | 39.2% | +0.028R | 👁 Context only, unchanged |
+
+Also enforced since 2026-07-17: **all entry gates check NET R:R** — reward minus the pair's typical spread must still clear the 1:1/1:2 floors (the fix for AUD/JPY BOS winning 64% of trades and still losing money to a 3-pip spread on small ranges). And the break-retest detector's structural break is now confirmed on **two full H4 closes** (the same-timeframe rule from the source material), not a single H1 close. Re-run `scripts/backtest-full.mts` / `scripts/backtest-compare.mts` to reproduce — never quote numbers from memory, and never quote the pre-cost (2026-07-16) figures as current.
+
+Also enforced in code as of 2026-07-16 (policy, not signals): the **session-discipline gate** (2 realized losses or 3 trades in a UTC day locks new entries — 04_PSYCHOLOGY's "stop for the day", now unarguable) and the **news-phase guard** (every entry gate FAILs during the impulse/correction phases after a high-impact release — this playbook's own three-phase framework, born from the 2026-07-02 NFP loss). Re-run `scripts/backtest-full.mts` to reproduce the round-2 numbers — never quote them from memory.
+
 ---
 
 ## ⚠️ Zone Chop-Decay Guard (added 2026-07-16)
