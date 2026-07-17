@@ -73,7 +73,10 @@ export function createKvStore<T>(opts: {
       if (useRedis) {
         const client = await redisClient()
         const raw = await client.get(redisKey)
-        if (!raw) return empty
+        // RedisClientType's bare (ungenerified) form widens GET's reply type to `string | {}` --
+        // a real Redis GET can only ever return a string or null, so this is a type-checker
+        // artifact, not a runtime possibility. Narrow explicitly rather than casting past it.
+        if (!raw || typeof raw !== 'string') return empty
         try {
           return JSON.parse(raw) as T
         } catch {

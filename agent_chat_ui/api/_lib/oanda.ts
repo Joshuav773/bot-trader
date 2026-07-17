@@ -147,7 +147,10 @@ async function loadAlerts(): Promise<PriceAlert[]> {
   if (useAlertRedis) {
     const client = await alertRedisClient()
     const raw = await client.get(ALERTS_REDIS_KEY)
-    if (!raw) return []
+    // RedisClientType's bare (ungenerified) form widens GET's reply type to `string | {}` --
+    // a real Redis GET can only ever return a string or null, so this is a type-checker
+    // artifact, not a runtime possibility. Narrow explicitly rather than casting past it.
+    if (!raw || typeof raw !== 'string') return []
     try { return JSON.parse(raw) as PriceAlert[] } catch { return [] }
   }
   return readAlertsFile()

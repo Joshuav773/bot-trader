@@ -215,7 +215,7 @@ If a conversation is already over the token cap when this lands, it self-heals o
 ## Commands
 - `cd agent_chat_ui && npm run dev` — Vite dev server (frontend only, API routes won't work)
 - `cd agent_chat_ui && npx vercel dev` — Full dev server (frontend + API routes) ⭐ use this for testing
-- `cd agent_chat_ui && npm run build` — Production build
+- `cd agent_chat_ui && npm run build` — Production build (`tsc -b && vite build`). As of 2026-07-16, `tsc -b` typechecks `api/` too (`tsconfig.api.json`, referenced from the root `tsconfig.json` alongside `tsconfig.app.json`/`tsconfig.node.json`) — previously only `src/` and `vite.config.ts` were covered, so real type errors in serverless functions (found via Vercel's own build-time check, never ours) shipped silently. `tsc -b && vite build` short-circuits on a `tsc` failure, so a broken `api/` file now fails the build before Vite even runs.
 - `cd agent_chat_ui && npm run lint` — ESLint
 - `cd agent_chat_ui && npm test` — Vitest, covering `api/_lib/**/*.test.ts` (backend logic only — trade math, recommendation store, etc.)
 
