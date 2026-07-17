@@ -1,0 +1,204 @@
+// Break of Structure (BOS) detection + first-entry-after-BOS — pure functions, no I/O.
+//
+// Source: agents/forex-trader/context/01_FUNDAMENTALS.md §7 "Market Structure":
+//   "Uptrend breaks: two bearish candles fully close below a Higher Low.
+//    Downtrend breaks: two bullish candles fully close above a Lower High.
+//    Partial closes do NOT count."
+//   "First entry after BOS:
+//    Uptrend -> Downtrend: BOS confirmed -> first entry = first Lower High after BOS.
+//    Downtrend -> Uptrend: BOS confirmed -> first entry = first Higher Low after BOS."
+//
+// The doc defines the structural rule (which swing breaks, and which swing is the first entry)
+// but says nothing about entry/stop/target arithmetic -- that part is this module's own design,
+// built to the same shape as continuation.ts's BreakRetestSetup so a caller/backtest harness can
+// treat a BosSetup the same way (see backtest.ts's SignalFn: {direction, entry, stop, target}).
+//
+// Reuses findSwingHighs/findSwingLows from ./swings.js for all fractal detection -- never
+// reimplemented, same rule continuation.ts and confluence.ts follow.
+
+import { pipSize, type Direction } from './trade-math.js'
+import { findSwingHighs, findSwingLows, type OhlcCandle, type SwingPoint } from './swings.js'
+
+export interface BosEvent {
+  brokenDirection: 'UPTREND' | 'DOWNTREND'
+  newDirection: Direction
+  level: number
+  levelTime: string
+  breakCandleTimes: [string, string]
+}
+
+export interface BosSetup {
+  direction: Direction
+  entry: number
+  stop: number
+  targets: [number, number]
+  entrySwing: SwingPoint
+}
+
+// STALENESS (detectBos): the doc doesn't give a numeric bound for "the break already ran too far
+// to be a live entry" -- this is this module's own operationalization, chosen as a simple,
+// deterministic bar-count proxy (30 completed H4 candles = 5 trading days) rather than a
+// distance-based "moved more than the original leg away" check, which would need a second
+// reference point (the pre-break swing) this module doesn't otherwise track. 30 mirrors the order
+// of magnitude of continuation.ts's/confluence.ts's own freshness windows scaled up for a
+// structural (not tactical) event -- a BOS is a slower, higher-timeframe signal than a
+// break-retest, so it gets a longer, not identical, staleness bound.
+const STALE_BOS_BARS = 30
+
+// FRESHNESS (findFirstEntryAfterBos): same FRESHNESS_WINDOW convention as continuation.ts --
+// this is a live-entry signal, not a history report, so the entry swing must be one of the last 3
+// completed candles.
+const ENTRY_FRESHNESS_WINDOW = 3
+
+// Same 5-pip stop-buffer convention as continuation.ts's STOP_BUFFER_PIPS / confluence.ts's
+// zone-edge stop.
+const STOP_BUFFER_PIPS = 5
+
+// The most recent Higher Low: walking backward through confirmed swing lows, the first one whose
+// price exceeds the swing low immediately before it. A plain "most recent swing low" isn't
+// enough -- the doc's structural break is specifically of a *Higher* Low (an uptrend low), not
+// just any low.
+function mostRecentHigherLow(lows: SwingPoint[]): SwingPoint | undefined {
+  for (let i = lows.length - 1; i >= 1; i--) {
+    if (lows[i].price > lows[i - 1].price) return lows[i]
+  }
+  return undefined
+}
+
+// Mirror: the most recent Lower High.
+function mostRecentLowerHigh(highs: SwingPoint[]): SwingPoint | undefined {
+  for (let i = highs.length - 1; i >= 1; i--) {
+    if (highs[i].price < highs[i - 1].price) return highs[i]
+  }
+  return undefined
+}
+
+// Scans forward from `fromIndex` for the first pair of CONSECUTIVE candles that are both bearish
+// (close < open) and both fully close below `level` (uptrend break), or both bullish and both
+// fully close above `level` (downtrend break, `bearish = false`). "Fully close below/above" is
+// the doc's "partial closes do NOT count" -- a wick piercing the level without the close following
+// does not count, and this only ever looks at .close, never .low/.high.
+function findConsecutiveBreak(
+  candles: OhlcCandle[],
+  fromIndex: number,
+  level: number,
+  bearish: boolean,
+): [number, number] | undefined {
+  for (let i = fromIndex; i < candles.length - 1; i++) {
+    const a = candles[i]
+    const b = candles[i + 1]
+    const aOk = bearish ? a.close < a.open && a.close < level : a.close > a.open && a.close > level
+    const bOk = bearish ? b.close < b.open && b.close < level : b.close > b.open && b.close > level
+    if (aOk && bOk) return [i, i + 1]
+  }
+  return undefined
+}
+
+// Detects a Break of Structure from H4 candles. Checks the uptrend-break (-> SHORT) case first;
+// if that doesn't produce a fresh BOS, checks the downtrend-break (-> LONG) case. This is an
+// arbitrary-but-deterministic tie-break for the pathological case where a synthetic/edge candle
+// set satisfies both conditions at once -- same convention as continuation.ts's findBreakRetest
+// (LONG checked before SHORT).
+export function detectBos(h4Candles: OhlcCandle[]): BosEvent | undefined {
+  const lows = findSwingLows(h4Candles)
+  const hl = mostRecentHigherLow(lows)
+  if (hl) {
+    const brk = findConsecutiveBreak(h4Candles, hl.index + 1, hl.price, true)
+    if (brk) {
+      const [, i2] = brk
+      const age = h4Candles.length - 1 - i2
+      if (age <= STALE_BOS_BARS) {
+        return {
+          brokenDirection: 'UPTREND',
+          newDirection: 'SHORT',
+          level: hl.price,
+          levelTime: hl.time,
+          breakCandleTimes: [h4Candles[brk[0]].time, h4Candles[i2].time],
+        }
+      }
+    }
+  }
+
+  const highs = findSwingHighs(h4Candles)
+  const lh = mostRecentLowerHigh(highs)
+  if (lh) {
+    const brk = findConsecutiveBreak(h4Candles, lh.index + 1, lh.price, false)
+    if (brk) {
+      const [, i2] = brk
+      const age = h4Candles.length - 1 - i2
+      if (age <= STALE_BOS_BARS) {
+        return {
+          brokenDirection: 'DOWNTREND',
+          newDirection: 'LONG',
+          level: lh.price,
+          levelTime: lh.time,
+          breakCandleTimes: [h4Candles[brk[0]].time, h4Candles[i2].time],
+        }
+      }
+    }
+  }
+
+  return undefined
+}
+
+// First entry after a confirmed BOS: the first fractal swing (high for a SHORT/uptrend-break,
+// low for a LONG/downtrend-break) confirmed after the second break candle.
+//
+// DESIGN CHOICE beyond the doc's literal text: the doc only says "first entry = first Lower High
+// after BOS" (mirrored) -- it does not further qualify the Lower High's price relative to the
+// broken level, and this implementation does NOT add one. An earlier draft of this task's brief
+// suggested constraining the entry swing to sit on the *far* side of the level from price (e.g.
+// "below the broken HL level" for the SHORT case) -- verified by hand with concrete numbers, that
+// constraint is incompatible with the target formula below: if the entry swing is on the far side
+// of the level from where price is heading, "the BOS level itself" as a first target sits on the
+// *wrong* side of entry (worse than the stop, not a profit target). The geometry only works, and
+// only plugs cleanly into a backtest harness the way BreakRetestSetup does, when the entry swing
+// is a genuine retest-and-reject of the just-broken level from its new side (the swing forms
+// *between* the level and the stop) -- so this function takes the first confirmed swing after the
+// break with no additional price-vs-level filter, and relies on the geometry guard below to reject
+// any case where that doesn't hold up as a same-direction setup.
+export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, pair: string): BosSetup | undefined {
+  const breakEndIndex = h4Candles.findIndex((c) => c.time === bos.breakCandleTimes[1])
+  if (breakEndIndex === -1) return undefined // bos wasn't produced from (a prefix of) this candle set
+
+  const direction = bos.newDirection
+  const swings = direction === 'SHORT' ? findSwingHighs(h4Candles) : findSwingLows(h4Candles)
+  const entrySwing = swings.find((s) => s.index > breakEndIndex)
+  if (!entrySwing) return undefined
+
+  // FRESHNESS: same convention as continuation.ts -- this is a live-entry signal, so the entry
+  // swing must be confirmed within the last 3 completed candles of the array.
+  const freshCutoff = h4Candles.length - ENTRY_FRESHNESS_WINDOW
+  if (entrySwing.index < freshCutoff) return undefined
+
+  const swingCandle = h4Candles[entrySwing.index]
+  const entry = swingCandle.close
+  const buffer = STOP_BUFFER_PIPS * pipSize(pair)
+  // Stop sits beyond the swing's own wick extreme (SwingPoint.price IS that extreme -- .high for
+  // a swing high, .low for a swing low, per swings.ts), plus the buffer.
+  const stop = direction === 'SHORT' ? entrySwing.price + buffer : entrySwing.price - buffer
+
+  const level = bos.level
+  // Measured move: the entry swing's price reflected across the BOS level. Mirrors
+  // continuation.ts's measured-move targets in spirit (project the same distance the setup's own
+  // reference leg covered) but the reference leg here is level<->entrySwing, not level<->opposing
+  // H4 swing, since the doc's BOS/first-entry rule doesn't name a second swing to measure from.
+  const targets: [number, number] = [level, 2 * level - entrySwing.price]
+
+  // Geometry guard, same convention as continuation.ts's: a stop/target on the wrong side of
+  // entry is not a soft warning, it's a setup that shouldn't be reported at all. This is what
+  // actually enforces the design choice above -- an entry swing on the level's far side produces
+  // targets on the wrong side of entry and gets rejected here rather than returned as a broken
+  // setup.
+  if (direction === 'SHORT' && !(stop > entry && targets.every((tg) => tg < entry))) return undefined
+  if (direction === 'LONG' && !(stop < entry && targets.every((tg) => tg > entry))) return undefined
+
+  return { direction, entry, stop, targets, entrySwing }
+}
+
+// Composed one-call form: detect the BOS, then find the first entry after it.
+export function findBosSetup(pair: string, h4Candles: OhlcCandle[]): BosSetup | undefined {
+  const bos = detectBos(h4Candles)
+  if (!bos) return undefined
+  return findFirstEntryAfterBos(h4Candles, bos, pair)
+}
