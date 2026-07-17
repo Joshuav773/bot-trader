@@ -35,7 +35,7 @@ function signalGuidance(s: StoredSignal): { lookFor: string[]; steps: string[] }
     return {
       lookFor: [
         'A confirmed break of structure (two full candle closes through the level — wicks don\'t count) followed by the first counter-swing, already detected in code.',
-        'This is the strongest-measured entry type in the system (+0.308R over 159 backtested trades, 66% win rate) — but it decays like break-retest: the entry swing must be within the last ~3 hourly-to-4-hourly candles.',
+        'This is the primary entry type — the only one with a measured post-cost edge (+0.219R over 160 backtested trades incl. realistic spread, 66% win rate) — but it decays fast: the entry swing must be within the last ~3 H4 candles.',
       ],
       steps: [
         'Open the chat and ask to re-verify this signal — do not act on the numbers in this email alone.',
@@ -62,7 +62,7 @@ function signalGuidance(s: StoredSignal): { lookFor: string[]; steps: string[] }
   return {
     lookFor: [
       `Price sitting inside the ${s.pair} confluence zone with a closed H1 candle that already showed a valid rejection wick.`,
-      'This is a reversal-type setup — historically the weaker of the two entry types this system trades. Treat it as a candidate to verify, not a strong lean.',
+      'This is a reversal-type zone alert — reversal ENTRIES are disabled (measured negative after real costs, 2026-07-17), so treat this strictly as zone/market context or watch-staging, never a trade candidate on its own.',
     ],
     steps: [
       'Open the chat and ask to re-verify this zone before doing anything — price may have already moved on.',

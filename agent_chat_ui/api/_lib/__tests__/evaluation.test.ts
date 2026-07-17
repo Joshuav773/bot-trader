@@ -153,17 +153,17 @@ describe('performance_report / evaluate_recommendation (file-fallback store, no 
     score: number
   }) {
     const { executeRecommendationTool } = recommendations
+    // Reversal entry green-lights are disabled (2026-07-17); records are created via fillPrice
+    // mode instead -- outcome tracking is what's under test here, not the entry gate.
     const logResult = await executeRecommendationTool('log_recommendation', {
       pair: opts.pair,
       direction: 'LONG',
       zone: { lo: opts.entry - 0.001, hi: opts.entry },
-      entry: opts.entry,
+      fillPrice: opts.entry,
       stop: opts.stop,
       targets: [opts.target],
       confluenceScore: opts.score,
       confluenceFactors: [],
-      structureClaim: 'HH/HL',
-      rejectionCandleTime: '2026-07-15T09:00:00.000Z',
     })
     const record = JSON.parse(logResult.content)
     await executeRecommendationTool('close_recommendation', { id: record.id, closePrice: opts.closePrice })
@@ -217,16 +217,13 @@ describe('performance_report / evaluate_recommendation (file-fallback store, no 
       pair: 'GBP_USD',
       direction: 'LONG',
       zone: { lo: 1.3395, hi: 1.3412 },
-      entry: 1.3412,
+      fillPrice: 1.3412,
       stop: 1.3388,
       targets: [1.3438],
       confluenceScore: 3,
       confluenceFactors: [],
-      structureClaim: 'HH/HL',
-      rejectionCandleTime: '2026-07-10T15:00:00.000Z',
     })
     const record = JSON.parse(logResult.content)
-    await executeRecommendationTool('update_recommendation', { id: record.id, fillPrice: 1.3412 })
     await executeRecommendationTool('close_recommendation', { id: record.id, closePrice: 1.33965 })
 
     const candles: Candle[] = [

@@ -130,12 +130,11 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
     name: 'log_recommendation',
     description:
       'Persist a trade recommendation. REQUIRED before telling the user any setup is enterable — the record IS the ' +
-      'ticket. Omit entry for a watch-only zone (status "watching"); set entry for an enterable-now setup (status ' +
-      '"triggered"), which also requires structureClaim + rejectionCandleTime and runs the full validate_setup gate ' +
-      'server-side — a FAIL rejects the whole call. For a break-retest continuation setup (surfaced by ' +
-      'run_confluence_scan\'s breakRetest field), set entryType "break_retest" — the gate then independently ' +
-      're-detects the level-break/retest/confirmation from live candles instead of the zone checks, and rejects if ' +
-      'it cannot. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
+      'ticket. Omit entry for a watch-only zone (status "watching"). NEW ENTRIES: only entryType "bos" (primary — ' +
+      'the sole entry type with a measured post-cost edge, +0.219R) and "break_retest" (≈breakeven after real ' +
+      'costs — disclose that) can green-light; each is independently re-detected server-side and rejects on ' +
+      'mismatch. Reversal-type entries are DISABLED as of 2026-07-17 (measured negative in three independent ' +
+      'evaluations) — reversal zones may only be staged as watches. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
       'the position is reality and must be recorded no matter what the gate thinks of it; the gate result is stored ' +
       'as advisory context (a FAILed gate on an open trade means "manage by structure", never "dump the position").',
     input_schema: {
@@ -294,6 +293,21 @@ export async function executeRecommendationTool(
         if (entryType !== 'reversal' && entry === null && fillPrice === null) {
           return {
             content: `Recommendation rejected: a ${entryType} recommendation is an immediate entry signal, not a watch zone — it requires entry (or fillPrice for an existing position).`,
+            is_error: true,
+          }
+        }
+
+        // Reversal entry green-lights DISABLED (2026-07-17): the reversal entry type measured
+        // negative in three independent evaluations across two days — the original walk-forward
+        // (−0.496R/31), the post-timeframe-fix re-run, and the cost-corrected shootout
+        // (−0.458R/52, 23% win rate). Per the standing rule (nothing negative stays enterable),
+        // it can no longer be green-lit. Watch-only zone staging (entry omitted) and recording an
+        // already-executed position (fillPrice) are unaffected — this blocks NEW reversal entries
+        // only. validate_setup remains callable for analysis.
+        if (entryType === 'reversal' && entry !== null && fillPrice === null) {
+          return {
+            content:
+              'Recommendation rejected: reversal-type entry green-lights are disabled (measured negative in three independent evaluations, most recently −0.458R over 52 trades with real spread costs, 2026-07-17). Stage the zone as a watch (omit entry), or use entryType "bos" (+0.219R cost-corrected, the only entry type with a measured post-cost edge) / "break_retest" (≈breakeven after costs — flag that) for setups their detectors verify.',
             is_error: true,
           }
         }

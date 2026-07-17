@@ -33,6 +33,27 @@ describe('checkRR — the actual gate that should have caught the 2026-07-10 los
   })
 })
 
+describe('checkRR — spread-adjusted NET floors (2026-07-17)', () => {
+  it('FAILs a target that clears gross R:R but is too thin to survive the spread', () => {
+    // EUR_USD spread assumption: 1.0 pip. Risk 2 pips, T1 2.4 pips out -> gross rr 1.2 (passes),
+    // net (2.4 - 1.0)/2 = 0.7 (fails). Last target 4.5 pips -> gross 2.25 (passes), net 1.75
+    // (fails). This is the AUD_JPY-BOS failure shape: wins on paper, loses to the broker.
+    const { failures } = checkRR(1.1, 1.0998, [1.10024, 1.10045], 'LONG', 'EUR_USD')
+    expect(failures.some((f) => f.includes('NET rrT1'))).toBe(true)
+  })
+
+  it('PASSes unchanged when targets are wide enough to absorb the spread', () => {
+    // Risk 20 pips, T1 30 pips (net 29 -> 1.45), last 50 pips (net 49 -> 2.45).
+    const { failures } = checkRR(1.1, 1.098, [1.103, 1.105], 'LONG', 'EUR_USD')
+    expect(failures).toEqual([])
+  })
+
+  it('does not apply the net check when no instrument is provided (pure-math mode)', () => {
+    const { failures } = checkRR(1.1, 1.0998, [1.10024, 1.10045], 'LONG')
+    expect(failures).toEqual([]) // gross floors pass; net floors not evaluated
+  })
+})
+
 describe('checkZoneFactors — the 2026-07-10 EUR/USD fib-outside-zone case', () => {
   it('drops a factor whose level is outside the zone and FAILs on score', () => {
     // fib 1.14080 vs zone 1.14160-1.14300, per the plan's forensics

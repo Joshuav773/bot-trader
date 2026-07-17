@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk'
-import { pips, rr, spreadPips as computeSpreadPips, type Direction } from './trade-math.js'
+import { pips, pipSize, rr, spreadPips as computeSpreadPips, typicalSpreadPips, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
@@ -59,6 +59,13 @@ export function checkRR(
   stop: number,
   targets: number[],
   direction: Direction,
+  // When the instrument is provided, the floors are ALSO enforced on spread-adjusted NET reward
+  // (2026-07-17): the cost-corrected shootout's starkest finding was AUD_JPY BOS winning 64.3% of
+  // trades and still losing money -- small target ranges eaten by a 3-pip spread the gates never
+  // modeled. Gross R:R stays the reported number (it describes the market geometry); the net
+  // check is what stops a thin-target setup from green-lighting on arithmetic that ignores the
+  // broker. Optional so existing pure-math callers/tests are unaffected until they opt in.
+  instrument?: string,
 ): { rrValues: (number | null)[]; failures: string[] } {
   const failures: string[] = []
   const rrValues = targets.map((t) => {
@@ -81,6 +88,29 @@ export function checkRR(
       `rrLastTarget < 2.0 (computed ${lastRR === null ? 'invalid geometry' : lastRR.toFixed(3)}, required >= ${RR_LAST_TARGET_MIN.toFixed(1)}).`,
     )
   }
+
+  if (instrument && failures.length === 0) {
+    const spread = typicalSpreadPips(instrument)
+    const size = pipSize(instrument)
+    const riskPips = Math.abs(entry - stop) / size
+    const netRR = (t: number) => {
+      const rewardPips = Math.abs(t - entry) / size
+      return riskPips > 0 ? (rewardPips - spread) / riskPips : null
+    }
+    const netT1 = netRR(targets[0])
+    if (netT1 === null || netT1 < RR_T1_MIN) {
+      failures.push(
+        `NET rrT1 < 1.0 after ~${spread}-pip round-trip spread (computed ${netT1 === null ? 'invalid' : netT1.toFixed(3)}) -- the target is too thin to survive real transaction cost.`,
+      )
+    }
+    const netLast = netRR(targets[targets.length - 1])
+    if (netLast === null || netLast < RR_LAST_TARGET_MIN) {
+      failures.push(
+        `NET rrLastTarget < 2.0 after ~${spread}-pip round-trip spread (computed ${netLast === null ? 'invalid' : netLast.toFixed(3)}).`,
+      )
+    }
+  }
+
   return { rrValues, failures }
 }
 
@@ -257,7 +287,7 @@ export async function validateSetup(
   const warnings: string[] = []
 
   // 1. R:R
-  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction)
+  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction, instrument)
   failures.push(...rrFailures)
 
   // 2. Zone-factor score
