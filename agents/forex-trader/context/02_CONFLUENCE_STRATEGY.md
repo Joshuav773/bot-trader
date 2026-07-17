@@ -133,6 +133,19 @@ A zone is only valid if price can reach it WITHOUT first invalidating the struct
 | Harmonic D-completion (02 §5 XABCD) | 51 | 39.2% | +0.103R | 👁 PROVISIONAL — `harmonicD` scan field, context only, never enterable until the sample grows |
 | Reversal + engulfing confirmation (02 STEP 3's own wording) | 90 | 32.2% | **−0.149R** | ❌ Measured and REJECTED — the live gate stays wick-only; an engulfing at a zone is context, not confirmation |
 
+### Round 3 (2026-07-17): transaction costs modeled — the current authoritative numbers
+
+The backtest engine had modeled trading as FREE until 2026-07-17 — zero spread anywhere in the measurement or the live gates. Cost-corrected (realistic per-pair round-trip spread deducted from every trade), the hierarchy is:
+
+| Entry type | Trades | Win% | Net expectancy | Status |
+|---|---|---|---|---|
+| **BOS first-entry** | 160 | 66.3% | **+0.219R** | ✅ **PRIMARY — the only entry type with a measured post-cost edge** |
+| Break-retest (H4-confirmed, post same-timeframe fix) | 177 | 37.9% | **−0.022R** | ⚠️ Demoted — gate-able but ≈breakeven after costs; always disclose this number |
+| Reversal (zone + rejection candle) | 52 | 23.1% | **−0.458R** | ❌ **Entry path DISABLED in code** (third consecutive negative measurement); zones may be staged as watches only |
+| Harmonic D | 51 | 39.2% | +0.028R | 👁 Context only, unchanged |
+
+Also enforced since 2026-07-17: **all entry gates check NET R:R** — reward minus the pair's typical spread must still clear the 1:1/1:2 floors (the fix for AUD/JPY BOS winning 64% of trades and still losing money to a 3-pip spread on small ranges). And the break-retest detector's structural break is now confirmed on **two full H4 closes** (the same-timeframe rule from the source material), not a single H1 close. Re-run `scripts/backtest-full.mts` / `scripts/backtest-compare.mts` to reproduce — never quote numbers from memory, and never quote the pre-cost (2026-07-16) figures as current.
+
 Also enforced in code as of 2026-07-16 (policy, not signals): the **session-discipline gate** (2 realized losses or 3 trades in a UTC day locks new entries — 04_PSYCHOLOGY's "stop for the day", now unarguable) and the **news-phase guard** (every entry gate FAILs during the impulse/correction phases after a high-impact release — this playbook's own three-phase framework, born from the 2026-07-02 NFP loss). Re-run `scripts/backtest-full.mts` to reproduce the round-2 numbers — never quote them from memory.
 
 ---

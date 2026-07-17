@@ -87,7 +87,7 @@ export async function validateBreakRetest(
   }
 
   // 2. R:R on the claimed numbers — same floors as the reversal gate (T1 >= 1:1, last >= 1:2).
-  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction)
+  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction, instrument)
   failures.push(...rrFailures)
 
   // 3. Session, Friday cutoff, news — identical policy to validate-setup.ts.

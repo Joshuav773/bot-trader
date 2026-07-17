@@ -52,3 +52,30 @@ export function rr(entry: number, stop: number, target: number, direction: Direc
 export function spreadPips(instrument: string, bid: number, ask: number): number {
   return pips(instrument, bid, ask)
 }
+
+// Typical round-trip spread cost, in pips, per pair -- a modeling ASSUMPTION (retail/ECN ballpark
+// figures), not live bid/ask. Lives here (the leaf module) so both the backtest engine and the
+// live entry gates share ONE cost model without an import cycle (backtest.ts -> confluence.ts ->
+// validate-setup.ts; the gates could never import backtest.ts back). Added 2026-07-17 after the
+// cost-corrected shootout showed spread-free measurement had overstated every entry type -- most
+// starkly AUD_JPY BOS: 64.3% win rate yet NEGATIVE net expectancy, its small per-trade ranges
+// eaten by the 3-pip spread the old math pretended didn't exist. XAU_USD's value is in the same
+// 0.1-pipSize units used for gold everywhere else (3 "pips" = $0.30).
+const TYPICAL_SPREAD_PIPS: Record<string, number> = {
+  EUR_USD: 1.0,
+  GBP_USD: 1.5,
+  USD_JPY: 1.0,
+  GBP_JPY: 2.5,
+  EUR_JPY: 2.0,
+  USD_CHF: 2.0,
+  USD_CAD: 2.0,
+  AUD_USD: 1.5,
+  AUD_JPY: 3.0,
+  NZD_USD: 2.0,
+  XAU_USD: 3.0,
+}
+const DEFAULT_SPREAD_PIPS = 2.0 // conservative fallback for any pair not in the table above
+
+export function typicalSpreadPips(pair: string): number {
+  return TYPICAL_SPREAD_PIPS[pair.toUpperCase()] ?? DEFAULT_SPREAD_PIPS
+}

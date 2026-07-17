@@ -38,18 +38,6 @@ vi.mock('../validate-bos.js', () => ({
   validateBos: vi.fn(),
 }))
 
-function passResult(rrT1: number): ValidateSetupResult {
-  return {
-    verdict: 'PASS',
-    effectiveScore: 3,
-    failures: [],
-    warnings: [],
-    computed: { rrT1, rrT2: null, rrT3: null, spreadPips: 1.2, stopPips: 24 },
-    sessionFitness: 'BEST',
-    activeSessions: ['london'],
-  }
-}
-
 function failResult(reason: string): ValidateSetupResult {
   return {
     verdict: 'FAIL',
@@ -92,22 +80,30 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
 
   it('runs the full lifecycle — log (triggered, gate PASS) -> fill -> close — with server-computed pips', async () => {
     const { executeRecommendationTool } = recommendations
-    vi.mocked(validateSetupMock).mockResolvedValue(passResult(1.0833))
+    // Reversal entries are disabled (2026-07-17), so the lifecycle runs through the break-retest
+    // gate — the wiring under test (log -> fill -> close -> server-computed pips) is identical.
+    vi.mocked(validateBreakRetestMock).mockResolvedValue({
+      verdict: 'PASS',
+      failures: [],
+      warnings: [],
+      computed: { rrT1: 1.0833, rrLast: 2.5 },
+      sessionFitness: 'BEST',
+      activeSessions: ['london'],
+    })
 
     const logResult = await executeRecommendationTool('log_recommendation', {
       pair: 'GBP_USD',
       direction: 'LONG',
+      entryType: 'break_retest',
       zone: { lo: 1.34, hi: 1.3418 },
       entry: 1.3412,
       stop: 1.3388,
       targets: [1.3438],
       confluenceScore: 3,
       confluenceFactors: [{ name: 'fib 61.8%', level: 1.34105 }],
-      structureClaim: 'HH/HL',
-      rejectionCandleTime: '2026-07-10T15:00:00.000Z',
     })
     expect(logResult.is_error).toBeFalsy()
-    expect(validateSetupMock).toHaveBeenCalledOnce()
+    expect(validateBreakRetestMock).toHaveBeenCalledOnce()
     const record = JSON.parse(logResult.content)
     expect(record.status).toBe('triggered')
     expect(record.codeVerdict).toBe('PASS')
@@ -142,10 +138,8 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     expect(recentClosed[0].id).toBe(record.id)
   })
 
-  it('rejects log_recommendation outright when the gate FAILs -- nothing gets persisted', async () => {
+  it('rejects reversal-type entry green-lights outright (disabled 2026-07-17), never calling the gate', async () => {
     const { executeRecommendationTool } = recommendations
-    vi.mocked(validateSetupMock).mockResolvedValue(failResult('rrT1 < 1.0 (computed 0.945, required >= 1.0).'))
-
     const result = await executeRecommendationTool('log_recommendation', {
       pair: 'GBP_USD',
       direction: 'LONG',
@@ -159,45 +153,50 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
       rejectionCandleTime: '2026-07-10T15:11:00.000Z',
     })
     expect(result.is_error).toBe(true)
-    expect(result.content).toMatch(/rrT1 < 1\.0/)
+    expect(result.content).toMatch(/reversal-type entry green-lights are disabled/)
+    expect(validateSetupMock).not.toHaveBeenCalled() // rejected before the gate ever runs
 
     const listResult = await executeRecommendationTool('list_recommendations', {})
     const { open } = JSON.parse(listResult.content)
     expect(open).toHaveLength(0)
   })
 
-  it('rejects log_recommendation when entry is set but structureClaim/rejectionCandleTime are missing', async () => {
+  it('still allows staging a reversal zone as a watch (entry omitted) after the disable', async () => {
     const { executeRecommendationTool } = recommendations
     const result = await executeRecommendationTool('log_recommendation', {
       pair: 'GBP_USD',
       direction: 'LONG',
       zone: { lo: 1.34, hi: 1.3418 },
-      entry: 1.3412,
       stop: 1.3388,
-      targets: [1.3438],
+      targets: [1.3488],
       confluenceScore: 3,
       confluenceFactors: [],
     })
-    expect(result.is_error).toBe(true)
-    expect(result.content).toMatch(/structureClaim/)
-    expect(validateSetupMock).not.toHaveBeenCalled()
+    expect(result.is_error).toBeFalsy()
+    expect(JSON.parse(result.content).status).toBe('watching')
   })
 
   it('computes realized pips correctly for a JPY pair, SHORT direction (gate PASS)', async () => {
     const { executeRecommendationTool } = recommendations
-    vi.mocked(validateSetupMock).mockResolvedValue(passResult(2.5))
+    vi.mocked(validateBreakRetestMock).mockResolvedValue({
+      verdict: 'PASS',
+      failures: [],
+      warnings: [],
+      computed: { rrT1: 2.5, rrLast: 2.5 },
+      sessionFitness: 'BEST',
+      activeSessions: ['london'],
+    })
 
     const logResult = await executeRecommendationTool('log_recommendation', {
       pair: 'USD_JPY',
       direction: 'SHORT',
+      entryType: 'break_retest',
       zone: { lo: 160.5, hi: 160.9 },
       entry: 160.8,
       stop: 161.1,
       targets: [160.0],
       confluenceScore: 4,
       confluenceFactors: [],
-      structureClaim: 'LH/LL',
-      rejectionCandleTime: '2026-07-15T09:00:00.000Z',
     })
     const record = JSON.parse(logResult.content)
 
@@ -519,23 +518,22 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
       await executeRecommendationTool('close_recommendation', { id: logged.id, closePrice: close, note: 'stopped' })
     }
 
-    // A NEW gated entry must now be rejected by discipline, before any gate runs.
-    vi.mocked(validateSetupMock).mockResolvedValue(passResult(2.0))
+    // A NEW gated entry (bos — the primary enabled type) must now be rejected by discipline,
+    // before any gate runs.
     const blocked = await executeRecommendationTool('log_recommendation', {
       pair: 'GBP_USD',
       direction: 'LONG',
+      entryType: 'bos',
       zone: { lo: 1.34, hi: 1.3418 },
       entry: 1.3412,
       stop: 1.3388,
       targets: [1.3438, 1.346],
       confluenceScore: 3,
       confluenceFactors: [],
-      structureClaim: 'HH/HL',
-      rejectionCandleTime: '2026-07-10T15:00:00.000Z',
     })
     expect(blocked.is_error).toBe(true)
     expect(blocked.content).toMatch(/session-discipline gate/)
-    expect(validateSetupMock).not.toHaveBeenCalled() // discipline runs first
+    expect(validateBosMock).not.toHaveBeenCalled() // discipline runs first
 
     // Reality recording stays open: a third live fill is never blocked.
     const fillResult = await executeRecommendationTool('log_recommendation', {

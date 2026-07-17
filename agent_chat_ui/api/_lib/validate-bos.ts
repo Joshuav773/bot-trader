@@ -75,7 +75,7 @@ export async function validateBos(
   }
 
   // 2. R:R floors — same as every other gate (T1 >= 1:1, last target >= 1:2).
-  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction)
+  const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction, instrument)
   failures.push(...rrFailures)
 
   // 3. Session, Friday cutoff, news (pre-event window + post-event three-phase guard).

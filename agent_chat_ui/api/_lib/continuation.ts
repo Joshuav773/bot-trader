@@ -10,16 +10,31 @@
 // agents/forex-trader/context/02_CONFLUENCE_STRATEGY.md §7 ("Retest confirmed — price touched the
 // level, pulled back, came back to retest" / "No retest = no entry. Always wait for the retest.").
 //
-// Real validation case (2026-07-15 GBP/JPY, verified on the H1 tape): H4 swing high 218.015 was
-// broken by an H1 candle closing at 218.03 (13:00 UTC) — a clean close-through, not a wick poke.
-// The very next H1 candle dipped to 217.959 (a retest of the broken level from above) and closed
-// at 218.54 — a strong bullish engulfing continuation candle. Price then ran to 219.615, ~160
-// pips from the level. This module's synthetic fixtures reconstruct that exact shape (see
-// __tests__/continuation.test.ts) and the detector must catch it.
+// SAME-TIMEFRAME BREAK RULE (added 2026-07-17): the original version confirmed a break of an
+// H4-derived level with a SINGLE H1 close — a direct violation of a rule stated explicitly in the
+// scraped source material (context/fundamentals-spanish-english/market-structure-20.md): "A
+// structure break requires two candles closing beyond the level... both candles must be on the
+// SAME TIMEFRAME as the structure being analyzed... If your structure is drawn on H4, the break
+// must be confirmed on H4 — an M30 close does not count." bos.ts already got this right (its
+// break check is H4-only); this module didn't. Root-cause candidate for the 2026-07-17 EUR/USD
+// break-retest that gate-PASSed, was entered, and reversed within the hour: the "break" was an H1
+// close through an H4 level, never confirmed as a genuine H4-timeframe structural fact. Fixed
+// here: the BREAK (rule 2) now requires two consecutive completed H4 closes beyond the level,
+// matching bos.ts's detectBos exactly. The RETEST and CONFIRMATION (rules 3-4) still drop to H1
+// for entry-timing precision — that multi-timeframe split is NOT a violation of the same-timeframe
+// rule (which only governs how the structural break itself is confirmed); it's the doc's own
+// prescribed cascade (02_CONFLUENCE_STRATEGY.md §11: "Daily/H4 → identify... H1 → confirm...").
+//
+// Real validation case (2026-07-15 GBP/JPY, re-verified on the H4+H1 tape under the new rule):
+// H4 swing high 218.015 was broken by TWO consecutive H4 closes above it, then an H1 candle
+// retested down to 217.959 and closed at 218.54 — a strong bullish engulfing continuation candle.
+// This module's synthetic fixtures reconstruct that shape with real, cross-referenced H4/H1
+// timestamps (see __tests__/continuation.test.ts) and the detector must catch it.
 //
 // Note: OhlcCandle (unlike oanda.ts's Candle) carries no `complete` flag. This module trusts its
 // caller to pass only fully-closed candles, oldest-first — it does no candle-completion filtering
-// of its own. "Completed H1 candle" throughout the rules below means "an element of h1Candles".
+// of its own. "Completed candle" throughout the rules below means "an element of the relevant
+// candles array" (h4Candles for the break, h1Candles for the retest/confirmation).
 
 import { pipSize, type Direction } from './trade-math.js'
 import { findSwingHighs, findSwingLows, type OhlcCandle, type SwingPoint } from './swings.js'
@@ -43,6 +58,11 @@ const FRESHNESS_WINDOW = 3
 // Rule 6, stop buffer: same 5-pip convention as confluence.ts's STOP_BUFFER_PIPS.
 const STOP_BUFFER_PIPS = 5
 
+// Rule 2 staleness: an H4-confirmed break more than this many completed H4 candles old is a
+// history report, not a live setup to still be watching for a retest of. Same bound and rationale
+// as bos.ts's BREAK_STALENESS_H4_CANDLES (30 H4 candles ~ 5 trading days).
+const BREAK_STALENESS_H4_CANDLES = 30
+
 // ── Rule 1: LEVEL ────────────────────────────────────────────────────────
 //
 // The most recent confirmed H4 fractal swing high (LONG — a level price broke UP through) or
@@ -55,40 +75,48 @@ export function findBreakLevel(h4Candles: OhlcCandle[], direction: Direction): S
   return swings[swings.length - 1]
 }
 
-// ── Rule 2: BREAK ────────────────────────────────────────────────────────
+// ── Rule 2: BREAK (same-timeframe, 2026-07-17) ───────────────────────────
 //
-// A completed H1 candle whose CLOSE clears the level — "half-closes do NOT count" (01_FUNDAMENTALS
-// §3/§5): a wick poking through without the close following is not a break. Only candles at or
-// after the level's own H4 candle are eligible; when either timestamp isn't a parseable date (e.g.
-// synthetic test fixtures using bare labels like "t0"), the time filter is skipped rather than
-// silently excluding everything.
+// TWO consecutive completed H4 candles whose CLOSES both clear the level — "half-closes do NOT
+// count" (01_FUNDAMENTALS §3/§5) AND the same-timeframe rule (see file header): a level found on
+// H4 must be broken on H4, matching bos.ts's detectBos exactly. A single close, or two closes on
+// the wrong timeframe, is not a break. Only pairs starting at or after the level's own H4 candle
+// are eligible; when either timestamp isn't a parseable date (e.g. synthetic test fixtures using
+// bare labels like "t0"), the time filter is skipped rather than silently excluding everything.
+// Reports the SECOND confirming candle as the break candle (the moment the break became real).
 export function findBreakCandle(
-  h1Candles: OhlcCandle[],
+  h4Candles: OhlcCandle[],
   level: number,
   levelTime: string,
   direction: Direction,
 ): { index: number; candle: OhlcCandle } | undefined {
   const levelMs = Date.parse(levelTime)
   const timeFilterActive = Number.isFinite(levelMs)
-  for (let i = 0; i < h1Candles.length; i++) {
-    const candle = h1Candles[i]
+  for (let i = 0; i < h4Candles.length - 1; i++) {
+    const c1 = h4Candles[i]
+    const c2 = h4Candles[i + 1]
     if (timeFilterActive) {
-      const candleMs = Date.parse(candle.time)
-      if (Number.isFinite(candleMs) && candleMs <= levelMs) continue
+      const c1Ms = Date.parse(c1.time)
+      if (Number.isFinite(c1Ms) && c1Ms <= levelMs) continue
     }
-    if (direction === 'LONG' && candle.close > level) return { index: i, candle }
-    if (direction === 'SHORT' && candle.close < level) return { index: i, candle }
+    const bothBeyond =
+      direction === 'LONG' ? c1.close > level && c2.close > level : c1.close < level && c2.close < level
+    if (bothBeyond) return { index: i + 1, candle: c2 }
   }
   return undefined
 }
 
 // ── Rule 3: RETEST ───────────────────────────────────────────────────────
 //
-// Scanning forward from the break candle, the first completed H1 candle whose LOW (LONG) / HIGH
-// (SHORT) comes back within tolerance of the level is the retest. Tolerance is
-// max(10 pips, 15% of the break candle's range) — generous enough for a real pullback wick (the
-// 2026-07-15 case: level 218.015, retest low 217.959, a 0.056 gap comfortably inside the 10-pip
-// (0.10) JPY-pair floor) without accepting a retest from clear across the chart.
+// Scanning forward from the H4 break candle's own timestamp (the break is now an H4 fact — see
+// rule 2 — but the retest is read at H1 for entry-timing precision, matching the doc's own
+// Daily/H4 → H1 → 15M cascade, not a violation of the same-timeframe rule which only governs the
+// break itself), the first completed H1 candle whose LOW (LONG) / HIGH (SHORT) comes back within
+// tolerance of the level is the retest. Tolerance is max(10 pips, 15% of the break candle's range)
+// — generous enough for a real pullback wick (the 2026-07-15 case: level 218.015, retest low
+// 217.959, a 0.056 gap comfortably inside the 10-pip (0.10) JPY-pair floor) without accepting a
+// retest from clear across the chart. `afterTime` is the H4 break candle's own timestamp; when
+// it isn't a parseable date (synthetic fixtures using bare labels), the time filter is skipped.
 //
 // A completed CLOSE back on the wrong side of the level before any qualifying low/high is a failed
 // break (the level didn't hold as support/resistance after flipping) — return undefined, same as
@@ -96,16 +124,22 @@ export function findBreakCandle(
 // entry. Always wait for the retest.").
 export function findRetest(
   h1Candles: OhlcCandle[],
-  breakIndex: number,
+  afterTime: string,
   breakCandle: OhlcCandle,
   level: number,
   direction: Direction,
   pair: string,
 ): { index: number; candle: OhlcCandle } | undefined {
+  const afterMs = Date.parse(afterTime)
+  const timeFilterActive = Number.isFinite(afterMs)
   const breakRange = breakCandle.high - breakCandle.low
   const tolerance = Math.max(10 * pipSize(pair), 0.15 * breakRange)
-  for (let i = breakIndex + 1; i < h1Candles.length; i++) {
+  for (let i = 0; i < h1Candles.length; i++) {
     const candle = h1Candles[i]
+    if (timeFilterActive) {
+      const candleMs = Date.parse(candle.time)
+      if (Number.isFinite(candleMs) && candleMs <= afterMs) continue
+    }
     if (direction === 'LONG') {
       if (candle.close < level) return undefined // failed break: closed back below the flipped level
       if (Math.abs(candle.low - level) <= tolerance) return { index: i, candle }
@@ -217,10 +251,14 @@ export function findBreakRetestForDirection(
   const level = findBreakLevel(h4Candles, direction)
   if (!level) return undefined
 
-  const brk = findBreakCandle(h1Candles, level.price, level.time, direction)
+  const brk = findBreakCandle(h4Candles, level.price, level.time, direction)
   if (!brk) return undefined
 
-  const retest = findRetest(h1Candles, brk.index, brk.candle, level.price, direction, pair)
+  // Staleness (rule 2b): an old H4 break is a history report, not a live setup — same bound and
+  // rationale as bos.ts's detectBos.
+  if (h4Candles.length - brk.index > BREAK_STALENESS_H4_CANDLES) return undefined
+
+  const retest = findRetest(h1Candles, brk.candle.time, brk.candle, level.price, direction, pair)
   if (!retest) return undefined
 
   const confirmed = findConfirmation(h1Candles, retest.index, level.price, direction)
