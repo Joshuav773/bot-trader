@@ -225,7 +225,7 @@ describe('validateSetup (orchestrator, injected deps)', () => {
     })
     const deps = {
       now: new Date('2026-07-15T09:05:00.000Z'),
-      fetchCandles: async (_instrument: string, granularity: string, options: Record<string, unknown>) => {
+      fetchCandles: async (_instrument: string, granularity: string, options?: { count?: number; from?: string; to?: string }) => {
         if (granularity === 'H1' && options?.count === 30) return choppedH1 // the chop-check fetch
         if (granularity === 'H1') return h1Candles // the narrow rejection-candle window
         if (granularity === 'H4') return h4Candles
@@ -242,7 +242,7 @@ describe('validateSetup (orchestrator, injected deps)', () => {
   it('PASSes the golden setup unaffected when the chop-check fetch errors (degrades to a warning)', async () => {
     const deps = {
       now: new Date('2026-07-15T09:05:00.000Z'),
-      fetchCandles: async (_instrument: string, granularity: string, options: Record<string, unknown>) => {
+      fetchCandles: async (_instrument: string, granularity: string, options?: { count?: number; from?: string; to?: string }) => {
         if (granularity === 'H1' && options?.count === 30) throw new Error('OANDA 503')
         if (granularity === 'H1') return h1Candles
         if (granularity === 'H4') return h4Candles
