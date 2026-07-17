@@ -339,7 +339,12 @@ export const CONFLUENCE_TOOLS: Anthropic.Tool[] = [
   },
 ]
 
-export const DEFAULT_PAIRS = ['GBP_USD', 'EUR_USD', 'GBP_JPY', 'EUR_JPY', 'USD_CHF', 'XAU_USD', 'USD_JPY', 'USD_CAD']
+// AUD_USD/AUD_JPY/NZD_USD added 2026-07-16 to actually use the fitness matrix's own BEST ratings
+// for Sydney/Tokyo (trading-sessions.ts already modeled them; they were just never scanned). A
+// swarm backtest before adding them found sharply pair-dependent break-retest results — AUD_JPY
+// +0.570R/23 trades (beats the 8-pair baseline), AUD_USD -0.030R/31, NZD_USD -0.168R/25 — see
+// the per-pair caveats in claude.ts's recommendationSection and 02_CONFLUENCE_STRATEGY.md.
+export const DEFAULT_PAIRS = ['GBP_USD', 'EUR_USD', 'GBP_JPY', 'EUR_JPY', 'USD_CHF', 'XAU_USD', 'USD_JPY', 'USD_CAD', 'AUD_USD', 'AUD_JPY', 'NZD_USD']
 
 export interface ToolResult {
   content: string

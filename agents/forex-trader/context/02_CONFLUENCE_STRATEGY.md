@@ -112,6 +112,19 @@ A zone is only valid if price can reach it WITHOUT first invalidating the struct
 
 +0.151R over 212 trades is promising, not proven (~1.5 standard errors from zero, one year, one regime). Re-run `scripts/backtest-compare.mts` to reproduce these numbers — never quote them from memory.
 
+### Scan universe expansion (2026-07-16): Sydney/Tokyo pairs
+
+`DEFAULT_PAIRS` grew from 8 to 11 (`AUD_USD`, `AUD_JPY`, `NZD_USD` added) — these are the pairs the session fitness matrix already rated BEST for Sydney/Tokyo, just never scanned. A 3-agent parallel backtest (one pair each, identical `walkForward` methodology) preceded the addition:
+
+| Pair | Entry | Trades | Win% | Expectancy | Max DD |
+|---|---|---|---|---|---|
+| AUD_USD | break_retest | 31 | 25.8% | **−0.030R** | 7.16R |
+| AUD_JPY | break_retest | 23 | 43.5% | **+0.570R** | 3.92R |
+| NZD_USD | break_retest | 25 | 32.0% | **−0.168R** | 11.96R |
+| AUD_USD / AUD_JPY / NZD_USD | reversal | 5 / 12 / 4 | — | mixed, thin | — |
+
+**AUD_JPY break-retest is the strongest single-pair result measured in this system so far** — worth real conviction. AUD_USD and NZD_USD break-retest both measured negative: disclosed in the prompt (same treatment as the GBP_USD caveat above), not disabled — consistent with the reversal path staying wired despite its own negative aggregate. Reversal samples on all three new pairs (4-12 closed trades) are too thin to conclude anything either way.
+
 ---
 
 ## ⚠️ Zone Chop-Decay Guard (added 2026-07-16)
