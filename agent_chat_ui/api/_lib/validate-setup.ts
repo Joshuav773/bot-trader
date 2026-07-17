@@ -4,6 +4,7 @@ import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { checkZoneChopDecay, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, isDistributing } from './swings.js'
+import { newsPhaseGuard } from './news-phases.js'
 import { parseLabeledTime } from './clock.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
@@ -335,13 +336,18 @@ export async function validateSetup(
   }
   const nextBest = sessionFitness !== 'BEST' ? nextBestSession(instrument, d.now) : undefined
 
-  // 6. News proximity
+  // 6. News proximity — upcoming events (checkNews: 30-min pre-event FAIL, hold-window WARN)
+  // plus the post-event three-phase guard (news-phases.ts, added 2026-07-16): entering during
+  // the IMPULSE or CORRECTION phase of a just-released high-impact event is the exact shape of
+  // the 2026-07-02 NFP loss ("the peak is NOT the finish").
   try {
     const currencies = instrument.split('_')
     const events = await d.fetchCalendar('this')
     const newsCheck = checkNews(events, currencies, d.now)
     failures.push(...newsCheck.failures)
     warnings.push(...newsCheck.warnings)
+    const phaseCheck = newsPhaseGuard(events, currencies, d.now)
+    if (phaseCheck.blocked && phaseCheck.reason) failures.push(`News-phase guard: ${phaseCheck.reason}`)
   } catch (err) {
     warnings.push(`Could not fetch the economic calendar -- news proximity unchecked: ${err instanceof Error ? err.message : String(err)}`)
   }

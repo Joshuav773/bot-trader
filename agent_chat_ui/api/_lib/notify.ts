@@ -31,6 +31,20 @@ const FITNESS_LABEL: Record<string, string> = {
 // and the exact step order — the same discipline enforced in the system prompt (gate before
 // trigger, never chase a stale price), written out for a human reading on a phone.
 function signalGuidance(s: StoredSignal): { lookFor: string[]; steps: string[] } {
+  if (s.kind === 'bos') {
+    return {
+      lookFor: [
+        'A confirmed break of structure (two full candle closes through the level — wicks don\'t count) followed by the first counter-swing, already detected in code.',
+        'This is the strongest-measured entry type in the system (+0.308R over 159 backtested trades, 66% win rate) — but it decays like break-retest: the entry swing must be within the last ~3 hourly-to-4-hourly candles.',
+      ],
+      steps: [
+        'Open the chat and ask to re-verify this signal — do not act on the numbers in this email alone.',
+        'The gate re-detects the structure break and entry swing independently from live candles; if price drifted too far, it FAILs on drift — the trade is gone, not wrong.',
+        'If it PASSes, confirm no high-impact news in the next 30 minutes and that no fresh release is still in its impulse/correction phase.',
+        'Only after you say "yes" / "place it" does an order get submitted — nothing executes automatically.',
+      ],
+    }
+  }
   if (s.kind === 'break_retest') {
     return {
       lookFor: [
@@ -75,7 +89,7 @@ function escapeHtml(s: string): string {
 
 function signalCardHtml(s: StoredSignal, index: number): string {
   const dir = DIRECTION_STYLE[s.direction]
-  const kindLabel = s.kind === 'break_retest' ? 'Break-Retest Continuation' : 'At-Zone Reversal'
+  const kindLabel = s.kind === 'break_retest' ? 'Break-Retest Continuation' : s.kind === 'bos' ? 'BOS First-Entry' : 'At-Zone Reversal'
   const rows = ticketRows(s.details)
   const { lookFor, steps } = signalGuidance(s)
   const fitness = FITNESS_LABEL[s.sessionFitness] ?? s.sessionFitness
@@ -132,7 +146,7 @@ function signalCardText(s: StoredSignal): string {
   const rows = ticketRows(s.details)
   const { lookFor, steps } = signalGuidance(s)
   const ticket = rows.length ? rows.map((r) => `${r.label} ${r.value}`).join(' | ') : ''
-  const kindLabel = s.kind === 'break_retest' ? 'break-retest' : 'at-zone reversal'
+  const kindLabel = s.kind === 'break_retest' ? 'break-retest' : s.kind === 'bos' ? 'BOS first-entry' : 'at-zone reversal'
   return (
     `${prettyPair(s.pair)} ${s.direction} — ${kindLabel} (session fitness ${s.sessionFitness})\n` +
     `${s.summary}\n` +
@@ -150,7 +164,7 @@ export function formatSignalDigest(
 ): { subject: string; text: string; html: string } {
   const headline =
     signals.length === 1
-      ? `${prettyPair(signals[0].pair)} ${signals[0].direction} ${signals[0].kind === 'break_retest' ? 'break-retest' : 'at-zone reversal'}`
+      ? `${prettyPair(signals[0].pair)} ${signals[0].direction} ${signals[0].kind === 'break_retest' ? 'break-retest' : signals[0].kind === 'bos' ? 'BOS first-entry' : 'at-zone reversal'}`
       : `${signals.length} setups detected`
   const subject = `[bot-trader] ${headline}`
   const when = dualTimeLabel(now)

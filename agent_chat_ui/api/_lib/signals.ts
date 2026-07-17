@@ -10,7 +10,7 @@ import type { Fitness, SessionName } from './trading-sessions.js'
 // gate-PASSed, and then lost: it fired between manual scans and left no trace anywhere until a
 // human happened to re-scan 2.5 hours later, past its tradeable window.
 
-export type SignalKind = 'break_retest' | 'at_zone'
+export type SignalKind = 'break_retest' | 'at_zone' | 'bos'
 
 export interface StoredSignal {
   id: string

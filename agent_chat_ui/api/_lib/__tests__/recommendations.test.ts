@@ -33,6 +33,11 @@ vi.mock('../validate-continuation.js', () => ({
   validateBreakRetest: vi.fn(),
 }))
 
+// Same wiring-only treatment for the BOS gate (2026-07-16, third entry type).
+vi.mock('../validate-bos.js', () => ({
+  validateBos: vi.fn(),
+}))
+
 function passResult(rrT1: number): ValidateSetupResult {
   return {
     verdict: 'PASS',
@@ -61,6 +66,7 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
   let recommendations: typeof import('../recommendations.js')
   let validateSetupMock: typeof import('../validate-setup.js').validateSetup
   let validateBreakRetestMock: typeof import('../validate-continuation.js').validateBreakRetest
+  let validateBosMock: typeof import('../validate-bos.js').validateBos
   let fetchCandlesMock: typeof import('../oanda.js').fetchCandles
 
   beforeEach(async () => {
@@ -70,9 +76,11 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     recommendations = await import('../recommendations.js')
     validateSetupMock = (await import('../validate-setup.js')).validateSetup
     validateBreakRetestMock = (await import('../validate-continuation.js')).validateBreakRetest
+    validateBosMock = (await import('../validate-bos.js')).validateBos
     fetchCandlesMock = (await import('../oanda.js')).fetchCandles
     vi.mocked(validateSetupMock).mockReset()
     vi.mocked(validateBreakRetestMock).mockReset()
+    vi.mocked(validateBosMock).mockReset()
     vi.mocked(fetchCandlesMock).mockReset()
     vi.mocked(fetchCandlesMock).mockResolvedValue([])
   })
@@ -428,6 +436,120 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     expect(result.is_error).toBe(true)
     expect(result.content).toMatch(/not a watch zone/)
     expect(validateBreakRetestMock).not.toHaveBeenCalled()
+  })
+
+  it('routes entryType "bos" through the BOS gate and persists on PASS', async () => {
+    const { executeRecommendationTool } = recommendations
+    vi.mocked(validateBosMock).mockResolvedValue({
+      verdict: 'PASS',
+      failures: [],
+      warnings: [],
+      computed: { rrT1: 2.7, rrLast: 6.4 },
+      sessionFitness: 'BEST',
+      activeSessions: ['london'],
+    })
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'SHORT',
+      entryType: 'bos',
+      zone: { lo: 1.118, hi: 1.125 },
+      entry: 1.12,
+      stop: 1.1255,
+      targets: [1.105, 1.085],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBeFalsy()
+    const record = JSON.parse(result.content)
+    expect(record.entryType).toBe('bos')
+    expect(record.status).toBe('triggered')
+    expect(record.codeVerdict).toBe('PASS')
+    expect(record.rrToT1).toBeCloseTo(2.7, 5)
+    expect(validateBosMock).toHaveBeenCalledOnce()
+    expect(validateSetupMock).not.toHaveBeenCalled()
+    expect(validateBreakRetestMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a bos recommendation outright when the gate FAILs', async () => {
+    const { executeRecommendationTool } = recommendations
+    vi.mocked(validateBosMock).mockResolvedValue({
+      verdict: 'FAIL',
+      failures: ['No fresh BOS first-entry setup detected server-side.'],
+      warnings: [],
+      computed: { rrT1: null, rrLast: null },
+      sessionFitness: 'BEST',
+      activeSessions: ['london'],
+    })
+    const result = await executeRecommendationTool('log_recommendation', {
+      pair: 'EUR_USD',
+      direction: 'SHORT',
+      entryType: 'bos',
+      zone: { lo: 1.118, hi: 1.125 },
+      entry: 1.12,
+      stop: 1.1255,
+      targets: [1.105, 1.085],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/rejected by the BOS gate/)
+    const listResult = await executeRecommendationTool('list_recommendations', {})
+    expect(JSON.parse(listResult.content).open).toHaveLength(0)
+  })
+
+  it('locks NEW entries after 2 realized losses today (session-discipline gate) but never blocks fillPrice recording', async () => {
+    const { executeRecommendationTool } = recommendations
+    // Two live fills recorded and closed at losses today (fillPrice mode skips the entry gate
+    // when no structure claims are given).
+    for (const [fill, close] of [[1.14, 1.135], [1.15, 1.146]] as const) {
+      const logged = JSON.parse(
+        (
+          await executeRecommendationTool('log_recommendation', {
+            pair: 'EUR_USD',
+            direction: 'LONG',
+            zone: { lo: fill - 0.002, hi: fill },
+            fillPrice: fill,
+            stop: fill - 0.005,
+            targets: [fill + 0.01],
+            confluenceScore: 0,
+            confluenceFactors: [],
+          })
+        ).content,
+      )
+      await executeRecommendationTool('close_recommendation', { id: logged.id, closePrice: close, note: 'stopped' })
+    }
+
+    // A NEW gated entry must now be rejected by discipline, before any gate runs.
+    vi.mocked(validateSetupMock).mockResolvedValue(passResult(2.0))
+    const blocked = await executeRecommendationTool('log_recommendation', {
+      pair: 'GBP_USD',
+      direction: 'LONG',
+      zone: { lo: 1.34, hi: 1.3418 },
+      entry: 1.3412,
+      stop: 1.3388,
+      targets: [1.3438, 1.346],
+      confluenceScore: 3,
+      confluenceFactors: [],
+      structureClaim: 'HH/HL',
+      rejectionCandleTime: '2026-07-10T15:00:00.000Z',
+    })
+    expect(blocked.is_error).toBe(true)
+    expect(blocked.content).toMatch(/session-discipline gate/)
+    expect(validateSetupMock).not.toHaveBeenCalled() // discipline runs first
+
+    // Reality recording stays open: a third live fill is never blocked.
+    const fillResult = await executeRecommendationTool('log_recommendation', {
+      pair: 'USD_JPY',
+      direction: 'LONG',
+      zone: { lo: 162.0, hi: 162.2 },
+      fillPrice: 162.3,
+      stop: 162.0,
+      targets: [162.9],
+      confluenceScore: 0,
+      confluenceFactors: [],
+    })
+    expect(fillResult.is_error).toBeFalsy()
+    expect(JSON.parse(fillResult.content).status).toBe('user_filled')
   })
 
   it('persists across a fresh module load via the /tmp file (file-fallback works without REDIS_URL)', async () => {
