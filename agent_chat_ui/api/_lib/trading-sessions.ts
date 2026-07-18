@@ -35,6 +35,22 @@ export function isFridayCutoff(now: Date = new Date()): boolean {
   return now.getUTCDay() === 5 && now.getUTCHours() >= 18
 }
 
+// The FX weekend close: Friday 21:00 UTC through Sunday 21:00 UTC. Added 2026-07-18 after the
+// scheduled scan alerted the same Friday-close XAU/USD break-retest three times over a weekend:
+// session windows above are hour-based and day-agnostic, so Saturday scans ran normally, and the
+// detector's candle-count freshness window never ages while no candles print — a Friday setup
+// stays "fresh" all weekend. This is the clock-truth guard both the scheduled scan and the entry
+// gates check; isFridayCutoff already covers Friday 18:00-21:00, so together they block
+// Friday 18:00 -> Sunday 21:00 continuously.
+export function isFxMarketClosed(now: Date = new Date()): boolean {
+  const day = now.getUTCDay()
+  const hour = now.getUTCHours()
+  if (day === 6) return true // Saturday
+  if (day === 5 && hour >= 21) return true // Friday after close
+  if (day === 0 && hour < 21) return true // Sunday before open
+  return false
+}
+
 // Pair -> session fitness, derived from SESSION_PLAYBOOK.md's "PAIR MASTER LIST — SESSION
 // ASSIGNMENT" table (Best/Secondary/Avoid columns). That table's granularity doesn't map 1:1
 // onto these 5 session slots, so this is a documented interpretation, not a mechanical

@@ -1,5 +1,5 @@
 import { DEFAULT_PAIRS, scanPair, type PairScanResult } from './confluence.js'
-import { activeSessions, sessionFavoredPairs } from './trading-sessions.js'
+import { activeSessions, isFxMarketClosed, sessionFavoredPairs } from './trading-sessions.js'
 import { appendSignals, isDuplicateSignal, loadSignals, newSignalId, type StoredSignal } from './signals.js'
 import { formatSignalDigest, sendSignalEmail, type SendResult } from './notify.js'
 import { formatConviction } from './conviction.js'
@@ -35,7 +35,7 @@ export interface ScheduledScanSummary {
   errors: { pair: string; error: string }[]
   newSignals: StoredSignal[]
   duplicatesSkipped: number
-  email: SendResult | { sent: false; reason: 'no new signals' }
+  email: SendResult | { sent: false; reason: 'no new signals' | 'market closed (weekend)' }
 }
 
 // Which scan results are worth journaling + notifying. Break-retest setups are fresh by
@@ -102,6 +102,14 @@ export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): P
     newSignals: [],
     duplicatesSkipped: 0,
     email: { sent: false, reason: 'no new signals' },
+  }
+  // Weekend guard (2026-07-18): no candles print while the market is closed, so the detectors'
+  // candle-count freshness windows freeze and Friday's setups re-alert every time the 6h dedupe
+  // expires (the triple XAU/USD weekend alert). Nothing scanned on a closed market is actionable;
+  // skip the whole run and say so.
+  if (isFxMarketClosed(d.now)) {
+    summary.email = { sent: false, reason: 'market closed (weekend)' }
+    return summary
   }
   if (favored.length === 0) return summary // every pair AVOID for this session mix — nothing to scan
 

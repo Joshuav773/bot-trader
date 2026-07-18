@@ -2,7 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk'
 import { pips, pipSize, rr, spreadPips as computeSpreadPips, typicalSpreadPips, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
-import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
+import { activeSessions, isFridayCutoff, isFxMarketClosed, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { checkZoneChopDecay, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, isDistributing } from './swings.js'
 import { newsPhaseGuard } from './news-phases.js'
 import { parseLabeledTime } from './clock.js'
@@ -363,6 +363,9 @@ export async function validateSetup(
   }
   if (isFridayCutoff(d.now)) {
     failures.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
+  }
+  if (isFxMarketClosed(d.now)) {
+    failures.push('Market closed (weekend): no candles are printing, so freshness checks are frozen — nothing detected now is a live setup.')
   }
   const nextBest = sessionFitness !== 'BEST' ? nextBestSession(instrument, d.now) : undefined
 
