@@ -8,6 +8,7 @@ import { checkNews, checkRejectionCandle } from './validate-setup.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
 import { findBosSetup, type BosSetup } from './bos.js'
 import { findXabcdPatterns, type HarmonicPattern } from './harmonics.js'
+import { formatConviction, gradeSetup, type ConvictionGrade } from './conviction.js'
 
 // Mechanical confluence scanner — a second opinion the model can't out-talk. Ports the fractal
 // swing -> structure -> zone -> fib/trendline/wick-S-R -> rejection-candle pipeline prototyped
@@ -59,6 +60,12 @@ export interface PairScanResult {
   // PROVISIONAL: measured +0.103R over only 51 trades — positive but too thin to gate an entry
   // type on yet. Context only; never enterable on its own.
   harmonicD?: HarmonicPattern
+  // Conviction grades for the detected setups (conviction.ts, 2026-07-17): how many independent
+  // knowledge-base tools (MA momentum, Ichimoku, weekly pivots, Donchian-55, H1 candlestick
+  // patterns, session fitness, harmonics) agree with the setup's direction. Grading only — a
+  // low score never blocks a gate-PASSing setup, and a high score never bypasses a gate.
+  bosConviction?: ConvictionGrade
+  breakRetestConviction?: ConvictionGrade
   nextHighImpactNews?: { inHours: number; currency: string; title: string }
   verdict: ScanVerdict
   reasons: string[]
@@ -199,6 +206,26 @@ export function scanPairFromCandles(
       )
       break
     }
+  }
+
+  // Conviction grading (2026-07-17): every independent knowledge-base tool votes on each detected
+  // setup — the "more confirmations = stronger analysis" principle, as grading rather than gating
+  // (the one measured hard-veto cut BOS's expectancy 64%). Uses the same candles the detection
+  // used; new Date() matches the isFridayCutoff convention above.
+  const closedH1ForGrade = h1.filter((c) => c.complete !== false)
+  if (base.bosSetup) {
+    base.bosConviction = gradeSetup(pair, closedH4, closedH1ForGrade, base.bosSetup, new Date(), {
+      sessionFitness,
+      harmonic: base.harmonicD,
+    })
+    base.reasons.push(`BOS ${formatConviction(base.bosConviction)}.`)
+  }
+  if (base.breakRetest) {
+    base.breakRetestConviction = gradeSetup(pair, closedH4, closedH1ForGrade, base.breakRetest, new Date(), {
+      sessionFitness,
+      harmonic: base.harmonicD,
+    })
+    base.reasons.push(`BREAK-RETEST ${formatConviction(base.breakRetestConviction)}.`)
   }
 
   const swingHighs = findSwingHighs(h4)
