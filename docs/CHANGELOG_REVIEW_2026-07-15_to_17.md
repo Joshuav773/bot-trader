@@ -51,7 +51,7 @@ Backtests before 2026-07-17 modeled trading as **free** (no spread anywhere). Al
 
 ## 6. Open items (known, deliberate, in priority order)
 
-1. **Stratification measurement** (launched 2026-07-17): do high-conviction BOS setups outperform low-conviction ones? Decides whether conviction earns sizing teeth.
+1. ~~Stratification measurement~~ **RESOLVED 2026-07-18**: across all 160 historical BOS trades, win rate rises monotonically with conviction score (60% → 73.5% → 82.4% → 100%), validating the more-confirmations principle directionally — but R-expectancy is non-monotonic with thin top buckets (n=17, n=4), so **sizing tiers are NOT enabled**; conviction stays grading-only until the forward journal provides more high-score samples. Join validated 160/160; aggregate sanity-check matched the +0.219R baseline.
 2. **Managed-exit simulation**: the backtest exits naively (stop/T1 first-touch); the docs prescribe partial-at-T1 + breakeven-stop + run-to-T2/T3 (MOHLTTR). Highest-ceiling honest improvement; not yet measured.
 3. **Multi-year train/validate split**: all measurements are ~1 year, one regime. Required before trusting any further tuning.
 4. **M15 exit-walk precision** in the simulator (current H1 both-touched-→-loss convention slightly understates results).
