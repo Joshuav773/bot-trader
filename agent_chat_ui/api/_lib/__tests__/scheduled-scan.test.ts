@@ -218,6 +218,20 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     return { deps, appended }
   }
 
+  it('skips the entire run on a weekend — no scans, no signals, explicit reason (the triple XAU/USD weekend alert)', async () => {
+    // 2026-07-18T08:20Z is a Saturday — the real timestamp of the second duplicate alert. With no
+    // candles printing, the detector's candle-count freshness window froze and the Friday-close
+    // setup kept re-alerting every time the 6h dedupe expired.
+    const { deps, appended } = makeDeps({ now: new Date('2026-07-18T08:20:00Z') })
+    const summary = await runScheduledScan(deps)
+    expect(deps.scanPair).not.toHaveBeenCalled()
+    expect(summary.scanned).toBe(0)
+    expect(summary.newSignals).toHaveLength(0)
+    expect(summary.email).toEqual({ sent: false, reason: 'market closed (weekend)' })
+    expect(deps.sendEmail).not.toHaveBeenCalled()
+    expect(appended).toHaveLength(0)
+  })
+
   it('scans only session-favored pairs, journals the new signal, and notifies once', async () => {
     const { deps, appended } = makeDeps()
     const summary = await runScheduledScan(deps)

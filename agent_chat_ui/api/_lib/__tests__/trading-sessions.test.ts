@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness } from '../trading-sessions.js'
+import { activeSessions, isFridayCutoff, isFxMarketClosed, nextBestSession, pairSessionFitness } from '../trading-sessions.js'
 
 function utc(hour: number, minute = 0, day = 15 /* a Wednesday in July 2026 */): Date {
   return new Date(Date.UTC(2026, 6, day, hour, minute))
@@ -43,6 +43,33 @@ describe('isFridayCutoff', () => {
   it('is false on other days regardless of hour', () => {
     // 2026-07-16 is a Thursday
     expect(isFridayCutoff(new Date(Date.UTC(2026, 6, 16, 20, 0)))).toBe(false)
+  })
+})
+
+describe('isFxMarketClosed — the weekend window (2026-07-18 triple XAU alert)', () => {
+  it('is true all of Saturday', () => {
+    // 2026-07-18 is a Saturday — the day the same Friday-close setup alerted twice more
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 18, 0, 0)))).toBe(true)
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 18, 8, 20)))).toBe(true)
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 18, 15, 0)))).toBe(true)
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 18, 23, 59)))).toBe(true)
+  })
+
+  it('is true Friday from 21:00 UTC (market close) but not before', () => {
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 17, 21, 0)))).toBe(true)
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 17, 20, 59)))).toBe(false)
+  })
+
+  it('is true Sunday before 21:00 UTC (pre-open) and false from the open', () => {
+    // 2026-07-19 is a Sunday
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 19, 20, 59)))).toBe(true)
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 19, 21, 0)))).toBe(false)
+  })
+
+  it('is false midweek regardless of hour', () => {
+    // 2026-07-15 is a Wednesday
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 15, 3, 0)))).toBe(false)
+    expect(isFxMarketClosed(new Date(Date.UTC(2026, 6, 15, 22, 0)))).toBe(false)
   })
 
   it('reproduces the corrected trade #6 timing: Friday 15:10 UTC is NOT past the cutoff', () => {

@@ -37,6 +37,16 @@ export interface WalkForwardOptions {
   // typicalSpreadPips below for the default per-pair lookup). Override for sensitivity testing —
   // e.g. spreadPips: 0 reproduces the old (2026-07-16/17) spread-free numbers for comparison.
   spreadPips?: number
+  // How many trailing H1 candles (as of each simulated H4 step's close) the signal function is
+  // given. Defaults to 10 — the historical baseline every published measurement in this repo
+  // (CLAUDE.md rounds 1-3) was taken at, so reproducing those numbers requires leaving this
+  // unset. Pass 60 for parity with the LIVE scanner's own H1 fetch (confluence.ts's
+  // scanPairFromCandles callers), which matters for signal functions that read H1 history —
+  // e.g. continuation.ts's break-retest detector, whose failed-break rejection can scroll out of
+  // a 10-candle window while still being visible live, letting the backtest take trades the live
+  // system would refuse. Callers measuring anything H1-history-dependent should pass 60 and
+  // disclose the difference from the older 10-candle baselines.
+  h1Lookback?: number
 }
 
 export interface SimTrade {
@@ -76,7 +86,9 @@ export interface BacktestReport {
 }
 
 const DEFAULT_WARMUP = 150
-const H1_LOOKBACK = 10
+// Default for WalkForwardOptions['h1Lookback'] — see that field's doc comment above for why 10
+// stays the default despite the live scanner fetching 60.
+const DEFAULT_H1_LOOKBACK = 10
 const H4_MS = 4 * 60 * 60 * 1000
 
 function t(iso: string): number {
@@ -163,6 +175,7 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
   const warmup = opts.warmup ?? DEFAULT_WARMUP
   const signal = opts.signal ?? defaultSignal(pair)
   const spread = opts.spreadPips ?? typicalSpreadPips(pair)
+  const h1Lookback = opts.h1Lookback ?? DEFAULT_H1_LOOKBACK
   const trades: SimTrade[] = []
 
   let i = warmup
@@ -170,7 +183,7 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
     const stepCandle = h4[i]
     const closeTime = t(stepCandle.time) + H4_MS
     const h4Slice = h4.slice(0, i + 1)
-    const h1Slice = h1.filter((c) => t(c.time) <= closeTime).slice(-H1_LOOKBACK)
+    const h1Slice = h1.filter((c) => t(c.time) <= closeTime).slice(-h1Lookback)
     const mid = stepCandle.close
 
     const sig = signal(h4Slice, h1Slice, mid)

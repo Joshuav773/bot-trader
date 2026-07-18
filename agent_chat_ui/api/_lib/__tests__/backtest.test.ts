@@ -329,6 +329,61 @@ describe('walkForward — open-trade exclusion', () => {
   })
 })
 
+describe('walkForward — h1Lookback (2026-07-18)', () => {
+  // Spy that records h1Slice.length at every step instead of the times themselves -- what these
+  // tests care about is the cap width, not identity of the candles inside it.
+  function lengthSpySignal(lengths: number[]): SignalFn {
+    return (_h4Slice, h1Slice) => {
+      lengths.push(h1Slice.length)
+      return undefined
+    }
+  }
+
+  it('defaults the h1Slice cap to 10 when h1Lookback is not passed', () => {
+    const h4 = buildH4(20) // steps 10..19 with warmup 10
+    const h1 = buildH1(90) // far more than 10 candles available by every step's closeTime
+    const lengths: number[] = []
+    walkForward(PAIR, h4, h1, { warmup: 10, signal: lengthSpySignal(lengths) })
+
+    expect(lengths.length).toBe(10)
+    expect(Math.max(...lengths)).toBe(10)
+  })
+
+  it('raises the h1Slice cap when h1Lookback: 60 is passed', () => {
+    const h4 = buildH4(20)
+    const h1 = buildH1(90)
+    const lengths: number[] = []
+    walkForward(PAIR, h4, h1, { warmup: 10, signal: lengthSpySignal(lengths), h1Lookback: 60 })
+
+    expect(lengths.length).toBe(10)
+    const max = Math.max(...lengths)
+    expect(max).toBeGreaterThan(10)
+    expect(max).toBeLessThanOrEqual(60)
+  })
+
+  it('leaves existing behavior unchanged: no option and explicit h1Lookback: 10 produce identical reports', () => {
+    const h4 = buildH4(6)
+    const h1 = [
+      ...buildH1(17),
+      h1Candle(17, { open: 1.1, high: 1.101, low: 1.0995, close: 1.1005 }), // touches neither
+      h1Candle(18, { open: 1.1005, high: 1.1045, low: 1.1, close: 1.104 }), // touches target only
+    ]
+    const makeSignal = (): SignalFn => {
+      let fired = false
+      return () => {
+        if (fired) return undefined
+        fired = true
+        return { direction: 'LONG', entry: 1.1, stop: 1.098, target: 1.104 }
+      }
+    }
+
+    const reportDefault = walkForward(PAIR, h4, h1, { warmup: 3, signal: makeSignal() })
+    const reportExplicit = walkForward(PAIR, h4, h1, { warmup: 3, signal: makeSignal(), h1Lookback: 10 })
+
+    expect(reportExplicit).toEqual(reportDefault)
+  })
+})
+
 describe('walkForward — default signal wiring', () => {
   it('never opens a trade when the default (scanner-backed) signal has no injected override and structure is insufficient', () => {
     // Flat candles everywhere -> findSwingHighs/findSwingLows never find enough fractal swings,
