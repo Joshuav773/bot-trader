@@ -146,3 +146,13 @@ export function isBearishVariation(candle: Candle, prior: Candle): boolean {
   if (!isBearish(candle) || !isBullish(prior)) return false
   return candle.close < prior.open
 }
+
+// Simple moving average over the LAST `period` values -- the primitive behind the source
+// material's SMA 66/85 momentum read (01_FUNDAMENTALS §2 "ITT"). Added 2026-07-17 for the
+// conviction layer; deliberately value-based (caller passes closes) so it stays candle-shape
+// agnostic like the rest of this module.
+export function sma(values: number[], period: number): number | undefined {
+  if (values.length < period) return undefined
+  const window = values.slice(-period)
+  return window.reduce((a, b) => a + b, 0) / period
+}

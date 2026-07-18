@@ -2,6 +2,7 @@ import { DEFAULT_PAIRS, scanPair, type PairScanResult } from './confluence.js'
 import { activeSessions, sessionFavoredPairs } from './trading-sessions.js'
 import { appendSignals, isDuplicateSignal, loadSignals, newSignalId, type StoredSignal } from './signals.js'
 import { formatSignalDigest, sendSignalEmail, type SendResult } from './notify.js'
+import { formatConviction } from './conviction.js'
 
 // The scheduled session-aware scan (2026-07-16): scans only the pairs the fitness matrix favors
 // for the sessions active right now, journals every notable signal, and notifies once per new
@@ -51,10 +52,10 @@ export function extractSignals(results: PairScanResult[], now: Date): Omit<Store
         kind: 'break_retest',
         direction: r.breakRetest.direction,
         level: r.breakRetest.level,
-        summary: `Break-retest ${r.breakRetest.direction}: level ${r.breakRetest.level} broken, retested, confirmed (${r.breakRetest.confirmation.type}). Gate it with entryType "break_retest" before any entry.`,
+        summary: `Break-retest ${r.breakRetest.direction}: level ${r.breakRetest.level} broken, retested, confirmed (${r.breakRetest.confirmation.type})${r.breakRetestConviction ? ` — ${formatConviction(r.breakRetestConviction)}` : ''}. Gate it with entryType "break_retest" (≈breakeven after costs — disclose) before any entry.`,
         sessionFitness: r.sessionFitness,
         activeSessions: r.activeSessions,
-        details: r.breakRetest as unknown as Record<string, unknown>,
+        details: { ...r.breakRetest, conviction: r.breakRetestConviction } as unknown as Record<string, unknown>,
       })
     }
     if (r.bosSetup) {
@@ -64,10 +65,10 @@ export function extractSignals(results: PairScanResult[], now: Date): Omit<Store
         kind: 'bos',
         direction: r.bosSetup.direction,
         level: r.bosSetup.targets[0], // T1 = the broken structure level — the setup's anchor
-        summary: `BOS first-entry ${r.bosSetup.direction}: structure broke, first counter-swing confirmed. Gate it with entryType "bos" before any entry.`,
+        summary: `BOS first-entry ${r.bosSetup.direction}: structure broke, first counter-swing confirmed${r.bosConviction ? ` — ${formatConviction(r.bosConviction)}` : ''}. Gate it with entryType "bos" before any entry.`,
         sessionFitness: r.sessionFitness,
         activeSessions: r.activeSessions,
-        details: r.bosSetup as unknown as Record<string, unknown>,
+        details: { ...r.bosSetup, conviction: r.bosConviction } as unknown as Record<string, unknown>,
       })
     }
     if (r.verdict === 'AT_ZONE' && r.rejectionCandle?.pass && r.direction && r.zone && r.score >= 2) {
