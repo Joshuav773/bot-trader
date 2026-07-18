@@ -444,7 +444,11 @@ export async function fetchCandles(
   const params = new URLSearchParams({ granularity: granularity.toUpperCase(), price: 'BA' })
   if (opts?.from) params.set('from', opts.from)
   if (opts?.to) params.set('to', opts.to)
-  if (opts?.count !== undefined && !opts?.from && !opts?.to) params.set('count', String(opts.count))
+  // OANDA rejects count+from+to together (over-specified range), but count IS valid alongside a
+  // single from OR to bound (e.g. "count candles ending at `to`") — only drop count when both
+  // from and to are given. Previously dropped count whenever either was set, which silently
+  // capped paginated fetches (scripts/backtest-multiyear.mts) to OANDA's ~500-candle default.
+  if (opts?.count !== undefined && !(opts?.from && opts?.to)) params.set('count', String(opts.count))
 
   const data = (await oandaFetch(
     LIVE_BASE,

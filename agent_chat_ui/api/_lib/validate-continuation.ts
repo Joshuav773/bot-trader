@@ -3,7 +3,7 @@ import { fetchCalendar } from './forexfactory.js'
 import { checkNews, checkRR } from './validate-setup.js'
 import { newsPhaseGuard } from './news-phases.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
-import { activeSessions, isFridayCutoff, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
+import { activeSessions, isFridayCutoff, isFxMarketClosed, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { pipSize, type Direction } from './trade-math.js'
 
 // The code-enforced gate for break-retest continuation entries — the second sanctioned entry
@@ -98,6 +98,9 @@ export async function validateBreakRetest(
   }
   if (isFridayCutoff(d.now)) {
     failures.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
+  }
+  if (isFxMarketClosed(d.now)) {
+    failures.push('Market closed (weekend): no candles are printing, so freshness checks are frozen — nothing detected now is a live setup.')
   }
   try {
     const events = await d.fetchCalendar('this')
