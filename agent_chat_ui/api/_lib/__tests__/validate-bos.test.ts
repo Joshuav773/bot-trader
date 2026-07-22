@@ -34,9 +34,37 @@ function h4Fixture(): Candle[] {
   })
 }
 
-function deps(overrides: Partial<{ h4: Candle[]; calendar: CalendarEvent[] }> = {}) {
+// Daily fixture with a clear bullish HH/HL structure -- opposes the SHORT fixture above. Same
+// flat-spacer-plus-anchor technique, alternating low/high anchors so both findSwingHighs and
+// findSwingLows each confirm two rising points (verified directly: highs [1.095, 1.10], lows
+// [1.08, 1.082] -> structureDirection LONG).
+function bullishDailyFixture(): Candle[] {
+  const BASE_HIGH = 1.09
+  const BASE_LOW = 1.085
+  const anchors: Record<number, Partial<Candle>> = {
+    2: { open: 1.087, high: 1.0885, low: 1.08, close: 1.086 }, // swing low 1 (1.08)
+    7: { open: 1.088, high: 1.095, low: 1.0865, close: 1.093 }, // swing high 1 (1.095)
+    12: { open: 1.089, high: 1.0895, low: 1.082, close: 1.0875 }, // swing low 2 (1.082 > 1.08 -- HL)
+    17: { open: 1.0895, high: 1.1, low: 1.088, close: 1.098 }, // swing high 2 (1.10 > 1.095 -- HH)
+  }
+  return Array.from({ length: 20 }, (_, i) => {
+    const a = anchors[i]
+    return {
+      time: `d${i}`,
+      complete: true,
+      volume: 100,
+      high: a?.high ?? BASE_HIGH,
+      low: a?.low ?? BASE_LOW,
+      open: a?.open ?? 1.0875,
+      close: a?.close ?? 1.0875,
+    }
+  })
+}
+
+function deps(overrides: Partial<{ h4: Candle[]; daily: Candle[]; calendar: CalendarEvent[] }> = {}) {
   return {
-    fetchCandles: async () => overrides.h4 ?? h4Fixture(),
+    fetchCandles: async (_instrument: string, granularity: string) =>
+      granularity === 'D' ? (overrides.daily ?? overrides.h4 ?? h4Fixture()) : (overrides.h4 ?? h4Fixture()),
     fetchCalendar: async () => overrides.calendar ?? [],
     now: LONDON_TUESDAY,
   }
@@ -85,6 +113,55 @@ describe('validateBos — the BOS first-entry gate', () => {
     const result = await validateBos(GOOD_CLAIM, deps({ calendar: events }))
     expect(result.verdict).toBe('FAIL')
     expect(result.failures.join(' ')).toMatch(/News-phase guard/)
+  })
+
+  // Downgraded from FAIL to a warning 2026-07-21 after multi-year re-measurement: the ~1yr gain
+  // (+0.125R) collapsed to +0.021R (noise) while cutting 35% of trades -- a real drawdown-shape
+  // benefit survived, not an expectancy one, so this stays informational (see validate-bos.ts).
+  it('WARNS (does not FAIL) when Daily structure clearly opposes the detected SHORT setup', async () => {
+    const result = await validateBos(GOOD_CLAIM, deps({ daily: bullishDailyFixture() }))
+    expect(result.verdict).toBe('PASS')
+    expect(result.failures).toEqual([])
+    expect(result.warnings.join(' ')).toMatch(/Daily structure is LONG/)
+  })
+
+  it('degrades a Daily-candle fetch failure to a warning, not a failure', async () => {
+    const d = deps()
+    let calls = 0
+    const result = await validateBos(GOOD_CLAIM, {
+      ...d,
+      fetchCandles: async (instrument: string, granularity: string) => {
+        calls++
+        if (granularity === 'D') throw new Error('OANDA 503')
+        return d.fetchCandles(instrument, granularity)
+      },
+    })
+    expect(calls).toBeGreaterThan(1) // both the H4 re-detection and the Daily check were attempted
+    expect(result.verdict).toBe('PASS')
+    expect(result.warnings.join(' ')).toMatch(/Daily candles.*unchecked/)
+  })
+
+  // T2-EXIT RESCUE (2026-07-21, multi-year confirmed +0.598R/65.7% win over 198 trades, session-
+  // gated). Same detected setup (entry 1.12, stop 1.1255, 55 pips risk) but a claim with a thin
+  // T1 (1.117, 30 pips reward -> rr 0.545, fails the >=1.0 floor) and a strong T2 (1.098, 220 pips
+  // reward -> rr 4.0 alone, clears both floors on its own).
+  it('rescues via T2 when the full T1/T2 check fails but T2 alone clears the floors', async () => {
+    const claim = { instrument: 'EUR_USD', direction: 'SHORT' as const, entry: 1.12, stop: 1.1255, targets: [1.117, 1.098] }
+    const result = await validateBos(claim, deps())
+    expect(result.verdict).toBe('PASS')
+    expect(result.failures).toEqual([])
+    expect(result.rescuedViaT2).toBe(true)
+    expect(result.warnings.join(' ')).toMatch(/Rescued via T2/)
+    expect(result.computed.rrT1).toBeCloseTo(4.0, 1) // rrT1 now reflects the T2-only check
+  })
+
+  it('still FAILs when neither T1 nor T2 alone clears the floors', async () => {
+    // T1 thin (as above) AND T2 also thin (only 60 pips reward -> rr ~1.09, fails the >=2.0 floor
+    // required of a sole/last target).
+    const claim = { instrument: 'EUR_USD', direction: 'SHORT' as const, entry: 1.12, stop: 1.1255, targets: [1.117, 1.114] }
+    const result = await validateBos(claim, deps())
+    expect(result.verdict).toBe('FAIL')
+    expect(result.rescuedViaT2).toBeUndefined()
   })
 
   it('degrades a calendar outage to a warning, not a failure', async () => {

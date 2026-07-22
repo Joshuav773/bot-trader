@@ -3,6 +3,8 @@
 // reimplemented — see docs/forex-reliability-plan.md, which explicitly calls out porting this
 // logic instead of writing a second copy.
 
+import type { Direction } from './trade-math.js'
+
 export interface Candle {
   time: string
   high: number
@@ -57,6 +59,32 @@ export function findSwingLows(candles: Candle[], lookaround = 2, rightLookaround
     if (isSwing) swings.push({ index: i, time: candles[i].time, price: centerLow })
   }
   return swings
+}
+
+// Higher-timeframe structure bias from the last two swing highs and lows: both rising (Higher
+// High + Higher Low) = LONG bias; both falling (Lower High + Lower Low) = SHORT bias; anything
+// else (mixed, or not enough swings yet) = no clear bias. This is the mechanical form of the
+// strategy docs' repeated, explicit rule -- 01_FUNDAMENTALS.md: "Primary analysis timeframes:
+// Daily, H4, H1 (in that order)"; 02_CONFLUENCE_STRATEGY.md: "NEVER call a direction opposing
+// H4/Daily structure" / "Structure not identified on H4/Daily -> NO TRADE" -- which no detector
+// or live gate enforced in code before 2026-07-21 (bos.ts operated on H4 alone, with zero
+// higher-timeframe awareness). A backtested Daily-agreement veto on H4 BOS across 11 pairs/~1yr
+// (2026-07-21) measured +0.242R/65.5% win (148 trades, no filter) -> +0.367R/71.0% win (100
+// trades, Daily-filtered) -- a real improvement, not a lagging-indicator trap like the SMA 66/85
+// veto tested and REJECTED the same week (that one ate winners because BOS fires before slow
+// moving averages flip; a swing-fractal read reacts fast enough not to have that problem).
+// Reused identically for both the swing system (H4 entries filtered by Daily) and the intraday
+// system (H1 entries filtered by H4) -- same function, one timeframe up in each case, matching
+// the docs' own Daily->H4->H1 cascade instead of hardcoding "Daily" as a special case.
+export function structureDirection(candles: OhlcCandle[]): Direction | undefined {
+  const highs = findSwingHighs(candles)
+  const lows = findSwingLows(candles)
+  if (highs.length < 2 || lows.length < 2) return undefined
+  const [prevHigh, lastHigh] = highs.slice(-2)
+  const [prevLow, lastLow] = lows.slice(-2)
+  if (lastHigh.price > prevHigh.price && lastLow.price > prevLow.price) return 'LONG'
+  if (lastHigh.price < prevHigh.price && lastLow.price < prevLow.price) return 'SHORT'
+  return undefined
 }
 
 // The zone-origin rule as code: a demand (LONG) / supply (SHORT) zone is anchored at the origin

@@ -50,9 +50,26 @@ const STALE_BOS_BARS = 30
 // completed candles.
 const ENTRY_FRESHNESS_WINDOW = 3
 
-// Same 5-pip stop-buffer convention as continuation.ts's STOP_BUFFER_PIPS / confluence.ts's
-// zone-edge stop.
-const STOP_BUFFER_PIPS = 5
+// REAL-TIME FRESHNESS BOUND (2026-07-20, root-caused from the AUD_JPY/NZD_USD alerts that fired
+// 2026-07-20T03:53 UTC and immediately reversed): bar-count freshness alone is silently defeated
+// by a weekend close. H4 candles don't print while the market is shut (Fri 21:00 -> Sun 21:00
+// UTC), so a swing candle from Friday afternoon can still occupy array position `length - 3` on
+// Monday morning -- only 2 real candles (Fri 17:00, Sun 21:00 reopen) separate it from "now," even
+// though ~2.5 real days have passed and the weekend gave the market time to fully re-price. Both
+// live alerts anchored on the SAME Friday-13:00 swing and both saw their structure re-break in the
+// opposite direction within the first two H4 candles of the new week. During a normal weekday, 3
+// H4 bars IS 12 hours -- this bound is a no-op then and only binds across a weekend gap, which is
+// exactly the case it exists to catch.
+const ENTRY_FRESHNESS_HOURS = ENTRY_FRESHNESS_WINDOW * 4
+
+// Tightened from 5 to 2 pips (2026-07-21) after a parameter sweep found the wider buffer wasn't
+// optimal: 2 pips beat 5 on expectancy, trade count, AND drawdown, confirmed multi-year (~1yr:
+// 0.650R/49 trades -> 0.869R/51; ~3.2yr: 1.107R/175 trades -> 1.502R/187, maxDD 7.04R -> 6.19R).
+// A tighter stop directly improves each setup's own R:R, which lets more setups clear checkRR's
+// floors -- the gain comes from more trades passing the gate, not from a thinner sample surviving
+// by luck. This departs from continuation.ts's own 5-pip buffer (untested by this sweep) --
+// intentional, not an oversight; the two entry types were not assumed to share an optimum.
+const STOP_BUFFER_PIPS = 2
 
 // The most recent Higher Low: walking backward through confirmed swing lows, the first one whose
 // price exceeds the swing low immediately before it. A plain "most recent swing low" isn't
@@ -170,6 +187,16 @@ export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, p
   // swing must be confirmed within the last 3 completed candles of the array.
   const freshCutoff = h4Candles.length - ENTRY_FRESHNESS_WINDOW
   if (entrySwing.index < freshCutoff) return undefined
+
+  // REAL-TIME FRESHNESS BOUND: reject a swing that only passes the bar-count check because a
+  // weekend close suppressed candle prints (see constant doc above). Time filter skipped only if
+  // either timestamp fails to parse (defensive; live OANDA candles always have valid ISO times).
+  const lastCandleMs = Date.parse(h4Candles[h4Candles.length - 1].time)
+  const swingMs = Date.parse(entrySwing.time)
+  if (Number.isFinite(lastCandleMs) && Number.isFinite(swingMs)) {
+    const ageHours = (lastCandleMs - swingMs) / (3600 * 1000)
+    if (ageHours > ENTRY_FRESHNESS_HOURS) return undefined
+  }
 
   const swingCandle = h4Candles[entrySwing.index]
   const entry = swingCandle.close
