@@ -279,6 +279,10 @@ export async function executeRecommendationTool(
         if (targets.length === 0 || !Number.isFinite(targets[0])) {
           return { content: 'targets must include at least T1.', is_error: true }
         }
+        // Mutable record-time view of targets -- normally identical to the parsed `targets`, but
+        // the BOS T2-rescue path (below) narrows this to [T2] only, since a rescued setup never
+        // cleared T1 as a reachable exit and persisting the original pair would misrepresent it.
+        let recordTargets = targets
         const confluenceScore = Number(input.confluenceScore)
         const confluenceFactors = (input.confluenceFactors as { name: string; level: number }[] | undefined) ?? []
 
@@ -387,7 +391,12 @@ export async function executeRecommendationTool(
           }
           rrToT1 = validation.computed.rrT1 ?? 0
           codeVerdict = 'PASS'
-          gateNote = 'logged, triggered (BOS gate PASS)'
+          if (validation.rescuedViaT2 && targets.length >= 2) {
+            recordTargets = [targets[1]]
+            gateNote = 'logged, triggered (BOS gate PASS -- rescued via T2, T1 R:R too thin; ticket is T2-only)'
+          } else {
+            gateNote = 'logged, triggered (BOS gate PASS)'
+          }
         } else if (entry !== null && entryType === 'break_retest') {
           // Break-retest continuation green-light: gated by independent server-side re-detection
           // (validate-continuation.ts) instead of the zone checks — a zone-origin test would
@@ -478,7 +487,7 @@ export async function executeRecommendationTool(
           zone,
           entry,
           stop,
-          targets,
+          targets: recordTargets,
           confluenceScore,
           confluenceFactors,
           codeVerdict,

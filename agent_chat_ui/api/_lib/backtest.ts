@@ -47,6 +47,14 @@ export interface WalkForwardOptions {
   // system would refuse. Callers measuring anything H1-history-dependent should pass 60 and
   // disclose the difference from the older 10-candle baselines.
   h1Lookback?: number
+  // Duration of one step candle in ms. Defaults to 4h (H4) — the granularity every published
+  // measurement in this repo was taken at; leaving this unset reproduces those baselines exactly.
+  // Pass the true step granularity when replaying other timeframes (e.g. 1h when the `h4` array
+  // actually holds H1 candles and `h1` holds M15). Getting this wrong is not a tuning knob but a
+  // correctness bug: the step-close time derived from it bounds which lower-timeframe candles the
+  // signal may see — too long leaks future candles into the signal (lookahead), too short starts
+  // the exit walk inside the entry candle.
+  stepMs?: number
 }
 
 export interface SimTrade {
@@ -176,14 +184,41 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
   const signal = opts.signal ?? defaultSignal(pair)
   const spread = opts.spreadPips ?? typicalSpreadPips(pair)
   const h1Lookback = opts.h1Lookback ?? DEFAULT_H1_LOOKBACK
+  const stepMs = opts.stepMs ?? H4_MS
   const trades: SimTrade[] = []
+
+  // PERF (2026-07-20): at H4/H1 step/exit granularity the naive per-step `h1.filter(...)` and
+  // per-trade future-`h1.filter(...)` (plus the repeated `new Date(...).getTime()` inside each) are
+  // cheap. At H1-step/M15-exit scale over multiple years (tens of thousands of steps x tens of
+  // thousands of exit candles) they are not -- this is what made the multi-year intraday run
+  // intractable. Fix: parse every timestamp ONCE into parallel numeric arrays, and replace both
+  // filters with index math against those arrays. This changes only how the same comparisons are
+  // computed, never what they compare -- see the determinism check referenced in the PR that added
+  // this for a byte-identical-output proof against the old filter-based version.
+  const h4Times = h4.map((c) => t(c.time))
+  const h1Times = h1.map((c) => t(c.time))
+
+  // INVARIANT: h1Ptr is always the count of h1 candles with time <= the current step's closeTime --
+  // equivalently, the index of the first h1 candle strictly AFTER closeTime. h4Times is strictly
+  // increasing (a real candle series) and stepMs is constant, so closeTime = h4Times[i] + stepMs is
+  // monotonically non-decreasing as i advances -- and i only ever increases through this loop
+  // (either i++ on no-signal, or the skip-past-exit while loop below). That means h1Ptr only ever
+  // needs to move FORWARD across the ENTIRE walk: one pointer, advanced a little further at each
+  // step, does the job of a fresh O(h1.length) filter per step. It is not reset between iterations
+  // on purpose -- resetting it would reintroduce the O(steps x h1.length) cost this exists to kill.
+  let h1Ptr = 0
 
   let i = warmup
   while (i < h4.length) {
     const stepCandle = h4[i]
-    const closeTime = t(stepCandle.time) + H4_MS
+    const closeTime = h4Times[i] + stepMs
     const h4Slice = h4.slice(0, i + 1)
-    const h1Slice = h1.filter((c) => t(c.time) <= closeTime).slice(-h1Lookback)
+    // Advance the pointer past every h1 candle now known to have closed by closeTime. Equivalent to
+    // the old `h1.filter((c) => t(c.time) <= closeTime)` in the candles it selects (h1 is
+    // time-sorted, so "count of candles <= closeTime" and "filter <= closeTime" select the same
+    // prefix) -- just without re-scanning candles already counted on a prior step.
+    while (h1Ptr < h1.length && h1Times[h1Ptr] <= closeTime) h1Ptr++
+    const h1Slice = h1.slice(Math.max(0, h1Ptr - h1Lookback), h1Ptr)
     const mid = stepCandle.close
 
     const sig = signal(h4Slice, h1Slice, mid)
@@ -194,22 +229,28 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
 
     // ENTRY SIMULATION: one open trade per pair at a time (enforced structurally — we don't call
     // signal() again until this trade is resolved below and i has been advanced past it).
-    // EXIT SIMULATION: walk H1 candles strictly after this step's close, first touch wins. A
-    // single H1 candle whose range spans BOTH stop and target is a real OHLC ambiguity that can't
-    // be resolved from the candle alone — same convention as evaluation.ts's evaluateFromCandles
-    // ("a single candle whose range spans both stop and target ... conservatively assumes the
-    // adverse outcome (stop) happened first"), applied here identically: stop is checked first.
-    const future = h1.filter((c) => t(c.time) > closeTime)
+    // EXIT SIMULATION: walk H1 candles strictly after this step's close, first touch wins. h1Ptr
+    // already marks the first h1 candle with time > closeTime, so scanning forward from index
+    // h1Ptr visits exactly the candles the old `h1.filter((c) => t(c.time) > closeTime)` produced,
+    // in the same order -- no array is allocated to do it. A single H1 candle whose range spans
+    // BOTH stop and target is a real OHLC ambiguity that can't be resolved from the candle alone —
+    // same convention as evaluation.ts's evaluateFromCandles ("a single candle whose range spans
+    // both stop and target ... conservatively assumes the adverse outcome (stop) happened first"),
+    // applied here identically: stop is checked first.
     let exit: { time: string; price: number; status: 'win' | 'loss' } | undefined
-    for (const c of future) {
+    let exitIdx = -1
+    for (let j = h1Ptr; j < h1.length; j++) {
+      const c = h1[j]
       const hitStop = sig.direction === 'LONG' ? c.low <= sig.stop : c.high >= sig.stop
       const hitTarget = sig.direction === 'LONG' ? c.high >= sig.target : c.low <= sig.target
       if (hitStop) {
         exit = { time: c.time, price: sig.stop, status: 'loss' }
+        exitIdx = j
         break
       }
       if (hitTarget) {
         exit = { time: c.time, price: sig.target, status: 'win' }
+        exitIdx = j
         break
       }
     }
@@ -245,8 +286,10 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
         costPips: spread,
       })
       // Skip signals while a trade is open: resume scanning only from the first H4 candle whose
-      // own close comes after this trade's exit.
-      while (i < h4.length && t(h4[i].time) + H4_MS <= t(exit.time)) i++
+      // own close comes after this trade's exit. exitIdx is the same candle exit.time came from, so
+      // h1Times[exitIdx] is exit.time already parsed -- reuse it instead of re-parsing the string.
+      const exitTime = h1Times[exitIdx]
+      while (i < h4.length && h4Times[i] + stepMs <= exitTime) i++
     } else {
       // No future H1 data resolves this trade — still open when the data runs out. Excluded from
       // every expectancy stat (summarize() filters status !== 'open'), and since there's no more

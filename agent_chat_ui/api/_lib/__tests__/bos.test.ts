@@ -141,8 +141,8 @@ describe('findFirstEntryAfterBos -- SHORT (first Lower High after BOS)', () => {
     expect(s.entrySwing.index).toBe(17)
     expect(s.entrySwing.price).toBeCloseTo(1.125, 6)
     expect(s.entry).toBeCloseTo(1.12, 6) // close of the t17 candle
-    // stop = entrySwing.price + 5 pips (pipSize('EUR_USD') = 0.0001) = 1.125 + 0.0005
-    expect(s.stop).toBeCloseTo(1.1255, 6)
+    // stop = entrySwing.price + 2 pips (pipSize('EUR_USD') = 0.0001) = 1.125 + 0.0002
+    expect(s.stop).toBeCloseTo(1.1252, 6)
     // targets = [level, 2*level - entrySwing.price] = [1.105, 2*1.105 - 1.125] = [1.105, 1.085]
     expect(s.targets[0]).toBeCloseTo(1.105, 6)
     expect(s.targets[1]).toBeCloseTo(1.085, 6)
@@ -155,6 +155,39 @@ describe('findFirstEntryAfterBos -- SHORT (first Lower High after BOS)', () => {
     const bos = detectBos(candles) as BosEvent
     expect(bos).toBeDefined() // BOS itself is well within the 30-candle staleness bound
     expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeUndefined()
+  })
+
+  // Real-world case (2026-07-20): AUD_JPY and NZD_USD BOS alerts fired at 03:53 UTC Monday,
+  // anchored on an entry swing from Friday 13:00 UTC. Bar-count freshness passed (only 2 real H4
+  // candles print between a Friday-afternoon swing and Monday-morning "now" -- Friday 17:00 and
+  // the Sunday-21:00 reopen candle -- so the swing still sat at array position length-3). Both
+  // setups reversed within the first two H4 candles of the new week. This fixture reproduces the
+  // exact bar-count/calendar-time mismatch: entrySwing.index passes the ENTRY_FRESHNESS_WINDOW
+  // check, but the real gap between the swing and the last candle is ~63 hours, far past the
+  // 12-hour (3 H4 bars) real-time bound the fix adds.
+  it('rejects a bar-count-fresh entry swing whose real elapsed time spans a weekend gap', () => {
+    const candles = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' } // entry swing, Friday
+      if (i === 18) return { ...c, time: '2026-07-17T17:00:00Z' } // last pre-weekend candle
+      if (i === 19) return { ...c, time: '2026-07-20T03:53:00Z' } // Monday "now" -- ~63h later
+      return c
+    })
+    const bos = detectBos(candles) as BosEvent
+    expect(bos).toBeDefined() // BOS itself (bar-count staleness, 30 bars) is unaffected
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeUndefined()
+  })
+
+  // Sanity check: the same fixture with normal 4h-spaced weekday timestamps (no weekend gap)
+  // must still pass -- the real-time bound is a no-op mid-week, exactly as designed.
+  it('still accepts the same bar-count-fresh swing when the elapsed real time is a normal weekday gap', () => {
+    const candles = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' }
+      if (i === 18) return { ...c, time: '2026-07-17T17:00:00Z' }
+      if (i === 19) return { ...c, time: '2026-07-17T21:00:00Z' } // normal next H4 print, +8h total
+      return c
+    })
+    const bos = detectBos(candles) as BosEvent
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeDefined()
   })
 
   it('returns undefined when the BOS cannot be located in the given candle set', () => {
@@ -181,8 +214,8 @@ describe('findFirstEntryAfterBos -- LONG (first Higher Low after BOS), mirror', 
     expect(s.entrySwing.index).toBe(17)
     expect(s.entrySwing.price).toBeCloseTo(1.108, 6)
     expect(s.entry).toBeCloseTo(1.112, 6) // close of the t17 candle
-    // stop = entrySwing.price - 5 pips = 1.108 - 0.0005
-    expect(s.stop).toBeCloseTo(1.1075, 6)
+    // stop = entrySwing.price - 2 pips = 1.108 - 0.0002
+    expect(s.stop).toBeCloseTo(1.1078, 6)
     // targets = [level, 2*level - entrySwing.price] = [1.128, 2*1.128 - 1.108] = [1.128, 1.148]
     expect(s.targets[0]).toBeCloseTo(1.128, 6)
     expect(s.targets[1]).toBeCloseTo(1.148, 6)
