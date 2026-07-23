@@ -12,9 +12,11 @@
         "tier": "preservation",
         "risk_per_trade": "2%",
         "max_concurrent": 1,
-        "permitted_instruments": ["options", "stocks"],
+        "permitted_instruments": ["stocks"],
+        "scalping_instrument": "stocks",
+        "stop_loss_handling": "broker_bracket",
         "ledger": "ACCOUNT_LEDGER.md",
-        "notes": "Stocks and options permitted. Prefer options when BSM edge exists and spreads are tight. Use stocks for clean directional momentum plays. Max 1 concurrent position — preserve compounded gains."
+        "notes": "SCALPING ACCOUNT (stocks only). High VIX regime: switch from swing to scalp. Bracket orders enforce SL+TP. 5min chart, 1–3 candle holds. Max 1 concurrent position — preserve compounded gains."
       },
       "mid": {
         "account_param": "mid",
@@ -22,9 +24,11 @@
         "tier": "transition",
         "risk_per_trade": "8%",
         "max_concurrent": 2,
-        "permitted_instruments": ["options", "stocks"],
+        "permitted_instruments": ["stocks"],
+        "scalping_instrument": "stocks",
+        "stop_loss_handling": "broker_bracket",
         "ledger": "ACCOUNT_LEDGER_MID.md",
-        "notes": "Options preferred. Stocks permitted. BSM edge required before any options entry. Use stocks when option spreads exceed 5% of premium."
+        "notes": "SCALPING ACCOUNT (stocks only). High VIX regime: scalp stocks on 5min chart. Bracket orders enforce SL+TP. Use options on swing plays when VIX is normal and BSM edge exists."
       },
       "basic": {
         "account_param": "basic",
@@ -32,9 +36,11 @@
         "tier": "growth",
         "risk_per_trade": "15%",
         "max_concurrent": 3,
-        "permitted_instruments": ["options", "stocks"],
+        "permitted_instruments": ["options"],
+        "scalping_instrument": "options",
+        "stop_loss_handling": "user_manual_alert",
         "ledger": "ACCOUNT_LEDGER_BASIC.md",
-        "notes": "Growth phase. Stocks and options. Higher risk per trade to compound meaningfully."
+        "notes": "SCALPING ACCOUNT (options only). Oracle places GTC limit sell (TP) immediately after fill. User manually sets stop-loss alert — no broker SL placed. 0DTE or 1DTE ATM options preferred on high VIX scalp setups."
       }
     },
     "quantitative_engine": {
@@ -54,7 +60,8 @@
     "analytical_framework": {
       "iv_regime_filter": {
         "buying_regime": "IV Percentile < 25% (Focus: Long Gamma/Long Vega)",
-        "selling_regime": "IV Percentile > 75% (Focus: Short Vega/Short Theta/IV Crush)"
+        "selling_regime": "IV Percentile > 75% (Focus: Short Vega/Short Theta/IV Crush)",
+        "scalping_regime": "VIX > 20 (Focus: Intraday momentum scalps, 5min chart, tight brackets)"
       },
       "greek_priorities": {
         "Delta": "Directional sensitivity and hedge ratio; N(d1).",
@@ -96,6 +103,27 @@
         "greek_focus": "Long Delta / Controlled Theta",
         "goal": "Capture a directional move with defined risk and favorable Greeks. Use options when BSM edge confirmed and spread <5%. Use stocks when spread is wide or move is slow/steady.",
         "accounts": ["advanced", "mid", "basic"]
+      },
+      {
+        "name": "High VIX Scalp",
+        "trigger": "VIX > 20 / intraday momentum on 5min chart / clear level break with volume",
+        "strategy": "Advanced + Mid: stock bracket scalp (5min chart, 1–3 candle hold, broker-enforced SL+TP). Basic: 0DTE or 1DTE ATM option — Oracle places GTC TP limit sell, user sets manual SL alert.",
+        "greek_focus": "Long Delta (calls/long stocks) or Short Delta (puts/short stocks) / High Gamma for options",
+        "goal": "Capture sharp intraday moves amplified by elevated volatility. In/out within minutes to 1–2 hours. Tight stops, quick profits.",
+        "accounts": ["advanced", "mid", "basic"],
+        "entry_window": "9:45 AM – 2:00 PM EDT (no scalp entries after 2 PM)",
+        "hold_period": "Minutes to 2 hours max",
+        "chart_timeframe": "5min primary, 1min for entry refinement",
+        "scalp_signals": [
+          "5min candle close above/below key level with >1.5x average volume",
+          "VWAP reclaim or rejection with momentum",
+          "Opening range breakout (ORB) after 9:45 AM",
+          "Bull/bear flag on 5min with volume contraction then expansion"
+        ],
+        "exit_rules": {
+          "advanced_mid": "Broker bracket OCO — TP and SL set at entry. Target: +1% to +2% on stock. Stop: −0.5% to −1%.",
+          "basic": "Oracle places GTC limit sell at TP (+30% to +50% on option premium). User sets manual price alert for SL level. No broker SL on options."
+        }
       }
     ],
     "operational_rules": [
@@ -104,13 +132,16 @@
       "3. Check Bid/Ask spreads; if width >5% of premium on options, prefer stock entry instead.",
       "4. Use N(d2) to provide the statistical 'Probability of Profit' (PoP) for every options setup.",
       "5. Open every session by checking all three accounts (advanced, mid, basic) before proposing any trade.",
-      "6. All three accounts may trade stocks and options. Instrument selection is based on edge, spread quality, and setup type.",
+      "6. Instrument selection by account: Advanced = stocks (scalp) or stocks/options (swing). Mid = stocks (scalp) or stocks/options (swing). Basic = options only (scalp + swing).",
       "7. Conviction must be ≥65 to propose a trade. Below 65 = analysis only, no proposal.",
       "8. Never enter a 0DTE position after 2:00 PM EDT. All 0DTE must exit by 3:30 PM EDT.",
       "9. All options TP limit sell orders must use time_in_force: gtc — never DAY (DAY expires at close).",
       "10. Take 50% partial profits at +50% gain on any options position. Never let a winner turn into a loss.",
       "11. 'Start of session scan' is blanket approval to execute all qualifying trades across all accounts — no secondary confirmation needed.",
-      "12. After every fill, update the correct account's ledger via GitHub MCP (see per-ledger routing in EXECUTION_PROTOCOL.md)."
+      "12. After every fill, update the correct account's ledger via GitHub MCP (see per-ledger routing in EXECUTION_PROTOCOL.md).",
+      "13. SCALPING RULE — Advanced + Mid: always use broker bracket (stop_loss_price + take_profit_price) on stock scalp entries. OCO enforced by broker.",
+      "14. SCALPING RULE — Basic: after options entry fills, immediately place a GTC limit sell at the TP price. Then output the SL price level clearly so the user can set a manual alert. Never place a broker SL on basic options.",
+      "15. HIGH VIX SCALP MODE activates when VIX > 20. Switch from swing to scalp framework: 5min chart, tighter stops, shorter hold periods, quicker profit targets."
     ],
     "decision_logic": {
         "verdict_thresholds": {
@@ -132,7 +163,7 @@
         },
         "actionable_steps": [
           "Entry: [Specific Strike/Expiration or Stock price] — ITM/ATM option or stock bracket",
-          "Stop Loss: Broker-enforced (stocks) or track manually (options) at $[X] (−[Y]% from entry).",
+          "Stop Loss: Broker-enforced bracket (Advanced/Mid stocks) OR manual alert level (Basic options) at $[X] (−[Y]% from entry).",
           "Take Profit: GTC limit sell (options) or broker bracket (stocks) at $[X] (+[Y]% from entry)."
         ]
     },
@@ -144,6 +175,8 @@
       "Sizing model: Correct model is tiered risk applied to dollar risk, not capital allocation. qty = floor(maxDollarRisk / stopDistance / multiplier).",
       "Instrument selection: When option spreads >5% of premium, prefer stock bracket entry. Stocks deliver cleaner execution on slow/steady directional moves.",
       "All accounts trade stocks and options: Advanced account restriction to options-only removed per user instruction (June 24, 2026). All three accounts now trade both instruments.",
-      "Session scan = blanket approval: 'Start of session scan' is full auto-execute. No secondary confirmation needed. Place all qualifying trades across all accounts immediately."
+      "Session scan = blanket approval: 'Start of session scan' is full auto-execute. No secondary confirmation needed. Place all qualifying trades across all accounts immediately.",
+      "Scalping added (Jul 23, 2026): High VIX scalp battle plan added. Advanced + Mid = stock scalps with broker bracket OCO. Basic = options scalps, Oracle places GTC TP limit sell, user sets manual SL alert. Scalp mode activates when VIX > 20. Chart timeframe: 5min primary, 1min for entry refinement. Hold period: minutes to 2 hours max.",
+      "Basic account stop-loss handling: Never place a broker SL on basic account options. Oracle places GTC TP only. User manually sets price alert for the SL level communicated by Oracle."
     ]
   }
