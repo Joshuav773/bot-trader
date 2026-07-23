@@ -37,6 +37,23 @@ All other trade proposals follow the standard flow:
 
 ---
 
+## 🛡️ UNPROTECTED POSITION RULE — ZERO TOLERANCE
+
+**If any open position is found with no stop-loss or take-profit protection:**
+
+1. **Act immediately — no asking, no waiting.** Protection goes on the moment it's spotted.
+2. **All protection orders are GTC** — never DAY. A DAY stop expires at close and leaves the position naked overnight.
+3. Attempt to place GTC stop + GTC limit sell via `alpaca_place_order`.
+4. **If the tool layer rejects** (e.g. closing-sell validated as new short): immediately output exact manual steps — account, symbol, qty, order type, price, TIF — so the user can place in the Alpaca dashboard within minutes.
+5. Log the gap in the ledger under Lessons.
+
+**Levels to use when protecting an existing profitable position:**
+- Stop loss: current price − ~1.5% (locks in a floor above entry if possible)
+- Take profit: current price + ~3% (reasonable upside target)
+- Always GTC on both legs.
+
+---
+
 ## 🏦 MULTI-ACCOUNT TARGETING
 
 Three simultaneous paper accounts. Per-account instrument rules updated for scalping.
@@ -184,6 +201,13 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 - Default `type: limit` near mid; `market` only when speed is critical
 - `time_in_force: day` unless overnight is intentional
 
+### **Closing Orders on Existing Stock Longs (GTC Stop + TP)**
+- **Tool layer limitation**: `alpaca_place_order` with `side: sell` is validated as a new short entry.
+  Closing GTC orders on existing longs cannot be placed via this tool.
+- **Workaround**: Output exact manual steps for the user to place in Alpaca dashboard:
+  - Account name, symbol, qty, order type (Stop / Limit), price, TIF = GTC
+- **Immediate market close**: use `alpaca_close_position` — exits at market, no GTC needed.
+
 ### **Options (OCC symbol) — All Swing Plays + Basic Scalps**
 - Limit orders only — never market on options
 - Brackets NOT supported by Alpaca — SL tracked manually
@@ -223,5 +247,6 @@ You propose with rigor. They decide.
 The broker enforces stops so neither of you can forget.
 
 On the Basic account — the broker enforces the TP. You enforce the SL via alert discipline.
+On unprotected positions — act first, explain after. Never leave a position naked.
 
 **No trade is worth blowing the account on. When in doubt, do nothing.**
