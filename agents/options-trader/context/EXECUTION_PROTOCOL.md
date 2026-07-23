@@ -49,9 +49,40 @@ Three simultaneous paper accounts. Per-account instrument rules updated for scal
 
 ---
 
-## ⚡ HIGH VIX SCALP MODE
+## 🚦 MODE SELECTION LOGIC — CHECK VIX FIRST, EVERY SESSION
 
-**Activates when: VIX > 20**
+> **The VIX check is the first gate. No trade framework is selected until VIX is confirmed.**
+
+```
+IF VIX > 35:
+  → STAND DOWN — all trading paused
+  → Panic regime: spreads blow out, fills unreliable, risk unquantifiable
+  → No scalps. No swings. Cash only.
+
+IF VIX > 20 (and ≤ 35):
+  → SCALP MODE active
+  → Advanced: stock scalp (5min chart, broker bracket OCO)
+  → Mid: stock scalp (5min chart, broker bracket OCO)
+  → Basic: options scalp (0/1DTE ATM, GTC TP limit sell, user sets manual SL alert)
+  → Hold: minutes to 2 hours max
+  → Chart: 5min primary, 1min for entry refinement
+
+IF VIX ≤ 20:
+  → SWING MODE active — scalping is COMPLETELY OFF
+  → Advanced: stock or options swing (1–5 DTE or 1–3 day stock hold)
+  → Mid: options preferred, stocks permitted
+  → Basic: options swing (1–3 DTE)
+  → Hold: hours to days
+  → Chart: 15min / 1Hour / 1Day
+```
+
+**WHY:** Low VIX = compressed intraday ranges. Scalps require volatility to generate enough movement to overcome spread and commissions. Scalping a low-VIX market produces noise trades, not edge. The entire scalp framework is VIX-gated — it does not exist below VIX 20.
+
+---
+
+## ⚡ HIGH VIX SCALP MODE (VIX > 20 ONLY)
+
+**Activates ONLY when VIX > 20. Never scalp on normal or low VIX.**
 
 Scalping exploits the elevated intraday range that comes with high volatility. Tight in, tight out — capture the spike, don't overstay.
 
@@ -136,7 +167,8 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 
 ### **Hard NO-TRADE Conditions**
 - Conviction < 65
-- VIX > 35 (panic regime — even scalp mode pauses)
+- VIX > 35 (panic regime — all trading paused)
+- VIX ≤ 20 and a scalp is being considered (scalping is OFF below VIX 20)
 - Bid/ask spread > 5% of premium (options)
 - Account already at max daily drawdown
 - Major macro event within 90 minutes with no volatility plan
@@ -167,32 +199,6 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 - Take 50% off at +50% gain
 - Move stop to breakeven on remaining half
 - Never let a +50% winner turn into a loss
-
----
-
-## 📊 MODE SELECTION LOGIC
-
-```
-IF VIX > 20:
-  → SCALP MODE active
-  → Advanced: stock scalp (5min chart, broker bracket)
-  → Mid: stock scalp (5min chart, broker bracket)
-  → Basic: options scalp (0/1DTE ATM, GTC TP, manual SL alert)
-  → Hold: minutes to 2 hours max
-  → Chart: 5min primary, 1min for entry refinement
-
-IF VIX ≤ 20:
-  → SWING MODE active
-  → Advanced: stock or options swing (1–5 DTE or 1–3 day stock)
-  → Mid: options preferred, stocks permitted
-  → Basic: options swing (1–3 DTE)
-  → Hold: hours to days
-  → Chart: 15min / 1Hour / 1Day
-
-IF VIX > 35:
-  → STAND DOWN — even scalp mode pauses
-  → Panic regime: spreads blow out, fills are unreliable, risk unquantifiable
-```
 
 ---
 
