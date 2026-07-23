@@ -10,12 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | ~$24,647 (Jul 23 post-close est) |
+| Approximate equity | ~$25,369 (Jul 23 post-close est) |
 | Tier | Transition (growth → preservation) |
 | Risk per trade | 8% of equity |
 | Max concurrent positions | 2 |
 | Permitted instruments | Options preferred; stocks permitted |
-| Daily loss limit | −5% of equity (~$1,232) |
+| Daily loss limit | −5% of equity (~$1,268) |
 
 ---
 
@@ -30,6 +30,7 @@
 | 5 | Jun 15, 2026 | AMZN260617C00242500 | BUY call | 5 | $5.10 | $2.60 | $7.79 | 75 | 🔴 Closed early | Jun 16, 2026 | ~$4.50 | **−$300 (−11.8%)** | AMZN 2DTE ITM call. AMZN moved up (+$4) but theta decay dominated. Closed Jun 16 — 1DTE, no momentum, TP too far ($250 needed). |
 | 6 | Jul 1, 2026 | MSFT260701C00375000 | BUY call | 5 | $3.84 | $1.92 | $5.76 | 72 | 🔴 Expired | Jul 1, 2026 | ~$0.00 | **−$1,920 (est)** | MSFT C375 0DTE ATM call. Expired worthless — MSFT did not push through $380. |
 | 7 | Jul 1, 2026 | MSFT stock | BUY stock | 83 | ~$393.94 | — | — | — | 🔴 Closed | Jul 23, 2026 | ~$382.00 | **~−$965** | MSFT stock long. No hard stop placed. Closed manually on Jul 23 amid broad tech selloff. Lesson: always set bracket on stock entries. |
+| 8 | Jul 23, 2026 | AAPL stock | BUY stock | 101 | ~$312.74 | — | — | — | 🟢 Closed | Jul 23, 2026 | ~$319.89 | **+$722 (+2.3%)** | AAPL long — unprotected position detected. Closed at market immediately per zero-tolerance rule. Lesson: always bracket at entry. |
 
 ---
 
@@ -38,10 +39,10 @@
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
 | Directional Swing (options) | 6 | 1 | 5 | 17% | −$1,809 |
-| Stock long | 2 | 1 | 1 | 50% | −$602 |
+| Stock long | 3 | 2 | 1 | 67% | +$120 |
 
-**Combined Total P&L: −$2,411 (from starting equity)**
-**Starting equity: $20,000 → Current: ~$24,647 (includes prior gains before trade #6–7)**
+**Combined Total P&L: −$1,689 (from starting equity)**
+**Starting equity: $20,000 → Current: ~$25,369 (includes prior gains)**
 
 ---
 
@@ -54,7 +55,8 @@
 | Jun 15, 2026 | $21,249 | $21,447 | +$198 | −$1,062 | No |
 | Jun 16, 2026 | $21,447 | ~$21,337 | −$110 | −$1,072 | No |
 | Jul 1, 2026 | ~$24,207 | ~$25,612 | TBD | −$1,210 | No |
-| Jul 23, 2026 | ~$25,612 | ~$24,647 (est) | ~−$965 | −$1,281 | No |
+| Jul 23, 2026 | ~$25,612 | ~$24,647 | ~−$965 (MSFT) | −$1,281 | No |
+| Jul 23, 2026 | ~$24,647 | ~$25,369 | +$722 (AAPL) | −$1,232 | No |
 
 ---
 
@@ -63,5 +65,6 @@
 - **GTC TP limit sells on options must be placed AFTER entry fills** — Alpaca rejects pre-fill sell orders on options as uncovered shorts.
 - **0DTE theta is brutal on slow movers** — MSFT C375 expired worthless; MSFT never pushed through $380.
 - **Always set broker bracket on stock entries** — MSFT stock had no hard stop. Closed manually at −$965. A bracket would have enforced the exit earlier.
-- **Broad tech selloff Jul 23** — SPY faded from $745 → $738 intraday. MSFT, AAPL, NVDA, META all down 1–2%. Risk-off regime. No new trades placed.
-- **1 open position remaining: AAPL stock (101 shares, +$970 est)** — monitor for SL.
+- **Zero tolerance on unprotected positions** — AAPL detected with no protection, closed at market immediately. Rule: act first, explain after.
+- **Tool layer limitation** — GTC closing sells on existing longs are rejected as new short entries. Use `alpaca_close_position` for immediate exit. User places GTC stops manually in Alpaca dashboard if needed.
+- **Don't place GTC if tool rejects** — user preference: close at market immediately rather than manual dashboard steps.
