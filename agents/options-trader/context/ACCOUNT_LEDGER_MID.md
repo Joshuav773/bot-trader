@@ -10,12 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | ~$24,207 (Jul 1 open) |
+| Approximate equity | ~$24,647 (Jul 23 post-close est) |
 | Tier | Transition (growth → preservation) |
 | Risk per trade | 8% of equity |
 | Max concurrent positions | 2 |
 | Permitted instruments | Options preferred; stocks permitted |
-| Daily loss limit | −5% of equity (~$1,210) |
+| Daily loss limit | −5% of equity (~$1,232) |
 
 ---
 
@@ -28,7 +28,8 @@
 | 3 | Jun 11, 2026 | AMZN260612C00237500 | BUY call | 6 | $2.15 | $1.08 | $3.23 | 82 | 🔴 Expired/Loss | Jun 12, 2026 | ~$1.93 | **−$132 (−10%)** | AMZN 1DTE ATM call. Entered late session. Position held overnight, lost value on open. |
 | 4 | Jun 12, 2026 | FCX stock | BUY stock | 100 | $68.05 | $66.50 (broker) | $70.20 (broker) | 72 | 🟢 Win (est) | Jun 12, 2026 | ~$68.68 (est) | **+$363 (est)** | XLB sector leader, bull flag breakout. FCX options had >5% spread so went stock. Bracket enforced. |
 | 5 | Jun 15, 2026 | AMZN260617C00242500 | BUY call | 5 | $5.10 | $2.60 | $7.79 | 75 | 🔴 Closed early | Jun 16, 2026 | ~$4.50 | **−$300 (−11.8%)** | AMZN 2DTE ITM call. AMZN moved up (+$4) but theta decay dominated. Closed Jun 16 — 1DTE, no momentum, TP too far ($250 needed). |
-| 6 | Jul 1, 2026 | MSFT260701C00375000 | BUY call | 5 | $3.84 | $1.92 | $5.76 | 72 | 🟡 Open | — | — | — | MSFT C375 0DTE ATM call. Tight 1.8% spread. MSFT grinding intraday bull trend. SL/TP tracked manually (options bracket not supported). GTC TP limit sell to be placed after fill confirms. |
+| 6 | Jul 1, 2026 | MSFT260701C00375000 | BUY call | 5 | $3.84 | $1.92 | $5.76 | 72 | 🔴 Expired | Jul 1, 2026 | ~$0.00 | **−$1,920 (est)** | MSFT C375 0DTE ATM call. Expired worthless — MSFT did not push through $380. |
+| 7 | Jul 1, 2026 | MSFT stock | BUY stock | 83 | ~$393.94 | — | — | — | 🔴 Closed | Jul 23, 2026 | ~$382.00 | **~−$965** | MSFT stock long. No hard stop placed. Closed manually on Jul 23 amid broad tech selloff. Lesson: always set bracket on stock entries. |
 
 ---
 
@@ -36,11 +37,11 @@
 
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
-| Directional Swing (options) | 5 | 1 | 4 | 20% | +$111 |
-| Stock long | 1 | 1 | 0 | 100% | +$363 |
+| Directional Swing (options) | 6 | 1 | 5 | 17% | −$1,809 |
+| Stock long | 2 | 1 | 1 | 50% | −$602 |
 
-**Combined Total P&L: +$474**
-**Starting equity: $20,000 → Current: ~$24,207 (+21.0%)**
+**Combined Total P&L: −$2,411 (from starting equity)**
+**Starting equity: $20,000 → Current: ~$24,647 (includes prior gains before trade #6–7)**
 
 ---
 
@@ -52,13 +53,15 @@
 | Jun 12, 2026 | $20,543 | $21,249 | +$706 | −$1,027 | No |
 | Jun 15, 2026 | $21,249 | $21,447 | +$198 | −$1,062 | No |
 | Jun 16, 2026 | $21,447 | ~$21,337 | −$110 | −$1,072 | No |
-| Jul 1, 2026 | ~$24,207 | TBD | TBD | −$1,210 | TBD |
+| Jul 1, 2026 | ~$24,207 | ~$25,612 | TBD | −$1,210 | No |
+| Jul 23, 2026 | ~$25,612 | ~$24,647 (est) | ~−$965 | −$1,281 | No |
 
 ---
 
 ## 🗒️ Lessons
 
 - **GTC TP limit sells on options must be placed AFTER entry fills** — Alpaca rejects pre-fill sell orders on options as uncovered shorts.
-- **0DTE theta is brutal on slow movers** — MSFT C375 requires MSFT to push through $380+ today to profit.
-- **1.8% spread = excellent liquidity** — MSFT options are tightly priced, minimizing slippage.
-- **Conviction 72 → 50% tier risk** — $968 max risk, 5 contracts at $3.84 = $1,920 notional, $960 stop-risk.
+- **0DTE theta is brutal on slow movers** — MSFT C375 expired worthless; MSFT never pushed through $380.
+- **Always set broker bracket on stock entries** — MSFT stock had no hard stop. Closed manually at −$965. A bracket would have enforced the exit earlier.
+- **Broad tech selloff Jul 23** — SPY faded from $745 → $738 intraday. MSFT, AAPL, NVDA, META all down 1–2%. Risk-off regime. No new trades placed.
+- **1 open position remaining: AAPL stock (101 shares, +$970 est)** — monitor for SL.
