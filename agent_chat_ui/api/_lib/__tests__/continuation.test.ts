@@ -260,6 +260,29 @@ describe('findBreakRetest -- the 2026-07-15 GBP/JPY validation case, re-verified
     expect(findBreakRetest('GBP_JPY', gbpjpyH4Candles(), h1)).toBeUndefined()
   })
 
+  it('rejects a weekend-stale confirmation that array-index freshness alone would pass (rule 5b, 2026-07-24)', () => {
+    // The break candle is h4Time(14) = 2026-07-16T09:00Z (a Thursday). Place the retest+confirmation
+    // late Friday, then the next array element on Monday — a real FX weekend gap. The confirmation
+    // sits at index 1 of a 3-element array, so the ARRAY-INDEX freshness check (freshCutoff = 0)
+    // passes it; only the real-time bound (rule 5b) can catch that it is ~72h stale. A Friday
+    // confirmation reading "fresh" on Monday is the exact bug bos.ts fixed on 2026-07-20.
+    const weekendGap: OhlcCandle[] = [
+      { time: '2026-07-17T20:00:00Z', open: 218.2, high: 218.3, low: 218.25, close: 218.28 }, // Fri, before-qualifying
+      { time: '2026-07-17T21:00:00Z', open: 217.98, high: 218.56, low: 217.959, close: 218.54 }, // Fri, retest+confirmation
+      { time: '2026-07-20T21:00:00Z', open: 218.54, high: 218.7, low: 218.45, close: 218.65 }, // Mon (weekend gap)
+    ]
+    expect(findBreakRetest('GBP_JPY', gbpjpyH4Candles(), weekendGap)).toBeUndefined()
+
+    // Control: the identical OHLC shape with the third candle one hour later (no weekend gap) is
+    // genuinely fresh and must still be caught — proving rule 5b rejects staleness, not the shape.
+    const noGap: OhlcCandle[] = [
+      { time: '2026-07-17T20:00:00Z', open: 218.2, high: 218.3, low: 218.25, close: 218.28 },
+      { time: '2026-07-17T21:00:00Z', open: 217.98, high: 218.56, low: 217.959, close: 218.54 },
+      { time: '2026-07-17T22:00:00Z', open: 218.54, high: 218.7, low: 218.45, close: 218.65 },
+    ]
+    expect(findBreakRetest('GBP_JPY', gbpjpyH4Candles(), noGap)).toBeDefined()
+  })
+
   it('rejects a stale H4 break: more than 30 completed H4 candles have passed since the break', () => {
     // Same shape as the base fixture, but padded with 30 extra flat H4 candles after the break so
     // the break (still at index 11) is now more than BREAK_STALENESS_H4_CANDLES old.

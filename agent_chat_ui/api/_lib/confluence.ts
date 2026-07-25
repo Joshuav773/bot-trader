@@ -56,6 +56,15 @@ export interface PairScanResult {
   // shootout: +0.308R/159 trades, 66% win rate, the strongest aggregate measured). Enterable
   // only via log_recommendation with entryType "bos" (validate-bos.ts re-detects server-side).
   bosSetup?: BosSetup
+  // Intraday (H1) BOS first-entry setup — the only entry-type expansion this repo's backtesting
+  // has ever validated with a durable, multi-year, ALL-11-PAIRS-positive edge (+0.954R/719 trades,
+  // 59.0% win, 18.2 trades/month vs the H4 system's ~5-10/month). Detected the same way as
+  // `bosSetup` (bos.ts, unmodified) but off H1 candles instead of H4. Enterable only via
+  // log_recommendation entryType "bos_intraday" (validate-bos-intraday.ts re-detects server-side).
+  // CAVEAT, disclosed every time this fires: the realistic-fill test that flipped the H4-gated
+  // BOS edge negative (-0.167R, Round 8) has NOT been re-run for this variant, and intraday stops
+  // are smaller (~15-20 pips vs H4's ~24) — fill quality matters proportionally more here, not less.
+  bosSetupIntraday?: BosSetup
   // Harmonic XABCD pattern whose projected D zone contains current price (harmonics.ts).
   // PROVISIONAL: measured +0.103R over only 51 trades — positive but too thin to gate an entry
   // type on yet. Context only; never enterable on its own.
@@ -96,11 +105,14 @@ export async function scanPair(pair: string, deps: Partial<ScanDeps> = {}): Prom
   const d = { ...defaultDeps, ...deps }
   const instrument = pair.toUpperCase()
 
-  // H1 count 60 (was 10): the break-retest detector needs the break candle, which can sit a day
-  // or two behind the fresh retest confirmation; 10 candles only ever covered the confirmation.
+  // H1 count 150 (was 60, raised further from the original 10): the break-retest detector needs
+  // the break candle, which can sit a day or two behind the fresh retest confirmation; 150 also
+  // matches backtest-intraday.mts's LIVE_STEP_WINDOW, the depth the intraday BOS variant was
+  // actually measured against — feeding it less would re-detect against a shallower window than
+  // the backtest that validated it.
   const [h4, h1, { bid, ask }] = await Promise.all([
     d.fetchCandles(instrument, 'H4', { count: 150 }),
-    d.fetchCandles(instrument, 'H1', { count: 60 }),
+    d.fetchCandles(instrument, 'H1', { count: 150 }),
     d.fetchPrice(instrument),
   ])
   const mid = (bid + ask) / 2
@@ -195,6 +207,17 @@ export function scanPairFromCandles(
     )
   }
 
+  // Intraday (H1) BOS first-entry detection — same function as the H4 case above, fed H1 candles
+  // instead. Independent of the H4 bosSetup: both can fire simultaneously on different structure.
+  const closedH1 = h1.filter((c) => c.complete !== false)
+  const bosIntraday = findBosSetup(pair, closedH1.slice(-150))
+  if (bosIntraday) {
+    base.bosSetupIntraday = bosIntraday
+    base.reasons.push(
+      `BOS-INTRADAY (H1): fresh ${bosIntraday.direction} first-entry after structure break (entry ${bosIntraday.entry}, stop ${bosIntraday.stop}, T1 ${bosIntraday.targets[0]}) — enterable only via log_recommendation entryType "bos_intraday". CAVEAT: multi-year validated on raw/session-gated detection (+0.954R/719 trades, all 11 pairs positive), but the realistic-fill test that flipped the analogous H4 edge negative has not been re-run for this timeframe.`,
+    )
+  }
+
   // Harmonic D-completion visibility (PROVISIONAL — +0.103R/51 trades, context only, not
   // enterable): surfaced when current price sits inside a projected D zone.
   for (const dir of ['LONG', 'SHORT'] as Direction[]) {
@@ -212,7 +235,7 @@ export function scanPairFromCandles(
   // setup — the "more confirmations = stronger analysis" principle, as grading rather than gating
   // (the one measured hard-veto cut BOS's expectancy 64%). Uses the same candles the detection
   // used; new Date() matches the isFridayCutoff convention above.
-  const closedH1ForGrade = h1.filter((c) => c.complete !== false)
+  const closedH1ForGrade = closedH1
   if (base.bosSetup) {
     base.bosConviction = gradeSetup(pair, closedH4, closedH1ForGrade, base.bosSetup, new Date(), {
       sessionFitness,
@@ -383,9 +406,10 @@ export const CONFLUENCE_TOOLS: Anthropic.Tool[] = [
     name: 'run_confluence_scan',
     description:
       'Mechanically scan pairs against the 5-step confluence protocol (H4 structure, swing-origin zone, in-zone ' +
-      'factors, session fitness, news, distribution guard). Call this FIRST on every morning/session scan and ' +
-      'present its results as the baseline; it also fetches all candles server-side, so do not call ' +
-      'fetch_live_price per pair afterwards.',
+      'factors, session fitness, news, distribution guard), plus BOS detection on both H4 (bosSetup) and H1 ' +
+      '(bosSetupIntraday — the higher-frequency, multi-year all-pairs-positive variant, see CAVEAT in its own ' +
+      'reasons string) and break-retest. Call this FIRST on every morning/session scan and present its results as ' +
+      'the baseline; it also fetches all candles server-side, so do not call fetch_live_price per pair afterwards.',
     input_schema: {
       type: 'object' as const,
       properties: {

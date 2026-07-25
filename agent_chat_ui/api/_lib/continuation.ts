@@ -51,9 +51,39 @@ export interface BreakRetestSetup {
   confirmation: { type: string; pass: boolean }
 }
 
-// Rule 5 (FRESHNESS): the retest/confirmation candle must be one of the last 3 elements of
-// h1Candles — this is a live-entry signal, not a history report of a break that already ran.
+// Rule 5 (FRESHNESS): the retest/confirmation candle must be one of the last FRESHNESS_WINDOW
+// elements of h1Candles — this is a live-entry signal, not a history report of a break that
+// already ran.
 const FRESHNESS_WINDOW = 3
+
+// REAL-TIME FRESHNESS BOUND (2026-07-24) — ported from bos.ts's ENTRY_FRESHNESS_HOURS. The
+// array-index freshness check (rule 5) is silently defeated by a weekend close exactly as bos.ts's
+// bar-count check was (root-caused there on 2026-07-20): candles don't print while the market is
+// shut, so a Friday-afternoon confirmation can still occupy one of the last FRESHNESS_WINDOW array
+// positions on Monday despite being ~63 real hours old. bos.ts got a real-elapsed-time bound;
+// continuation.ts was never brought along until this was found. The bound is FRESHNESS_WINDOW
+// bar-intervals of real time — a no-op mid-week (when array position and real time agree), binding
+// only across a gap. Skipped when timestamps don't parse (synthetic test fixtures using bare
+// labels), matching bos.ts's Number.isFinite convention.
+function confirmationTooStale(candles: OhlcCandle[], confirmedTime: string): boolean {
+  const lastMs = Date.parse(candles[candles.length - 1].time)
+  const confMs = Date.parse(confirmedTime)
+  if (!Number.isFinite(lastMs) || !Number.isFinite(confMs)) return false
+  // Bar interval = the smallest positive gap between consecutive candles — the true timeframe
+  // spacing, unaffected by the very weekend gaps this guards against (a gap is a LARGE diff, never
+  // the minimum).
+  let intervalMs = Infinity
+  for (let i = 1; i < candles.length; i++) {
+    const a = Date.parse(candles[i - 1].time)
+    const b = Date.parse(candles[i].time)
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      const d = b - a
+      if (d > 0 && d < intervalMs) intervalMs = d
+    }
+  }
+  if (!Number.isFinite(intervalMs)) return false
+  return lastMs - confMs > FRESHNESS_WINDOW * intervalMs
+}
 
 // Rule 6, stop buffer: same 5-pip convention as confluence.ts's STOP_BUFFER_PIPS.
 const STOP_BUFFER_PIPS = 5
@@ -268,6 +298,12 @@ export function findBreakRetestForDirection(
   // ran is a history report, not a live-entry signal.
   const freshCutoff = h1Candles.length - FRESHNESS_WINDOW
   if (confirmed.index < freshCutoff) return undefined
+
+  // Rule 5b: REAL-TIME FRESHNESS. The array-index check above is defeated by a weekend gap (see
+  // confirmationTooStale's doc) -- a Friday confirmation can still sit in the last FRESHNESS_WINDOW
+  // array slots on Monday. Reject a confirmation whose real-clock age exceeds FRESHNESS_WINDOW
+  // bar-intervals; a no-op mid-week, binds only across a gap.
+  if (confirmationTooStale(h1Candles, confirmed.candle.time)) return undefined
 
   const targets = computeTargets(h4Candles, level.price, direction)
   if (!targets) return undefined
