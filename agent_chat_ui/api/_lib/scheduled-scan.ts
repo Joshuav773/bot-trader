@@ -3,6 +3,9 @@ import { activeSessions, isFxMarketClosed, sessionFavoredPairs } from './trading
 import { appendSignals, isDuplicateSignal, loadSignals, newSignalId, type StoredSignal } from './signals.js'
 import { formatSignalDigest, sendSignalEmail, type SendResult } from './notify.js'
 import { formatConviction } from './conviction.js'
+import { autoExecuteBosSetups, type AutoExecCandidate, type AutoExecResult, type AutoExecDeps } from './auto-execute.js'
+import { fetchOpenTradeInstruments, fetchSizingInputs, placeOrderProgrammatic, tradingEnv } from './oanda.js'
+import { executeRecommendationTool } from './recommendations.js'
 
 // The scheduled session-aware scan (2026-07-16): scans only the pairs the fitness matrix favors
 // for the sessions active right now, journals every notable signal, and notifies once per new
@@ -16,7 +19,31 @@ export interface ScheduledScanDeps {
   loadSignals: typeof loadSignals
   appendSignals: typeof appendSignals
   sendEmail: (digest: { subject: string; text: string }) => Promise<SendResult>
+  // Auto paper-executor. Injected (default = the real one below) so the scan is testable without
+  // OANDA. The default is env-gated OFF and hard practice-only — see auto-execute.ts's four layers.
+  autoExecute: (candidates: AutoExecCandidate[]) => Promise<AutoExecResult[]>
   now: Date
+}
+
+// The real auto-executor deps, assembled from env + the OANDA/recommendation functions. enabled is
+// read per-call from the env so flipping AUTO_PAPER_EXECUTE doesn't require a redeploy of the module.
+function realAutoExecDeps(): AutoExecDeps {
+  const riskPct = Number(process.env.AUTO_PAPER_RISK_PCT)
+  const maxUnits = Number(process.env.AUTO_PAPER_MAX_UNITS)
+  return {
+    enabled: !!process.env.AUTO_PAPER_EXECUTE,
+    tradingEnv,
+    riskFraction: (Number.isFinite(riskPct) && riskPct > 0 ? riskPct : 0.5) / 100,
+    maxUnits: Number.isFinite(maxUnits) && maxUnits >= 1 ? maxUnits : 100000,
+    getOpenPairs: fetchOpenTradeInstruments,
+    getSizingInputs: async (pair) => {
+      const s = await fetchSizingInputs(pair)
+      return 'error' in s ? s : { balance: s.balance, quoteAccountLoss: s.quoteAccountLoss }
+    },
+    logRecommendation: (input) => executeRecommendationTool('log_recommendation', input),
+    placeOrder: (input) => placeOrderProgrammatic(input),
+    updateRecommendation: (input) => executeRecommendationTool('update_recommendation', input),
+  }
 }
 
 const defaultDeps: ScheduledScanDeps = {
@@ -24,6 +51,7 @@ const defaultDeps: ScheduledScanDeps = {
   loadSignals,
   appendSignals,
   sendEmail: sendSignalEmail,
+  autoExecute: (candidates) => autoExecuteBosSetups(candidates, realAutoExecDeps()),
   now: new Date(),
 }
 
@@ -36,6 +64,9 @@ export interface ScheduledScanSummary {
   newSignals: StoredSignal[]
   duplicatesSkipped: number
   email: SendResult | { sent: false; reason: 'no new signals' | 'market closed (weekend)' }
+  // Auto paper-execute outcomes for the fresh BOS / intraday-BOS signals (empty unless
+  // AUTO_PAPER_EXECUTE is set and practice-mode; see auto-execute.ts).
+  autoExecuted: AutoExecResult[]
 }
 
 // Which scan results are worth journaling + notifying. Break-retest setups are fresh by
@@ -71,6 +102,21 @@ export function extractSignals(results: PairScanResult[], now: Date): Omit<Store
         details: { ...r.bosSetup, conviction: r.bosConviction } as unknown as Record<string, unknown>,
       })
     }
+    // Intraday (H1) BOS — Round 10's scan field, journaled here since 2026-07-25 so the cron sees it
+    // (and the auto-executor can act on it). Same shape as the H4 BOS above, off H1 structure.
+    if (r.bosSetupIntraday) {
+      out.push({
+        at: now.toISOString(),
+        pair: r.pair,
+        kind: 'bos_intraday',
+        direction: r.bosSetupIntraday.direction,
+        level: r.bosSetupIntraday.targets[0],
+        summary: `BOS-intraday (H1) first-entry ${r.bosSetupIntraday.direction}: H1 structure broke, first counter-swing confirmed. Gate it with entryType "bos_intraday" (multi-year backtest-positive, realistic-fill unvalidated — disclose) before any entry.`,
+        sessionFitness: r.sessionFitness,
+        activeSessions: r.activeSessions,
+        details: { ...r.bosSetupIntraday } as unknown as Record<string, unknown>,
+      })
+    }
     if (r.verdict === 'AT_ZONE' && r.rejectionCandle?.pass && r.direction && r.zone && r.score >= 2) {
       out.push({
         at: now.toISOString(),
@@ -102,6 +148,7 @@ export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): P
     newSignals: [],
     duplicatesSkipped: 0,
     email: { sent: false, reason: 'no new signals' },
+    autoExecuted: [],
   }
   // Weekend guard (2026-07-18): no candles print while the market is closed, so the detectors'
   // candle-count freshness windows freeze and Friday's setups re-alert every time the 6h dedupe
@@ -143,5 +190,23 @@ export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): P
 
   summary.newSignals = fresh
   summary.email = email
+
+  // Auto paper-execute the fresh BOS / intraday-BOS signals (no-op unless AUTO_PAPER_EXECUTE is set
+  // and practice-mode — see auto-execute.ts). Built from the journaled signal's own details, which
+  // carry the setup's entry/stop/targets verbatim from the detector. Numbers that don't parse cleanly
+  // sink to computeUnits -> 0 -> skipped, so a malformed detail can never place a bad order.
+  const autoCandidates: AutoExecCandidate[] = fresh
+    .filter((s) => s.kind === 'bos' || s.kind === 'bos_intraday')
+    .map((s) => ({
+      pair: s.pair,
+      entryType: s.kind as 'bos' | 'bos_intraday',
+      direction: s.direction,
+      entry: Number((s.details as { entry?: unknown }).entry),
+      stop: Number((s.details as { stop?: unknown }).stop),
+      targets: (((s.details as { targets?: unknown }).targets as number[]) ?? []).map(Number),
+    }))
+  if (autoCandidates.length > 0) {
+    summary.autoExecuted = await d.autoExecute(autoCandidates)
+  }
   return summary
 }
