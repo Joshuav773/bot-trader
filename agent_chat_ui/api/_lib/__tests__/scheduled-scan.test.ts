@@ -61,6 +61,14 @@ const XAU_BREAK_RETEST = {
   confirmation: { type: 'engulfing', pass: true },
 }
 
+const BOS_INTRADAY = {
+  direction: 'LONG' as const,
+  entry: 1.1,
+  stop: 1.095,
+  targets: [1.105, 1.11] as [number, number],
+  entrySwing: { index: 145, price: 1.095, time: '2026-07-16T16:00:00Z' },
+}
+
 describe('extractSignals — what is journal/notify-worthy', () => {
   it('extracts a break-retest signal (the exact setup missed live on 2026-07-16)', () => {
     const signals = extractSignals([scanResult({ breakRetest: XAU_BREAK_RETEST })], NY_ONLY)
@@ -86,6 +94,14 @@ describe('extractSignals — what is journal/notify-worthy', () => {
     // Sub-minimum score -> not a signal even with a passing candle.
     const weak = scanResult({ ...atZone, score: 1 })
     expect(extractSignals([weak], NY_ONLY)).toHaveLength(0)
+  })
+
+  it('extracts a bos_intraday signal from bosSetupIntraday (Round 10 field, journaled since 2026-07-25)', () => {
+    const signals = extractSignals([scanResult({ pair: 'EUR_USD', bosSetupIntraday: BOS_INTRADAY })], NY_ONLY)
+    expect(signals).toHaveLength(1)
+    expect(signals[0].kind).toBe('bos_intraday')
+    expect(signals[0].direction).toBe('LONG')
+    expect((signals[0].details as { entry?: number }).entry).toBe(1.1)
   })
 })
 
@@ -286,5 +302,26 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     const summary = await runScheduledScan(deps)
     expect(summary.errors).toEqual([{ pair: 'USD_JPY', error: 'OANDA 503' }])
     expect(summary.newSignals).toHaveLength(1)
+  })
+
+  it('routes fresh BOS/intraday-BOS signals to the injected auto-executor with parsed fields', async () => {
+    const autoExecute = vi.fn(async (cands: { pair: string; entryType: string }[]) =>
+      cands.map((c) => ({ pair: c.pair, entryType: c.entryType, placed: true, reason: 'stub-placed' })),
+    )
+    const { deps } = makeDeps({
+      scanPair: vi.fn(async (pair: string) =>
+        pair === 'EUR_USD' ? scanResult({ pair, bosSetupIntraday: BOS_INTRADAY }) : scanResult({ pair, verdict: 'NO_TRADE' }),
+      ),
+      autoExecute,
+    })
+    const summary = await runScheduledScan(deps)
+    expect(autoExecute).toHaveBeenCalledOnce()
+    const cands = autoExecute.mock.calls[0][0] as { pair: string; entryType: string; entry: number; stop: number }[]
+    const intraday = cands.find((c) => c.entryType === 'bos_intraday')
+    expect(intraday).toBeDefined()
+    expect(intraday!.pair).toBe('EUR_USD')
+    expect(intraday!.entry).toBe(1.1)
+    expect(intraday!.stop).toBe(1.095)
+    expect(summary.autoExecuted.some((r) => r.placed)).toBe(true)
   })
 })
