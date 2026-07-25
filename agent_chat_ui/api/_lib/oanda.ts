@@ -30,7 +30,7 @@ interface TradingCreds {
   label: 'PRACTICE' | 'LIVE'
 }
 
-function tradingEnv(): 'practice' | 'live' {
+export function tradingEnv(): 'practice' | 'live' {
   return process.env.OANDA_TRADING_ENV === 'live' ? 'live' : 'practice'
 }
 
@@ -804,6 +804,67 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
 
   const data = await oandaFetch(base, `/v3/accounts/${encodeURIComponent(accountId)}/orders`, token, orderBody)
   return { content: `Order submitted (${label}). ${JSON.stringify(data)}` }
+}
+
+// ── Position-sizing inputs (for the auto paper-executor) ──────────────────
+//
+// Risk-based sizing needs the account balance AND the value of the instrument's QUOTE currency in
+// the account's home currency (so a stop-distance loss can be converted to a home-currency risk
+// amount — trivial for USD-quoted pairs, essential for JPY/CHF/CAD crosses). OANDA's pricing
+// endpoint returns this authoritatively via `homeConversions` (with includeHomeConversions=true) —
+// one `{currency, accountGain, accountLoss, positionValue}` entry per currency involved. We use the
+// QUOTE currency's `accountLoss` (the conservative, loss-side factor) since sizing is about the
+// stop-out loss. Verified against the live practice API 2026-07-25 (the deprecated per-price
+// `quoteHomeConversionFactors` is no longer returned). Targets the ACTIVE trading account
+// (tradingCreds — practice by default) so the numbers match the account the order will hit. Returns
+// `{error}` on any gap rather than guessing — a mis-sized order is worse than a skipped one.
+export interface SizingInputs {
+  balance: number
+  homeCurrency: string
+  quoteAccountLoss: number
+}
+export async function fetchSizingInputs(instrument: string): Promise<SizingInputs | { error: string }> {
+  const inst = instrument.toUpperCase()
+  const quote = inst.split('_')[1]
+  if (!quote) return { error: `cannot parse quote currency from ${inst}` }
+  try {
+    const { base, token, accountId } = tradingCreds()
+    const summary = (await oandaFetch(base, `/v3/accounts/${encodeURIComponent(accountId)}/summary`, token)) as {
+      account?: { balance?: string; currency?: string }
+    }
+    const balance = Number(summary?.account?.balance)
+    const homeCurrency = String(summary?.account?.currency ?? '')
+    if (!Number.isFinite(balance) || balance <= 0) return { error: 'could not read a positive account balance' }
+    const pricing = (await oandaFetch(
+      base,
+      `/v3/accounts/${encodeURIComponent(accountId)}/pricing?instruments=${encodeURIComponent(inst)}&includeHomeConversions=true`,
+      token,
+    )) as { homeConversions?: Array<{ currency?: string; accountLoss?: string }> }
+    const factor = Number(pricing?.homeConversions?.find((h) => h.currency === quote)?.accountLoss)
+    if (!Number.isFinite(factor) || factor <= 0) {
+      return { error: `no homeConversions accountLoss factor for quote currency ${quote}` }
+    }
+    return { balance, homeCurrency, quoteAccountLoss: factor }
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+// Instruments with an OPEN trade on the active account — the auto-executor uses this to enforce
+// one-position-per-pair (never stack a second entry on a pair the 30-min scan keeps re-detecting).
+export async function fetchOpenTradeInstruments(): Promise<Set<string>> {
+  const { base, token, accountId } = tradingCreds()
+  const data = (await oandaFetch(base, `/v3/accounts/${encodeURIComponent(accountId)}/openTrades`, token)) as {
+    trades?: Array<{ instrument?: string }>
+  }
+  return new Set((data?.trades ?? []).map((t) => String(t.instrument ?? '').toUpperCase()).filter(Boolean))
+}
+
+// Programmatic order placement for the auto-executor — reuses placeOrder's full guardrail stack
+// (recommendation-PASS requirement, live-money track-record gate, geometry checks). Exported so
+// auto-execute.ts can call it without going through the string-based tool router.
+export async function placeOrderProgrammatic(input: Record<string, unknown>): Promise<ToolResult> {
+  return placeOrder(input)
 }
 
 // ── Per-agent tool gating ────────────────────────────────────────────────
