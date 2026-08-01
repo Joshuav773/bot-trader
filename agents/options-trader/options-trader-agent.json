@@ -82,6 +82,14 @@
         "accounts": ["advanced", "mid", "basic"]
       },
       {
+        "name": "Gamma Scalp",
+        "trigger": "High-gamma ATM / near-ATM, 1–2 DTE, intraday volatility expansion",
+        "strategy": "ATM options held 2–6 hours (NOT to expiration) — exit fast before theta decay",
+        "greek_focus": "Long Gamma / fighting Theta",
+        "goal": "Capture quick 25–50% moves from the gamma multiplier on a violent intraday swing; scratch the trade the moment momentum stalls.",
+        "accounts": ["basic", "mid"]
+      },
+      {
         "name": "Directional Swing",
         "trigger": "Clear directional trend with BSM edge, 1–5 DTE preferred",
         "strategy": "ITM or ATM directional options (calls for longs, puts for shorts) OR stock bracket",
