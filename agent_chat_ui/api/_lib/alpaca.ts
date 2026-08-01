@@ -240,7 +240,9 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         time_in_force: {
           type: 'string',
           enum: ['day', 'gtc', 'ioc', 'fok'],
-          description: 'Order duration. Default "day" for stocks. For options TP limit sells, always use "gtc".',
+          description:
+            'Order duration. Default "day" for stocks; "gtc" is fine for stock TP limit sells. ' +
+            'OPTIONS are "day"-only — Alpaca rejects gtc on options, so any option order is forced to "day".',
         },
         limit_price: { type: 'number', description: 'Required for limit / stop_limit orders.' },
         stop_price: { type: 'number', description: 'Required for stop / stop_limit orders.' },
@@ -266,6 +268,63 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         },
       },
       required: ['symbol', 'qty', 'side', 'stop_loss_price', 'take_profit_price', 'rationale'],
+    },
+  },
+  {
+    name: 'alpaca_place_option_strategy',
+    description:
+      'Open a DEFINED-RISK multi-leg option strategy as a single atomic order (Alpaca "mleg" order class). ' +
+      'ONLY call this AFTER the user has explicitly approved the trade — propose it in plain text first and wait for "yes / place it / approved".\n\n' +
+      'Use this for verticals (bull/bear call & put spreads), long straddles/strangles, iron condors, and iron butterflies — ' +
+      'any structure whose maximum loss is bounded. The tool computes the structural max-loss from the leg payoff and REJECTS ' +
+      'undefined-risk structures (e.g. a naked short call), so you cannot submit something that can lose an unlimited amount.\n\n' +
+      'CONSTRAINTS (Alpaca options): orders are LIMIT-only and time-in-force is always "day" (Alpaca rejects gtc on options, and ' +
+      'bracket/OCO/stop orders do not exist for options). All legs must share the SAME underlying and SAME expiration — ' +
+      'calendars/diagonals are not yet supported. At most 4 legs.\n\n' +
+      'RISK: structural max-loss must fit the tiered per-trade cap for the current account equity (same tiers as single-leg). ' +
+      'The take-profit is managed as a separate resting closing limit order (re-placed each session) — not attached here.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        ...ACCOUNT_PARAM,
+        strategy_name: {
+          type: 'string',
+          description: 'Descriptive name for the journal, e.g. "bull_call_spread", "iron_condor", "long_strangle".',
+        },
+        qty: { type: 'number', description: 'Number of strategy units (combos) to trade. Positive integer.' },
+        net_price: {
+          type: 'number',
+          description:
+            'Net limit price per strategy unit, in underlying points. SIGNED (Alpaca convention): ' +
+            'POSITIVE = net DEBIT you pay (e.g. 2.50 for a debit spread); NEGATIVE = net CREDIT you receive ' +
+            '(e.g. -1.20 for a credit spread / iron condor). This is both the order limit price and the basis for the max-loss calc.',
+        },
+        legs: {
+          type: 'array',
+          description: '2 to 4 option legs, ALL on the same underlying and same expiration.',
+          items: {
+            type: 'object' as const,
+            properties: {
+              symbol: { type: 'string', description: 'OCC option symbol, e.g. "SPY250620C00600000".' },
+              side: {
+                type: 'string',
+                enum: ['buy', 'sell'],
+                description: 'buy = long this leg (buy_to_open), sell = short this leg (sell_to_open).',
+              },
+              ratio_qty: {
+                type: 'number',
+                description: 'Relative quantity of this leg within one strategy unit (positive integer, usually 1).',
+              },
+            },
+            required: ['symbol', 'side', 'ratio_qty'],
+          },
+        },
+        rationale: {
+          type: 'string',
+          description: 'One-sentence summary of why this strategy was approved (embedded in client_order_id).',
+        },
+      },
+      required: ['strategy_name', 'qty', 'net_price', 'legs', 'rationale'],
     },
   },
   {
@@ -351,6 +410,10 @@ export async function executeAlpacaTool(
         const result = await placeOrder(input, account)
         return { ...result, content: prefix(result.content) }
       }
+      case 'alpaca_place_option_strategy': {
+        const result = await placeOptionStrategy(input, account)
+        return { ...result, content: prefix(result.content) }
+      }
       case 'alpaca_cancel_order': {
         await alpacaFetch(tradingBase(), `/v2/orders/${encodeURIComponent(String(input.order_id))}`, { method: 'DELETE' }, account)
         return { content: prefix(`Canceled order ${input.order_id}`) }
@@ -373,6 +436,62 @@ export async function executeAlpacaTool(
 // ── Order placement (with safety check) ────────────────────────────────
 
 const OCC_PATTERN = /^[A-Z]+\d{6}[CP]\d{8}$/
+
+// Full OCC decomposition: root + YYMMDD + C/P + 8-digit strike (strike × 1000).
+const OCC_FULL = /^([A-Z]+)(\d{6})([CP])(\d{8})$/
+
+interface ParsedOcc {
+  underlying: string
+  expiration: string // YYMMDD
+  type: 'C' | 'P'
+  strike: number
+}
+
+function parseOcc(symbol: string): ParsedOcc | null {
+  const m = OCC_FULL.exec(symbol)
+  if (!m) return null
+  return { underlying: m[1], expiration: m[2], type: m[3] as 'C' | 'P', strike: Number(m[4]) / 1000 }
+}
+
+// Underlying ticker for concurrency counting: the root for an option OCC, else the symbol itself.
+function underlyingOf(symbol: string): string {
+  return parseOcc(symbol)?.underlying ?? symbol
+}
+
+// Structural max-loss of a defined-risk option combo, computed from the expiration payoff.
+// The P&L at expiration is piecewise-linear with kinks at each strike, so the worst case lives at
+// S = 0, at one of the strikes, or at S → ∞. Only calls survive as S → ∞, so a negative net call
+// slope means unbounded loss (e.g. a naked short call) — we flag that and refuse the trade.
+// netDebitPoints is the signed net premium per strategy unit (+ = paid, − = received).
+interface RiskLeg {
+  type: 'C' | 'P'
+  strike: number
+  sign: number // +1 long, −1 short
+  ratio: number
+}
+
+function structuralMaxLoss(
+  legs: RiskLeg[],
+  netDebitPoints: number,
+  qty: number,
+): { maxLossDollars: number; unbounded: boolean } {
+  const callSlope = legs
+    .filter((l) => l.type === 'C')
+    .reduce((s, l) => s + l.sign * l.ratio, 0)
+  if (callSlope < 0) return { maxLossDollars: Infinity, unbounded: true }
+
+  const intrinsic = (S: number, l: RiskLeg) =>
+    l.type === 'C' ? Math.max(S - l.strike, 0) : Math.max(l.strike - S, 0)
+  const payoff = (S: number) => legs.reduce((s, l) => s + l.sign * l.ratio * intrinsic(S, l), 0)
+
+  const evalPoints = [0, ...legs.map((l) => l.strike)]
+  let minPnl = Infinity
+  for (const S of evalPoints) {
+    const pnl = (payoff(S) - netDebitPoints) * 100 * qty
+    if (pnl < minPnl) minPnl = pnl
+  }
+  return { maxLossDollars: minPnl < 0 ? -minPnl : 0, unbounded: false }
+}
 
 async function placeOrder(input: Record<string, unknown>, account: AccountId = 'advanced'): Promise<ToolResult> {
   const symbol = String(input.symbol).toUpperCase()
@@ -505,7 +624,8 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
     qty: String(qty),
     side,
     type,
-    time_in_force: tif,
+    // Options are day-only on Alpaca (gtc is rejected) — coerce regardless of what was requested.
+    time_in_force: isOption ? 'day' : tif,
     client_order_id: clientOrderId,
   }
   if (limitPrice !== undefined) body.limit_price = String(limitPrice)
@@ -529,6 +649,184 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
 
   return {
     content: `Order submitted (paper). Estimated notional $${notional.toFixed(2)}.${exitNote}\n\n${JSON.stringify(data, null, 2)}`,
+  }
+}
+
+// ── Multi-leg option strategy placement (defined-risk only) ─────────────
+
+interface StrategyLegInput {
+  symbol?: unknown
+  side?: unknown
+  ratio_qty?: unknown
+}
+
+async function placeOptionStrategy(
+  input: Record<string, unknown>,
+  account: AccountId = 'advanced',
+): Promise<ToolResult> {
+  const strategyName = String(input.strategy_name ?? 'option_strategy')
+  const qty = Number(input.qty)
+  const netPrice = Number(input.net_price)
+  const rationale = (input.rationale as string) ?? 'no rationale'
+  const rawLegs = input.legs as StrategyLegInput[] | undefined
+
+  if (!Number.isFinite(qty) || qty <= 0) {
+    return { content: `Invalid qty: ${input.qty}. Must be a positive number of strategy units.`, is_error: true }
+  }
+  if (!Number.isFinite(netPrice)) {
+    return {
+      content: 'Trade rejected: net_price is required (signed net limit per unit — positive debit / negative credit).',
+      is_error: true,
+    }
+  }
+  if (!Array.isArray(rawLegs) || rawLegs.length < 2 || rawLegs.length > 4) {
+    return { content: 'Trade rejected: an option strategy needs between 2 and 4 legs.', is_error: true }
+  }
+
+  // Parse + validate each leg.
+  const parsed: { symbol: string; side: 'buy' | 'sell'; ratio: number; occ: ParsedOcc }[] = []
+  for (const leg of rawLegs) {
+    const symbol = String(leg.symbol ?? '').toUpperCase()
+    const side = String(leg.side ?? '')
+    const ratio = Number(leg.ratio_qty)
+    const occ = parseOcc(symbol)
+    if (!occ) {
+      return { content: `Trade rejected: leg "${symbol}" is not a valid OCC option symbol.`, is_error: true }
+    }
+    if (side !== 'buy' && side !== 'sell') {
+      return { content: `Trade rejected: leg ${symbol} has invalid side "${side}". Must be "buy" or "sell".`, is_error: true }
+    }
+    if (!Number.isInteger(ratio) || ratio <= 0) {
+      return { content: `Trade rejected: leg ${symbol} ratio_qty must be a positive integer.`, is_error: true }
+    }
+    parsed.push({ symbol, side, ratio, occ })
+  }
+
+  // v1 scope: single underlying, single expiration (no calendars/diagonals).
+  const u0 = parsed[0].occ.underlying
+  const e0 = parsed[0].occ.expiration
+  for (const p of parsed) {
+    if (p.occ.underlying !== u0) {
+      return {
+        content: `Trade rejected: all legs must share one underlying (found ${u0} and ${p.occ.underlying}).`,
+        is_error: true,
+      }
+    }
+    if (p.occ.expiration !== e0) {
+      return {
+        content:
+          `Trade rejected: all legs must share one expiration (found ${e0} and ${p.occ.expiration}). ` +
+          `Calendars/diagonals are not yet supported.`,
+        is_error: true,
+      }
+    }
+  }
+
+  // Structural risk: refuse undefined-risk; cap defined-risk max-loss to the equity tier.
+  const riskLegs: RiskLeg[] = parsed.map((p) => ({
+    type: p.occ.type,
+    strike: p.occ.strike,
+    sign: p.side === 'buy' ? 1 : -1,
+    ratio: p.ratio,
+  }))
+  const { maxLossDollars, unbounded } = structuralMaxLoss(riskLegs, netPrice, qty)
+  if (unbounded) {
+    return {
+      content:
+        `Trade rejected: this structure has UNDEFINED risk (a short call leg is not covered, so loss is unbounded ` +
+        `as the underlying rises). Add a protective long call above your short, or trade a defined-risk structure.`,
+      is_error: true,
+    }
+  }
+
+  // Tiered max-loss cap against current live equity (refetched at placement, same as single-leg).
+  try {
+    const accountData = (await alpacaFetch(tradingBase(), '/v2/account', undefined, account)) as Record<string, unknown>
+    const equity = Number(accountData.equity)
+    if (Number.isFinite(equity) && equity > 0) {
+      const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
+      const maxRisk = equity * (riskPct / 100)
+      if (maxLossDollars > maxRisk) {
+        const maxLossPerUnit = maxLossDollars / qty
+        const suggested = Math.floor(maxRisk / Math.max(0.01, maxLossPerUnit))
+        return {
+          content:
+            `Trade rejected: structural max-loss on this ${strategyName} is $${maxLossDollars.toFixed(2)} ` +
+            `(${((maxLossDollars / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), ` +
+            `exceeds the ${riskPct}% cap for tier ${tierLabel}. ` +
+            `Reduce qty to ${suggested} unit(s) or narrow the spread.`,
+          is_error: true,
+        }
+      }
+
+      // Concurrency: count distinct underlyings held + pending parent orders; this combo adds one.
+      try {
+        const positions = (await alpacaFetch(tradingBase(), '/v2/positions', undefined, account)) as Record<
+          string,
+          unknown
+        >[]
+        const openOrders = (await alpacaFetch(
+          tradingBase(),
+          '/v2/orders?status=open&limit=100',
+          undefined,
+          account,
+        )) as Record<string, unknown>[]
+        const held = new Set(
+          Array.isArray(positions) ? positions.map((p) => underlyingOf(String(p.symbol))) : [],
+        )
+        const pendingEntries = Array.isArray(openOrders) ? openOrders.filter((o) => !o.parent_order_id) : []
+        const concurrentNow = held.size + pendingEntries.length
+        if (!held.has(u0) && concurrentNow + 1 > maxConcurrent) {
+          return {
+            content:
+              `Trade rejected: would create ${concurrentNow + 1} concurrent positions, exceeds cap of ${maxConcurrent} ` +
+              `for tier ${tierLabel} ($${equity.toFixed(2)} equity). Close an existing position first.`,
+            is_error: true,
+          }
+        }
+      } catch {
+        // Best-effort — max-loss cap above is the primary gate.
+      }
+    }
+  } catch {
+    // Fall through — broker's buying-power check is the backstop.
+  }
+
+  // Build the Alpaca mleg order. Options are limit-only and day-only.
+  const clientOrderId = `bt-mleg-${Date.now()}-${rationale.slice(0, 18).replace(/[^a-zA-Z0-9]/g, '_')}`
+  const body: Record<string, unknown> = {
+    order_class: 'mleg',
+    qty: String(qty),
+    type: 'limit',
+    time_in_force: 'day',
+    limit_price: String(netPrice),
+    client_order_id: clientOrderId,
+    legs: parsed.map((p) => ({
+      symbol: p.symbol,
+      side: p.side,
+      ratio_qty: String(p.ratio),
+      position_intent: p.side === 'buy' ? 'buy_to_open' : 'sell_to_open',
+    })),
+  }
+
+  const data = await alpacaFetch(tradingBase(), '/v2/orders', { method: 'POST', body }, account)
+
+  const isDebit = netPrice > 0
+  const cashFlow = Math.abs(netPrice) * 100 * qty
+  const legLines = parsed
+    .map((p) => `  ${p.side} ${p.ratio}× ${p.symbol} (${p.occ.type} ${p.occ.strike})`)
+    .join('\n')
+
+  return {
+    content:
+      `Multi-leg order submitted (paper): ${strategyName}\n` +
+      `Net ${isDebit ? 'DEBIT' : 'CREDIT'} $${Math.abs(netPrice).toFixed(2)}/unit × ${qty} = ` +
+      `$${cashFlow.toFixed(2)} ${isDebit ? 'paid' : 'received'}\n` +
+      `Structural max loss: $${maxLossDollars.toFixed(2)}\n` +
+      `Legs:\n${legLines}\n\n` +
+      `Reminder: options have no broker stop/bracket — manage the take-profit as a resting closing limit ` +
+      `(re-placed each session), and the stop is enforced in software.\n\n` +
+      `${JSON.stringify(data, null, 2)}`,
   }
 }
 
