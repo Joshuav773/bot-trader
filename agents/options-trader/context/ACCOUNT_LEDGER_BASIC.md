@@ -1,7 +1,7 @@
-# 📒 ACCOUNT LEDGER — BASIC ACCOUNT (~$2,500)
+# 📒 ACCOUNT LEDGER — BASIC ACCOUNT (~$2,754)
 
-**Account:** Basic Paper  
-**Alpaca credentials:** `ALPACA_BASIC_API_KEY` / `ALPACA_BASIC_SECRET_KEY`  
+**Account:** Basic Paper (Alpaca)
+**Alpaca PAPER credentials:** `ALPACA_BASIC_API_KEY` / `ALPACA_BASIC_SECRET_KEY`
 **`account` param value:** `"basic"`
 
 ---
@@ -10,12 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | ~$2,768 (Jul 14 open) |
+| Approximate equity | $2,754.42 (verified Aug 3, 2026) |
 | Tier | Growth / compounding |
 | Risk per trade | 15% of equity |
 | Max concurrent positions | 3 |
 | Permitted instruments | Stocks and options |
-| Daily loss limit | −10% of equity (~$277) |
+| Daily loss limit | −10% of equity (~$275) |
 
 ---
 

@@ -1,7 +1,7 @@
-# 📒 ACCOUNT LEDGER — MID ACCOUNT (~$20,000)
+# 📒 ACCOUNT LEDGER — MID ACCOUNT (~$25,408)
 
-**Account:** Mid Paper  
-**Alpaca credentials:** `ALPACA_MID_API_KEY` / `ALPACA_MID_SECRET_KEY`  
+**Account:** Mid Paper (Alpaca)
+**Alpaca PAPER credentials:** `ALPACA_MID_API_KEY` / `ALPACA_MID_SECRET_KEY`
 **`account` param value:** `"mid"`
 
 ---
@@ -10,12 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | ~$25,369 (Jul 23 post-close est) |
+| Approximate equity | $25,408.37 (verified Aug 3, 2026) |
 | Tier | Transition (growth → preservation) |
-| Risk per trade | 8% of equity |
+| Risk per trade | 3% of equity (crossed the $25,000 tier boundary — was 8% below $25k, code now enforces 3%) |
 | Max concurrent positions | 2 |
 | Permitted instruments | Options preferred; stocks permitted |
-| Daily loss limit | −5% of equity (~$1,268) |
+| Daily loss limit | −5% of equity (~$1,270) |
 
 ---
 
@@ -42,7 +42,7 @@
 | Stock long | 3 | 2 | 1 | 67% | +$120 |
 
 **Combined Total P&L: −$1,689 (from starting equity)**
-**Starting equity: $20,000 → Current: ~$25,369 (includes prior gains)**
+**Starting equity: $20,000 → Current: $25,408.37 (verified Aug 3, 2026; includes prior gains)**
 
 ---
 
