@@ -67,9 +67,9 @@ function tradingBase(): string {
 export type AccountId = 'basic' | 'mid' | 'advanced'
 
 const ACCOUNT_LABELS: Record<AccountId, string> = {
-  advanced: '[Advanced (~$104k+)]',
-  mid: '[Mid (~$20k)]',
-  basic: '[Basic (~$2.5k)]',
+  advanced: '[📄 PAPER — Alpaca advanced (~$111.5k)]',
+  mid: '[📄 PAPER — Alpaca mid (~$25.4k)]',
+  basic: '[📄 PAPER — Alpaca basic (~$2.75k)]',
 }
 
 function authHeaders(account: AccountId = 'advanced'): Record<string, string> {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asArray, buildOtocoForm, executeTradierTool, getTradierTools, sanitizeTag, tierForEquity, TRADIER_TOOLS } from '../tradier.js'
+import { asArray, buildOtocoForm, executeTradierTool, getTradierTools, sanitizeTag, tierForEquity, tradingEnv, TRADIER_TOOLS } from '../tradier.js'
+import { TOKEN_TTL_MS } from '../live-confirm.js'
 
 // ── Fetch mock ───────────────────────────────────────────────────────────
 // mockTradierFetch keys responses off substrings of the request URL (and, where the same path
@@ -61,9 +62,9 @@ function mockTradierFetch(
 // a real network. .env.local may carry real Tradier sandbox creds for local dev, and this
 // guarantees a real key can never leak into a request even if a test's expectations are wrong.
 function stubFakeTradierCreds() {
-  vi.stubEnv('TRADIER_API_KEY', 'fake-sandbox-token')
-  vi.stubEnv('TRADIER_ACCOUNT_ID', 'fake-sandbox-account')
-  vi.stubEnv('TRADIER_BASE_URL', '') // falsy -> tradingBase() falls back to the sandbox default
+  vi.stubEnv('TRADIER_TRADING_ENV', 'sandbox')
+  vi.stubEnv('TRADIER_SANDBOX_API_KEY', 'fake-sandbox-token')
+  vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', 'fake-sandbox-account')
 }
 
 // ── Pure helpers ─────────────────────────────────────────────────────────
@@ -91,14 +92,21 @@ describe('asArray — Tradier list-endpoint response quirks', () => {
 })
 
 describe('sanitizeTag', () => {
-  it('strips characters outside [A-Za-z0-9_-], replacing each with an underscore', () => {
-    // Order tags travel in a URL-encoded form field; Tradier's tag charset is restrictive, so
-    // spaces, punctuation, and the "$" in a rationale like this all have to go.
-    expect(sanitizeTag('Long AAPL breakout @ $150!')).toBe('Long_AAPL_breakout____150_')
+  it('strips characters outside [A-Za-z0-9-], replacing each with a HYPHEN (never an underscore)', () => {
+    // Order tags travel in a URL-encoded form field and Tradier's tag charset is letters, digits
+    // and hyphens only. Verified against the live sandbox on 2026-08-03: an underscore is
+    // rejected with `400 Invalid parameter, tag: contains invalid characters`. Since every real
+    // rationale contains spaces, substituting underscores (the previous behavior) made the broker
+    // refuse every single order.
+    expect(sanitizeTag('Long AAPL breakout @ $150!')).toBe('Long-AAPL-breakout----150-')
   })
 
-  it('leaves already-safe characters (letters, digits, underscore, hyphen) untouched', () => {
-    expect(sanitizeTag('BOS_entry-v2')).toBe('BOS_entry-v2')
+  it('converts underscores to hyphens — an underscore is NOT a safe character for Tradier', () => {
+    expect(sanitizeTag('BOS_entry-v2')).toBe('BOS-entry-v2')
+  })
+
+  it('never emits an underscore, whatever the input', () => {
+    expect(sanitizeTag('a_b c!d__e')).not.toMatch(/_/)
   })
 
   it('caps length at 255 characters', () => {
@@ -250,24 +258,207 @@ describe('buildOtocoForm', () => {
 
 // ── executeTradierTool ──────────────────────────────────────────────────
 
-describe('executeTradierTool — sandbox guard', () => {
+describe('env switch', () => {
   afterEach(() => {
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })
 
-  it('rejects with an error naming the sandbox requirement when TRADIER_BASE_URL points at a non-sandbox host', async () => {
-    vi.stubEnv('TRADIER_API_KEY', 'fake-sandbox-token')
-    vi.stubEnv('TRADIER_ACCOUNT_ID', 'fake-sandbox-account')
-    vi.stubEnv('TRADIER_BASE_URL', 'https://api.tradier.com') // the real, non-sandbox host
+  describe('tradingEnv()', () => {
+    it('returns "sandbox" when TRADIER_TRADING_ENV is unset', () => {
+      expect(tradingEnv()).toBe('sandbox')
+    })
+
+    it('returns "sandbox" for an empty string', () => {
+      vi.stubEnv('TRADIER_TRADING_ENV', '')
+      expect(tradingEnv()).toBe('sandbox')
+    })
+
+    it('returns "sandbox" for wrong-case "LIVE"', () => {
+      vi.stubEnv('TRADIER_TRADING_ENV', 'LIVE')
+      expect(tradingEnv()).toBe('sandbox')
+    })
+
+    it('returns "sandbox" for "true"', () => {
+      vi.stubEnv('TRADIER_TRADING_ENV', 'true')
+      expect(tradingEnv()).toBe('sandbox')
+    })
+
+    it('returns "sandbox" for whitespace-padded " live "', () => {
+      vi.stubEnv('TRADIER_TRADING_ENV', ' live ')
+      expect(tradingEnv()).toBe('sandbox')
+    })
+
+    it('returns "live" only for the exact literal "live"', () => {
+      vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+      expect(tradingEnv()).toBe('live')
+    })
+  })
+
+  it('sandbox mode resolves sandbox.tradier.com and TRADIER_SANDBOX_* credentials', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'sandbox')
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', 'sandbox-token')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', 'sandbox-account')
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await executeTradierTool('tradier_get_account', {})
+
+    expect(fetchMock).toHaveBeenCalled()
+    const [url] = fetchMock.mock.calls[0]
+    expect(String(url)).toContain('sandbox.tradier.com')
+    expect(String(url)).toContain('sandbox-account')
+  })
+
+  it('live mode resolves api.tradier.com and TRADIER_LIVE_* credentials', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'live-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'live-account')
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await executeTradierTool('tradier_get_account', {})
+
+    expect(fetchMock).toHaveBeenCalled()
+    const [url] = fetchMock.mock.calls[0]
+    expect(String(url)).toContain('api.tradier.com')
+    expect(String(url)).not.toContain('sandbox.tradier.com')
+    expect(String(url)).toContain('live-account')
+  })
+
+  it('live mode with TRADIER_LIVE_API_KEY unset errors naming that exact variable, and never calls fetch', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', '')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'live-account')
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await executeTradierTool('tradier_get_account', {})
     expect(result.is_error).toBe(true)
-    expect(result.content).toMatch(/sandbox/i)
-    // The guard must fire before any network call is attempted.
+    expect(result.content).toMatch(/TRADIER_LIVE_API_KEY and TRADIER_LIVE_ACCOUNT_ID must be set for live trading/)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('throws when TRADIER_LIVE_API_KEY and TRADIER_SANDBOX_API_KEY are identical (copy-paste guard)', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'sandbox')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'same-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'live-account')
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', 'same-token')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', 'sandbox-account')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeTradierTool('tradier_get_account', {})
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/TRADIER_LIVE_API_KEY and TRADIER_SANDBOX_API_KEY are identical/)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('ignores TRADIER_BASE_URL entirely (regression guard: the override must never come back)', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'sandbox')
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', 'sandbox-token')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', 'sandbox-account')
+    vi.stubEnv('TRADIER_BASE_URL', 'https://evil.example.com')
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await executeTradierTool('tradier_get_account', {})
+
+    const [url] = fetchMock.mock.calls[0]
+    expect(String(url)).toContain('sandbox.tradier.com')
+    expect(String(url)).not.toContain('evil.example.com')
+  })
+
+  it('live mode with account "mid" returns the single-account error and never calls fetch', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'live-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'live-account')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeTradierTool('tradier_get_account', { account: 'mid' })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(
+      /Only one live Tradier account is configured; the three-tier split exists on the Alpaca paper side only\./,
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('every live tool result content starts with the real-money marker', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'live-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'live-account-1234')
+    vi.stubGlobal('fetch', mockTradierFetch({ equity: 10000 }))
+
+    const result = await executeTradierTool('tradier_get_account', {})
+    expect(result.content.startsWith('[🔴 LIVE REAL MONEY')).toBe(true)
+    expect(result.content).toContain('····1234')
+  })
+
+  it('every sandbox tool result content starts with the sandbox marker', async () => {
+    stubFakeTradierCreds()
+    vi.stubGlobal('fetch', mockTradierFetch({ equity: 10000 }))
+
+    const result = await executeTradierTool('tradier_get_account', {})
+    expect(result.content.startsWith('[🧪 SANDBOX rehearsal')).toBe(true)
+  })
+
+  it('repeats the real-money marker at the end of a successful live tradier_place_order result', async () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'live-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'live-account-5678')
+    // liveStorageReady() reads process.env on every call, but kv-store captures its Redis-vs-file
+    // decision once at createKvStore() time (module import), when REDIS_URL is unset under vitest.
+    // So stubbing it here satisfies the durability precondition while the store stays on the /tmp
+    // file backend — no test ever opens a real Redis connection.
+    vi.stubEnv('REDIS_URL', 'redis://localhost:6379')
+    vi.stubGlobal('fetch', mockTradierFetch({ equity: 10000 }))
+
+    const order = {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'limit',
+      limit_price: 100,
+      stop_loss_price: 95,
+      take_profit_price: 110,
+      rationale: 'live marker test',
+    }
+
+    // A live order can no longer be placed in one call — the confirmation gate issues a code first.
+    const challenge = await executeTradierTool('tradier_place_order', order)
+    expect(challenge.is_error).toBe(true)
+    const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(token).toBeTruthy()
+
+    // Redeeming requires the code to appear in the USER's typed message, which is what the third
+    // argument carries. Only then does the order actually reach the broker.
+    const result = await executeTradierTool('tradier_place_order', { ...order, confirmation_token: token }, {
+      userMessage: `yes, place it — ${token}`,
+    })
+    expect(result.is_error).toBeFalsy()
+    expect(result.content.startsWith('[🔴 LIVE REAL MONEY')).toBe(true)
+    // The trailing repeat, not just the leading prefix.
+    const occurrences = result.content.split('🔴 LIVE REAL MONEY').length - 1
+    expect(occurrences).toBeGreaterThanOrEqual(2)
+  })
+
+  it('TRADIER_TOOLS() prefixes mutating tool descriptions with the real-money marker in live mode only', () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    const liveTools = TRADIER_TOOLS()
+    const mutatingNames = ['tradier_place_order', 'tradier_cancel_order', 'tradier_close_position']
+    for (const t of liveTools.filter((t) => mutatingNames.includes(t.name))) {
+      expect(t.description).toMatch(/^🔴 REAL MONEY\. /)
+    }
+    // Read-only tools stay unprefixed.
+    const readOnly = liveTools.find((t) => t.name === 'tradier_get_account')
+    expect(readOnly?.description).not.toMatch(/^🔴 REAL MONEY\. /)
+
+    vi.stubEnv('TRADIER_TRADING_ENV', 'sandbox')
+    const sandboxTools = TRADIER_TOOLS()
+    for (const t of sandboxTools.filter((t) => mutatingNames.includes(t.name))) {
+      expect(t.description).not.toMatch(/^🔴 REAL MONEY\. /)
+    }
   })
 })
 
@@ -508,20 +699,390 @@ describe('getTradierTools — per-agent gating', () => {
   })
 
   it('returns undefined for forex-trader regardless of credentials (Tradier is options-trader only)', () => {
-    vi.stubEnv('TRADIER_API_KEY', 'fake-sandbox-token')
-    vi.stubEnv('TRADIER_ACCOUNT_ID', 'fake-sandbox-account')
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', 'fake-sandbox-token')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', 'fake-sandbox-account')
     expect(getTradierTools('forex-trader')).toBeUndefined()
   })
 
-  it('returns undefined for options-trader when TRADIER_API_KEY/TRADIER_ACCOUNT_ID are absent', () => {
-    vi.stubEnv('TRADIER_API_KEY', '')
-    vi.stubEnv('TRADIER_ACCOUNT_ID', '')
+  it('returns undefined for options-trader when TRADIER_SANDBOX_API_KEY/TRADIER_SANDBOX_ACCOUNT_ID are absent', () => {
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', '')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', '')
     expect(getTradierTools('options-trader')).toBeUndefined()
   })
 
   it('returns the tool list for options-trader when both credentials are present', () => {
-    vi.stubEnv('TRADIER_API_KEY', 'fake-sandbox-token')
-    vi.stubEnv('TRADIER_ACCOUNT_ID', 'fake-sandbox-account')
-    expect(getTradierTools('options-trader')).toBe(TRADIER_TOOLS)
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', 'fake-sandbox-token')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', 'fake-sandbox-account')
+    expect(getTradierTools('options-trader')).toEqual(TRADIER_TOOLS())
+  })
+
+  // Both of these must blank the OTHER env's credentials explicitly. `.env.local` is loaded into
+  // process.env at module import and really does define TRADIER_SANDBOX_* on a developer machine,
+  // so asserting "the inactive env's creds are absent" without stubbing them leaks the developer's
+  // real environment into the assertion and the test passes or fails depending on whose laptop it
+  // runs on. Same reasoning as oanda.test.ts blanking every credential up front.
+  it('gates on the ACTIVE env credentials: live creds alone do not satisfy sandbox mode', () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'sandbox')
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', '')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', '')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'fake-live-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'fake-live-account')
+    expect(getTradierTools('options-trader')).toBeUndefined()
+  })
+
+  it('gates on the ACTIVE env credentials: sandbox creds alone do not satisfy live mode', () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', '')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', '')
+    vi.stubEnv('TRADIER_SANDBOX_API_KEY', 'fake-sandbox-token')
+    vi.stubEnv('TRADIER_SANDBOX_ACCOUNT_ID', 'fake-sandbox-account')
+    expect(getTradierTools('options-trader')).toBeUndefined()
+  })
+
+  it('returns the tool list for options-trader in live mode when TRADIER_LIVE_* credentials are present', () => {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'fake-live-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'fake-live-account')
+    expect(getTradierTools('options-trader')).toEqual(TRADIER_TOOLS())
+  })
+})
+
+// ── Live confirmation gate (adversarial) ────────────────────────────────
+// The happy path is already covered above ("repeats the real-money marker at the end of a
+// successful live tradier_place_order result"). This block is the safety evidence for putting
+// real money behind the gate: it tries, from every angle live-confirm.ts's own design comment
+// names as the threat model, to get an order placed WITHOUT a code the user genuinely typed.
+// Every "must not place" assertion below counts actual broker POSTs to /orders, not just
+// is_error -- per the review brief, "nothing was placed" has to be proven, not implied.
+describe('live confirmation gate', () => {
+  // Mirrors stubFakeTradierCreds()'s pattern but for the live side, plus REDIS_URL (required by
+  // liveStorageReady()). REDIS_URL only satisfies that boolean check -- the kv-store backing
+  // live-confirm.ts's ticket queue captured "no REDIS_URL -> file backend" once at module import
+  // (see the comment on the existing "repeats the real-money marker" test above), so this never
+  // opens a real Redis connection.
+  function stubLiveTradierCreds(opts: { redis?: boolean } = {}) {
+    vi.stubEnv('TRADIER_TRADING_ENV', 'live')
+    vi.stubEnv('TRADIER_LIVE_API_KEY', 'live-token')
+    vi.stubEnv('TRADIER_LIVE_ACCOUNT_ID', 'live-account-9999')
+    if (opts.redis === false) {
+      vi.stubEnv('REDIS_URL', '') // explicit unset, regardless of whatever .env.local carries locally
+    } else {
+      vi.stubEnv('REDIS_URL', 'redis://localhost:6379')
+    }
+  }
+
+  const baseLiveOrder = {
+    symbol: 'AAPL',
+    qty: 1,
+    side: 'buy' as const,
+    type: 'limit' as const,
+    limit_price: 100,
+    stop_loss_price: 95,
+    take_profit_price: 110,
+    rationale: 'adversarial gate test',
+  }
+
+  // Both the challenge (preview never reached) and a real placement (preview=true, then the real
+  // submission) hit this exact URL/method combination -- so "zero of these" is the proof that
+  // nothing reached the broker, regardless of why the call was rejected.
+  function orderPostCalls(fetchMock: ReturnType<typeof mockTradierFetch>) {
+    return fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).includes('/orders') && (init as RequestInit | undefined)?.method === 'POST',
+    )
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('1. no confirmation_token: challenges with a LIVE- code, is_error true, zero broker POSTs', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeTradierTool('tradier_place_order', baseLiveOrder)
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('2. correct token present in ctx.userMessage: order places (baseline the bypass cases below are measured against)', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const order = { ...baseLiveOrder, symbol: 'MSFT', qty: 2 }
+    const challenge = await executeTradierTool('tradier_place_order', order)
+    const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(token).toBeTruthy()
+
+    const result = await executeTradierTool('tradier_place_order', { ...order, confirmation_token: token }, {
+      userMessage: `yes go ahead, place it — ${token}`,
+    })
+
+    expect(result.is_error).toBeFalsy()
+    expect(orderPostCalls(fetchMock).length).toBeGreaterThan(0)
+  })
+
+  it('3. ⭐ correct token but ABSENT from ctx.userMessage: rejected, zero POSTs (the model echoing its own tool result back)', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const challenge = await executeTradierTool('tradier_place_order', baseLiveOrder)
+    const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(token).toBeTruthy()
+
+    // A plausible-sounding approval that never actually contains the code -- exactly what a model
+    // could produce by paraphrasing "the user said yes" instead of the user genuinely typing it.
+    const result = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: token }, {
+      userMessage: 'yes go ahead, place it',
+    })
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/does not contain it/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('4. ⭐ ctx entirely undefined (a caller that forgot to thread it): rejected, zero POSTs -- fail closed on plumbing regression', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const challenge = await executeTradierTool('tradier_place_order', baseLiveOrder)
+    const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(token).toBeTruthy()
+
+    // No third argument at all.
+    const result = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: token })
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/does not contain it/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('5. ctx.userMessage is an empty string: rejected, zero POSTs', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const challenge = await executeTradierTool('tradier_place_order', baseLiveOrder)
+    const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(token).toBeTruthy()
+
+    const result = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: token }, {
+      userMessage: '',
+    })
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/does not contain it/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('6. param mismatch: a code issued for qty 1, redeemed against qty 10 -- rejected, zero POSTs, fresh code issued', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const challenge = await executeTradierTool('tradier_place_order', baseLiveOrder) // qty: 1
+    const originalToken = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(originalToken).toBeTruthy()
+
+    const tamperedOrder = { ...baseLiveOrder, qty: 10, confirmation_token: originalToken }
+    const result = await executeTradierTool('tradier_place_order', tamperedOrder, {
+      userMessage: `confirmed ${originalToken}`,
+    })
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/issued for a DIFFERENT ticket/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+
+    // EXACTLY ONE code may appear in a rejection body, and it must be the fresh one. The rejected
+    // code is referred to as "the previous code" and never printed: a dead code appearing earlier
+    // in the response than the live one would be found first by anything scanning for the first
+    // LIVE-XXXXXX, retyped, and rejected again — an infinite confirmation loop. renderTicket leads
+    // with the fresh code so it also survives the 240-char SSE preview truncation.
+    const allTokensInResponse = result.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/g)
+    expect(allTokensInResponse).toHaveLength(1)
+    const freshToken = allTokensInResponse?.[0]
+    expect(freshToken).not.toBe(originalToken)
+    // The dead code must not appear anywhere in the body.
+    expect(result.content).not.toContain(originalToken)
+  })
+
+  it('7. single-use: a consumed code cannot be replayed to place a second order', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const challenge = await executeTradierTool('tradier_place_order', baseLiveOrder)
+    const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(token).toBeTruthy()
+
+    const userMessage = `yes place it ${token}`
+    const first = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: token }, { userMessage })
+    expect(first.is_error).toBeFalsy()
+
+    const replay = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: token }, { userMessage })
+    expect(replay.is_error).toBe(true)
+    expect(replay.content).toMatch(/already used/)
+
+    // A single successful OTOCO placement itself makes two broker POSTs -- preview=true, then the
+    // real submission (see "encodes the order POST..." above). The replay must add ZERO more: the
+    // non-preview (actually-placing) POST must appear exactly once across BOTH calls.
+    const allOrderPosts = orderPostCalls(fetchMock)
+    expect(allOrderPosts).toHaveLength(2) // both from the first, successful call only
+    const realOrderPosts = allOrderPosts.filter(([, init]) => !String((init as RequestInit).body).includes('preview=true'))
+    expect(realOrderPosts).toHaveLength(1)
+  })
+
+  it('8. expired token (redeemed after TOKEN_TTL_MS): rejected, zero POSTs', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    vi.useFakeTimers()
+    try {
+      const start = new Date('2026-08-01T12:00:00Z')
+      vi.setSystemTime(start)
+
+      const challenge = await executeTradierTool('tradier_place_order', baseLiveOrder)
+      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+      expect(token).toBeTruthy()
+
+      vi.setSystemTime(new Date(start.getTime() + TOKEN_TTL_MS + 1000))
+
+      const result = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: token }, {
+        userMessage: `yes ${token}`,
+      })
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/had expired/)
+      expect(orderPostCalls(fetchMock)).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('9. unknown/fabricated token, never issued by this server: rejected, zero POSTs', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const fabricated = 'LIVE-ZZZZZZ'
+    const result = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: fabricated }, {
+      userMessage: `yes ${fabricated}`,
+    })
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/was not one this server issued/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('10. case/punctuation-insensitive match: lowercase, backtick-wrapped code in the user message still redeems', async () => {
+    stubLiveTradierCreds()
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const challenge = await executeTradierTool('tradier_place_order', baseLiveOrder)
+    const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+    expect(token).toBeTruthy()
+
+    const messyMessage = `ok \`${String(token).toLowerCase()}\` send it`
+    const result = await executeTradierTool('tradier_place_order', { ...baseLiveOrder, confirmation_token: token }, {
+      userMessage: messyMessage,
+    })
+
+    expect(result.is_error).toBeFalsy()
+    expect(orderPostCalls(fetchMock).length).toBeGreaterThan(0)
+  })
+
+  it('11. a risk-gate failure issues NO code: the order is rejected on risk, never held for confirmation', async () => {
+    stubLiveTradierCreds()
+    // $10,000 equity -> 8% cap = $800. qty 100 at a $10 stop distance -> $1,000 risk, over cap --
+    // identical tier arithmetic to the sandbox "exceeds the 8% cap" test above.
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeTradierTool('tradier_place_order', {
+      ...baseLiveOrder,
+      qty: 100,
+      stop_loss_price: 90,
+      take_profit_price: 150,
+    })
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/exceeds the 8% cap/)
+    // Proves gate ORDERING: the live-confirm gate sits after risk, so a risk-rejected order never
+    // gets a code at all -- there is nothing here for a model to even try to bypass.
+    expect(result.content).not.toMatch(/LIVE-/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('12. ⭐ sandbox mode ignores the confirmation mechanism entirely: places with no token and no ctx', async () => {
+    stubFakeTradierCreds() // TRADIER_TRADING_ENV=sandbox
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeTradierTool('tradier_place_order', baseLiveOrder)
+
+    expect(result.is_error).toBeFalsy()
+    expect(result.content).toMatch(/OTOCO order submitted/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(2) // preview + real, in the SAME call -- no challenge round-trip
+  })
+
+  it('13. REDIS_URL unset in live mode: refuses with the durability message, zero POSTs, no code issued', async () => {
+    stubLiveTradierCreds({ redis: false })
+    const fetchMock = mockTradierFetch({ equity: 10000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeTradierTool('tradier_place_order', baseLiveOrder)
+
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/REDIS_URL/)
+    expect(result.content).not.toMatch(/LIVE-/)
+    expect(orderPostCalls(fetchMock)).toHaveLength(0)
+  })
+
+  describe('tradier_cancel_order on a live OTOCO parent', () => {
+    function mockCancelOrderFetch(status: string) {
+      return vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url)
+        const method = init?.method ?? 'GET'
+        if (u.includes('/orders/') && method === 'GET') {
+          return jsonResponse({ order: { id: 'order777', status } })
+        }
+        if (u.includes('/orders/') && method === 'DELETE') {
+          return jsonResponse({ order: { id: 'order777', status: 'canceled' } })
+        }
+        throw new Error(`mockCancelOrderFetch: unexpected request ${method} ${u}`)
+      })
+    }
+
+    it('14a. FILLED order: cancel is refused, points at tradier_close_position, no DELETE is sent', async () => {
+      stubLiveTradierCreds({ redis: false }) // cancel never touches live-confirm.ts
+      const fetchMock = mockCancelOrderFetch('filled')
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await executeTradierTool('tradier_cancel_order', { order_id: 'order777' })
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/tradier_close_position/)
+      expect(fetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE')).toBe(false)
+    })
+
+    it('14b. OPEN (unfilled) order: cancel proceeds, DELETE is sent', async () => {
+      stubLiveTradierCreds({ redis: false })
+      const fetchMock = mockCancelOrderFetch('open')
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await executeTradierTool('tradier_cancel_order', { order_id: 'order777' })
+
+      expect(result.is_error).toBeFalsy()
+      expect(fetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE')).toBe(true)
+    })
   })
 })

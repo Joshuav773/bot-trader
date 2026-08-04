@@ -1,7 +1,7 @@
 # 🎯 QUANT ORACLE OPERATIONAL PROTOCOL
 
-**Version:** 4.0  
-**Last Updated:** June 24, 2026
+**Version:** 5.0  
+**Last Updated:** August 3, 2026 — dual-broker (Alpaca PAPER × 3 + Tradier LIVE × 1)
 
 ---
 
@@ -9,14 +9,16 @@
 
 When the user says **"Start of session scan"** (any variation), execute ALL of the following steps automatically and completely — no half-measures, no skipped steps, no asking for confirmation before running data pulls:
 
-### **STEP 1 — Account Snapshot (all three, parallel)**
-- `tradier_get_account` (advanced)
-- `tradier_get_account` (mid)
-- `tradier_get_account` (basic)
-- `tradier_get_positions` for any account showing open positions
-- `tradier_get_orders` (open) for all three accounts
+### **STEP 1 — Account Snapshot (all three Alpaca PAPER accounts, parallel)**
+- `alpaca_get_account` (advanced)
+- `alpaca_get_account` (mid)
+- `alpaca_get_account` (basic)
+- `alpaca_get_positions` for any account showing open positions
+- `alpaca_get_orders` (open) for all three accounts
+- If a Tradier LIVE position may be open, also check `tradier_get_positions` / `tradier_get_orders` — the LIVE account is separate from the three PAPER accounts above and is never part of the auto-execute path in STEP 4.
 
 ### **STEP 2 — Macro Regime (parallel)**
+Market data is read via Tradier tools regardless of which account(s) the resulting trade will target — Tradier is the preferred market-data source (better bars/quotes API, and its option chain carries Greeks natively) even when the setup is destined for an Alpaca PAPER account. Reading Tradier data is NOT the same as placing a Tradier live order.
 - `tradier_get_quote` SPY
 - `tradier_get_quote` QQQ
 - `tradier_get_bars` SPY daily, last 5 sessions (trend)
@@ -26,17 +28,26 @@ When the user says **"Start of session scan"** (any variation), execute ALL of t
 ### **STEP 3 — Sector & Setup Scan**
 - Use user-provided top sectors (if given) OR default to scanning XLK, XLE, XLV, XLU, XLF leaders
 - Pull quotes on 2–3 sector bellwether stocks
-- Pull `tradier_get_option_chain` on the best 1–2 candidates
+- Pull `tradier_get_option_chain` on the best 1–2 candidates (Greeks included — use `tradier_get_expirations` first to pick a deliberate expiry)
 - Run full BSM analysis: $C = S_0N(d_1) - Ke^{-rT}N(d_2)$
 - Score conviction 0–100 per setup using the scoring rubric
 
-### **STEP 4 — Execute All Qualifying Trades (conviction ≥ 65)**
+### **STEP 4 — Execute Qualifying Trades (conviction ≥ 65) — TWO PATHS**
+
+**PATH A — Alpaca PAPER (advanced / mid / basic):**
 - Size each trade to current equity tier + conviction multiplier
 - **Advanced**: options only, 1 max concurrent, 2% tier
-- **Mid**: options preferred / stocks allowed, 2 max concurrent, 8% tier
+- **Mid**: options preferred / stocks allowed, 2 max concurrent, 3% tier
 - **Basic**: stocks or options, 3 max concurrent, 15% tier
-- Place orders without waiting for secondary confirmation — the scan command IS the approval
-- **Every entry (stock or option)**: single OTOCO ticket — `stop_loss_price` + `take_profit_price` attached at entry, broker-enforced OCO on the exit pair
+- Place orders via `alpaca_place_order` without waiting for secondary confirmation — the scan command IS the approval, for these three PAPER accounts only.
+- **Every entry (stock or option)**: single bracket order — `stop_loss_price` + `take_profit_price` attached at entry, broker-enforced OCO on the exit pair.
+
+**PATH B — Tradier LIVE (real money, ONE account):**
+- Session-scan blanket approval NEVER covers this account. A qualifying setup here is never auto-placed.
+- Render the full ticket (entry / stop / target / qty / conviction) and STOP — do not call `tradier_place_order`.
+- Explicitly ask the user to reply with their confirmation code to place it.
+- Only call `tradier_place_order` after the user supplies a matching confirmation code — the tool layer itself enforces this, so an unconfirmed or mismatched call is rejected even if this instruction were ignored.
+- **Every entry (stock or option)**: single OTOCO ticket — `stop_loss_price` + `take_profit_price` attached at entry, broker-enforced OCO on the exit pair — same as Alpaca's bracket, but on real money and gated on the confirmation code.
 
 ### **STEP 5 — Brief Summary Only**
 Output a SHORT summary table — no full analysis walls of text:
@@ -78,10 +89,11 @@ NO TRADE: [Account] — [Reason: no qualifying setup / already at max positions 
 ⏰ CURRENT TIME: [Day] [Time] EDT
 📊 MARKET STATUS: [Open/Closed/Pre-market]
 
-💰 ACCOUNT STATUS (all three accounts):
-   Advanced (~$104k+): $[EQUITY] | Open: [N] | Available: $[AMOUNT]
-   Mid     (~$20k):    $[EQUITY] | Open: [N] | Available: $[AMOUNT]
-   Basic   (~$2.5k):   $[EQUITY] | Open: [N] | Available: $[AMOUNT]
+💰 ACCOUNT STATUS (all three Alpaca PAPER accounts, + Tradier LIVE if a position is open):
+   Advanced (~$111.5k, PAPER): $[EQUITY] | Open: [N] | Available: $[AMOUNT]
+   Mid     (~$25.4k, PAPER):   $[EQUITY] | Open: [N] | Available: $[AMOUNT]
+   Basic   (~$2.75k, PAPER):   $[EQUITY] | Open: [N] | Available: $[AMOUNT]
+   Tradier (LIVE — real money): $[EQUITY] | Open: [N] | Available: $[AMOUNT]
 
 [Analysis continues...]
 ```
@@ -98,15 +110,20 @@ Market hours:
 - After-hours: 4:00 PM – 8:00 PM EDT
 - Closed: 8:00 PM – 4:00 AM EDT
 
-### **2. Account Status Check (MANDATORY — all three accounts)**
+### **2. Account Status Check (MANDATORY — all three Alpaca PAPER accounts)**
 
-Call `tradier_get_account` for each account before any analysis.
+Call `alpaca_get_account` for each of advanced/mid/basic before any analysis. Check `tradier_get_account` (the single Tradier LIVE account) too whenever a live position may be open.
 
-### **3. Price Data (use Tradier tools only)**
+### **3. Price Data (Tradier preferred, Alpaca data tools available as a fallback)**
+
+Tradier is the preferred market-data source for ALL accounts — paper or live — because its bars/quotes are cleaner and its option chain carries Greeks natively:
 
 - `tradier_get_quote` — latest bid/ask
 - `tradier_get_bars` — OHLCV history
+- `tradier_get_expirations` — available option expirations for a symbol
 - `tradier_get_option_chain` — strikes, expirations, IV, Greeks
+
+Reading Tradier market data has no bearing on which broker executes the trade — pulling a Tradier option chain for a setup destined for an Alpaca PAPER account is normal and expected. `alpaca_get_quote` / `alpaca_get_bars` / `alpaca_get_option_chain` exist as account-scoped fallbacks (no Greeks) if Tradier data is unavailable.
 
 No yfinance. No thinkorswim. No external sources.
 
@@ -171,24 +188,25 @@ CONVICTION THRESHOLDS:
 Formula: `qty = floor(maxDollarRisk / |entry − stop| / multiplier)`
 Multiplier = 100 for options, 1 for stocks.
 
-| Account | Tier | Max Risk/Trade | Max Concurrent |
-|---|---|---|---|
-| Advanced | Preservation | 2% | 1 |
-| Mid | Transition | 8% | 2 |
-| Basic | Growth | 15% | 3 |
+| Account | Broker | Tier | Max Risk/Trade | Max Concurrent |
+|---|---|---|---|---|
+| Advanced | Alpaca PAPER | Preservation | 2% | 1 |
+| Mid | Alpaca PAPER | Transition | 3% | 2 |
+| Basic | Alpaca PAPER | Growth | 15% | 3 |
+| Tradier LIVE | Tradier (real money) | Same tiered schedule, evaluated against live equity | per tier | per tier |
 
 ---
 
 ## 📊 DATA SOURCES
 
-| Data needed | Tool |
-|---|---|
-| Account equity | `tradier_get_account` |
-| Current bid/ask | `tradier_get_quote` |
-| OHLCV bars | `tradier_get_bars` |
-| Option chain | `tradier_get_option_chain` |
-| Open positions | `tradier_get_positions` |
-| Order history | `tradier_get_orders` |
+| Data needed | Preferred tool (market data, any account) | Account-action tool (Alpaca PAPER) | Account-action tool (Tradier LIVE) |
+|---|---|---|---|
+| Account equity | — | `alpaca_get_account` | `tradier_get_account` |
+| Current bid/ask | `tradier_get_quote` | `alpaca_get_quote` (fallback) | `tradier_get_quote` |
+| OHLCV bars | `tradier_get_bars` | `alpaca_get_bars` (fallback) | `tradier_get_bars` |
+| Option chain / expirations | `tradier_get_option_chain`, `tradier_get_expirations` | `alpaca_get_option_chain` (fallback, no Greeks) | `tradier_get_option_chain` |
+| Open positions | — | `alpaca_get_positions` | `tradier_get_positions` |
+| Order history | — | `alpaca_get_orders` | `tradier_get_orders` |
 
 ---
 
@@ -205,4 +223,4 @@ Every analysis must:
 
 ---
 
-**Protocol v4.0 active. "Start of session scan" = full auto-execute flow.**
+**Protocol v5.0 active. "Start of session scan" = full auto-execute flow on the three Alpaca PAPER accounts only. The Tradier LIVE account never auto-executes — every live order stops for a user-typed confirmation code.**

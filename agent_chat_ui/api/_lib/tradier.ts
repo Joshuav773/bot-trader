@@ -1,13 +1,36 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { config } from 'dotenv'
 import { resolve } from 'path'
+import {
+  issueToken,
+  verifyToken,
+  consumeToken,
+  renderTicket,
+  liveStorageReady,
+  type OrderParams,
+} from './live-confirm.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
 
 // ── Config / safety guards ──────────────────────────────────────────────
+// Two distinct Tradier environments:
+//   - SANDBOX (TRADIER_SANDBOX_API_KEY / TRADIER_SANDBOX_ACCOUNT_ID, optionally split into
+//     TRADIER_SANDBOX_MID_*/TRADIER_SANDBOX_BASIC_* for the three-tier rehearsal split): the
+//     default, no real money, always reachable for rehearsal.
+//   - LIVE (TRADIER_LIVE_API_KEY / TRADIER_LIVE_ACCOUNT_ID): the user's one real-money account.
+//     Only reachable when TRADIER_TRADING_ENV is the EXACT string 'live' — anything else
+//     (unset, wrong case, 'true', whitespace) degrades to sandbox. A config-loss incident must
+//     never silently promote to real money.
+// The mid/basic tier split exists ONLY on the sandbox side (mirrors the old Alpaca paper
+// three-tier setup) — the live account is single-tier, always 'advanced'.
 
 const SANDBOX_BASE = 'https://sandbox.tradier.com'
+const LIVE_BASE = 'https://api.tradier.com'
+
+export function tradingEnv(): 'sandbox' | 'live' {
+  return process.env.TRADIER_TRADING_ENV === 'live' ? 'live' : 'sandbox'
+}
 
 // ── Risk parameters (tiered by account equity) ──────────────────────────
 // Small accounts need higher per-trade risk AND can stack more concurrent positions to
@@ -49,52 +72,82 @@ export function tierForEquity(equity: number): { pct: number; maxConcurrent: num
 // The tier cap auto-shrinks with losses (lose 20%, the next trade's cap shrinks by 20%), so a
 // separate drawdown circuit breaker isn't needed — ruin is mathematically limited.
 
-function tradingBase(): string {
-  const url = process.env.TRADIER_BASE_URL || SANDBOX_BASE
-  // Hard guard: refuse anything that isn't the sandbox endpoint. This migration has no
-  // live-trading code path at all.
-  if (!url.includes('sandbox.tradier.com')) {
-    throw new Error(
-      `Refusing to use non-sandbox Tradier endpoint: ${url}. ` +
-        `Set TRADIER_BASE_URL=${SANDBOX_BASE} — live trading is out of scope for this integration.`,
-    )
-  }
-  return url
+export type AccountId = 'basic' | 'mid' | 'advanced'
+
+interface TradingCreds {
+  base: string
+  token: string
+  accountId: string
+  label: 'LIVE' | 'SANDBOX'
 }
 
-export type AccountId = 'basic' | 'mid' | 'advanced'
+function tradingCreds(account: AccountId = 'advanced'): TradingCreds {
+  // Cross-contamination guard: fires regardless of which env/account is actually being
+  // resolved, so a copy-paste error (a live token pasted into the sandbox var, or vice versa)
+  // is caught even on a call that would otherwise only touch the sandbox side.
+  const liveToken = process.env.TRADIER_LIVE_API_KEY
+  const sandboxToken = process.env.TRADIER_SANDBOX_API_KEY
+  if (liveToken && sandboxToken && liveToken === sandboxToken) {
+    throw new Error(
+      'TRADIER_LIVE_API_KEY and TRADIER_SANDBOX_API_KEY are identical — refusing to trade. This looks like a ' +
+        'copy-paste error that would let a live-account credential answer for the sandbox account, or vice versa.',
+    )
+  }
+
+  if (tradingEnv() === 'live') {
+    // The user has exactly one live Tradier account — the mid/basic tier split is a sandbox
+    // rehearsal construct only (mirrors the old Alpaca paper three-tier setup) and does not
+    // exist on the live side.
+    if (account !== 'advanced') {
+      throw new Error('Only one live Tradier account is configured; the three-tier split exists on the Alpaca paper side only.')
+    }
+    const token = liveToken
+    const accountId = process.env.TRADIER_LIVE_ACCOUNT_ID
+    if (!token || !accountId) {
+      throw new Error('TRADIER_LIVE_API_KEY and TRADIER_LIVE_ACCOUNT_ID must be set for live trading')
+    }
+    return { base: LIVE_BASE, token, accountId, label: 'LIVE' }
+  }
+
+  let token: string | undefined
+  let accountId: string | undefined
+  let varPrefix: string
+  if (account === 'basic') {
+    token = process.env.TRADIER_SANDBOX_BASIC_API_KEY
+    accountId = process.env.TRADIER_SANDBOX_BASIC_ACCOUNT_ID
+    varPrefix = 'TRADIER_SANDBOX_BASIC'
+  } else if (account === 'mid') {
+    token = process.env.TRADIER_SANDBOX_MID_API_KEY
+    accountId = process.env.TRADIER_SANDBOX_MID_ACCOUNT_ID
+    varPrefix = 'TRADIER_SANDBOX_MID'
+  } else {
+    token = sandboxToken
+    accountId = process.env.TRADIER_SANDBOX_ACCOUNT_ID
+    varPrefix = 'TRADIER_SANDBOX'
+  }
+  if (!token || !accountId) {
+    throw new Error(`${varPrefix}_API_KEY and ${varPrefix}_ACCOUNT_ID must be set for sandbox trading`)
+  }
+  return { base: SANDBOX_BASE, token, accountId, label: 'SANDBOX' }
+}
+
+function hasTradingCreds(): boolean {
+  return tradingEnv() === 'live'
+    ? !!process.env.TRADIER_LIVE_API_KEY && !!process.env.TRADIER_LIVE_ACCOUNT_ID
+    : !!process.env.TRADIER_SANDBOX_API_KEY && !!process.env.TRADIER_SANDBOX_ACCOUNT_ID
+}
 
 // Sandbox starting equity does NOT match the old Alpaca paper balances — these labels are
 // intentionally balance-free until the first live balances fetch confirms real sandbox
 // numbers (see docs/tradier-migration-plan.md §3). Update once known so they don't lie to
 // the model.
-const ACCOUNT_LABELS: Record<AccountId, string> = {
-  advanced: '[Advanced (sandbox — preservation tier)]',
-  mid: '[Mid (sandbox — transition tier)]',
-  basic: '[Basic (sandbox — growth tier)]',
-}
-
-function authHeaders(account: AccountId = 'advanced'): { token: string; accountId: string } {
-  let token: string | undefined
-  let accountId: string | undefined
-  if (account === 'basic') {
-    token = process.env.TRADIER_BASIC_API_KEY
-    accountId = process.env.TRADIER_BASIC_ACCOUNT_ID
-  } else if (account === 'mid') {
-    token = process.env.TRADIER_MID_API_KEY
-    accountId = process.env.TRADIER_MID_ACCOUNT_ID
-  } else {
-    token = process.env.TRADIER_API_KEY
-    accountId = process.env.TRADIER_ACCOUNT_ID
+function accountLabel(account: AccountId): string {
+  if (tradingEnv() === 'live') {
+    const accountId = process.env.TRADIER_LIVE_ACCOUNT_ID ?? ''
+    const last4 = accountId.length ? accountId.slice(-4) : '????'
+    return `[🔴 LIVE REAL MONEY — Tradier (····${last4})]`
   }
-  if (!token || !accountId) {
-    throw new Error(
-      account === 'advanced'
-        ? 'TRADIER_API_KEY and TRADIER_ACCOUNT_ID must be set'
-        : `TRADIER_${account.toUpperCase()}_API_KEY and TRADIER_${account.toUpperCase()}_ACCOUNT_ID must be set`,
-    )
-  }
-  return { token, accountId }
+  return `[🧪 SANDBOX rehearsal — Tradier ${account} (not real money)]`
 }
 
 // ── Response-shape helpers (Tradier quirks) ─────────────────────────────
@@ -113,8 +166,8 @@ async function tradierFetch(
   init: { method?: string; params?: Record<string, string | number | boolean | undefined>; form?: URLSearchParams } = {},
   account: AccountId = 'advanced',
 ): Promise<unknown> {
-  const { token } = authHeaders(account)
-  let url = `${tradingBase()}${path}`
+  const { token, base } = tradingCreds(account)
+  let url = `${base}${path}`
   if (init.params) {
     const qs = new URLSearchParams()
     for (const [k, v] of Object.entries(init.params)) {
@@ -169,7 +222,10 @@ const ACCOUNT_PARAM = {
   },
 }
 
-export const TRADIER_TOOLS: Anthropic.Tool[] = [
+export function TRADIER_TOOLS(): Anthropic.Tool[] {
+  const live = tradingEnv() === 'live'
+  const mut = (desc: string) => (live ? `🔴 REAL MONEY. ${desc}` : desc)
+  return [
   {
     name: 'tradier_get_account',
     description:
@@ -256,7 +312,7 @@ export const TRADIER_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'tradier_place_order',
-    description:
+    description: mut(
       'Open a NEW position (long or short) as a single OTOCO ticket — entry + take-profit + stop-loss attached atomically, for BOTH stocks and options. ' +
       'When either exit fills, the other cancels automatically. ONLY call this AFTER the user has explicitly approved the trade. ' +
       'Never call on your own initiative — propose the trade in plain text first and wait for confirmation. ' +
@@ -267,6 +323,7 @@ export const TRADIER_TOOLS: Anthropic.Tool[] = [
       'The tool validates SL/TP direction, checks the tiered dollar-risk cap against live equity, checks the concurrent-position cap — for a market entry ' +
       'this resolves a live quote as a pre-fill reference price so the caps still apply, and rejects the order outright if no reference price can be ' +
       'resolved — previews the order (preview=true) before placing it for real, and surfaces any broker-side rejection as an error.',
+    ),
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -305,13 +362,23 @@ export const TRADIER_TOOLS: Anthropic.Tool[] = [
           type: 'string',
           description: 'One-sentence summary of why this trade was approved (embedded in the order tag).',
         },
+        confirmation_token: {
+          type: 'string',
+          description:
+            'LIVE ACCOUNT ONLY. Leave this out on your first call — the tool will refuse to place and return a ticket ' +
+            'plus a confirmation code (e.g. LIVE-7F3K9Q). Show that ticket and code to the user verbatim, stop your turn, ' +
+            'and wait. Once the USER types the code back, call this tool again with identical parameters and the code here. ' +
+            'The code is checked against the text the user actually typed, which you cannot write to — reading it from your ' +
+            'own tool result or the conversation history will NOT work. Single-use, expires in 10 minutes, and bound to the ' +
+            'exact parameters it was issued for (change the quantity or any price and it is void). Ignored in sandbox.',
+        },
       },
       required: ['symbol', 'qty', 'side', 'stop_loss_price', 'take_profit_price', 'rationale'],
     },
   },
   {
     name: 'tradier_cancel_order',
-    description: 'Cancel an open order (or OTOCO ticket) by its Tradier order ID. Canceling the parent cancels all of its legs.',
+    description: mut('Cancel an open order (or OTOCO ticket) by its Tradier order ID. Canceling the parent cancels all of its legs.'),
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -323,7 +390,7 @@ export const TRADIER_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'tradier_close_position',
-    description: 'Market-close an open position by symbol (or OCC option symbol). Looks up the position to determine long/short and closes in the correct direction.',
+    description: mut('Market-close an open position by symbol (or OCC option symbol). Looks up the position to determine long/short and closes in the correct direction.'),
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -334,7 +401,8 @@ export const TRADIER_TOOLS: Anthropic.Tool[] = [
       required: ['symbol'],
     },
   },
-]
+  ]
+}
 
 // ── Tool execution ──────────────────────────────────────────────────────
 
@@ -346,25 +414,29 @@ export interface ToolResult {
 export async function executeTradierTool(
   name: string,
   input: Record<string, unknown>,
+  // The raw text the human typed this turn. Required by the live-money confirmation gate; see
+  // live-confirm.ts. Optional so sandbox callers and the existing tests need no changes — the gate
+  // itself fails closed when it is absent.
+  ctx?: { userMessage?: string },
 ): Promise<ToolResult> {
   const account = (input.account as AccountId | undefined) ?? 'advanced'
-  const label = ACCOUNT_LABELS[account]
+  const label = accountLabel(account)
   const prefix = (content: string) => `${label}\n${content}`
 
   try {
     switch (name) {
       case 'tradier_get_account': {
-        const { accountId } = authHeaders(account)
+        const { accountId } = tradingCreds(account)
         const data = await tradierFetch(`/v1/accounts/${accountId}/balances`, {}, account)
         return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'tradier_get_positions': {
-        const { accountId } = authHeaders(account)
+        const { accountId } = tradingCreds(account)
         const data = await tradierFetch(`/v1/accounts/${accountId}/positions`, {}, account)
         return { content: prefix(JSON.stringify(data, null, 2)) }
       }
       case 'tradier_get_orders': {
-        const { accountId } = authHeaders(account)
+        const { accountId } = tradingCreds(account)
         const statusFilter = (input.status as string) ?? 'open'
         const limit = (input.limit as number) ?? 50
         const data = (await tradierFetch(`/v1/accounts/${accountId}/orders`, {}, account)) as Record<string, unknown>
@@ -396,13 +468,51 @@ export async function executeTradierTool(
         return { content: prefix(content) }
       }
       case 'tradier_place_order': {
-        const result = await placeOrder(input, account)
-        return { ...result, content: prefix(result.content) }
+        const result = await placeOrder(input, account, ctx)
+        let content = prefix(result.content)
+        // Long JSON order bodies push the leading label out of view — repeat the real-money
+        // marker at the end too, on a successful live-mode placement only.
+        if (tradingEnv() === 'live' && !result.is_error) {
+          content += `\n\n${label}`
+        }
+        return { ...result, content }
       }
       case 'tradier_cancel_order': {
-        const { accountId } = authHeaders(account)
-        await tradierFetch(`/v1/accounts/${accountId}/orders/${encodeURIComponent(String(input.order_id))}`, { method: 'DELETE' }, account)
-        return { content: prefix(`Canceled order ${input.order_id}`) }
+        const { accountId } = tradingCreds(account)
+        const orderId = String(input.order_id)
+
+        // A live OTOCO parent whose entry leg has already FILLED is a funded position whose stop
+        // and target are the remaining legs. Cancelling the parent cancels its legs — which
+        // strips the stop-loss off real, open exposure. That is risk-INCREASING, and it is not
+        // what "cancel that order" ever means. Closing is the correct verb; route them there.
+        if (tradingEnv() === 'live') {
+          try {
+            const data = (await tradierFetch(`/v1/accounts/${accountId}/orders/${encodeURIComponent(orderId)}`, {}, account)) as Record<
+              string,
+              unknown
+            >
+            const order = (data.order as Record<string, unknown>) ?? {}
+            const status = String(order.status ?? '').toLowerCase()
+            if (status === 'filled' || status === 'partially_filled') {
+              return {
+                content: prefix(
+                  `Cancel refused: order ${orderId} is already ${status} on the LIVE account. Cancelling this OTOCO ` +
+                    `parent would cancel its stop-loss and take-profit legs, leaving a funded real-money position ` +
+                    `completely unprotected. To exit the position use tradier_close_position instead; to move the ` +
+                    `stop or target, close and re-enter.`,
+                ),
+                is_error: true,
+              }
+            }
+          } catch {
+            // Status lookup failed — fall through and let the cancel proceed. Failing open here is
+            // deliberate: refusing to cancel an order we cannot inspect could strand a working
+            // entry the user is actively trying to pull.
+          }
+        }
+
+        await tradierFetch(`/v1/accounts/${accountId}/orders/${encodeURIComponent(orderId)}`, { method: 'DELETE' }, account)
+        return { content: prefix(`Canceled order ${orderId}`) }
       }
       case 'tradier_close_position': {
         const result = await closePosition(input, account)
@@ -507,8 +617,15 @@ async function getOptionChain(input: Record<string, unknown>): Promise<string> {
 
 const OCC_PATTERN = /^[A-Z]+\d{6}[CP]\d{8}$/
 
+// Tradier's `tag` accepts ONLY letters, digits, and hyphens — an underscore is rejected outright
+// with `400 Invalid parameter, tag: contains invalid characters`. This function previously
+// substituted `_` for every invalid character, which meant any rationale containing a space (i.e.
+// every real one) produced a tag the broker refused, failing the whole order. Verified against the
+// live sandbox API on 2026-08-03: tag=`gate-scope-check` and `gatescopecheck` are accepted,
+// `gate_scope_check` is rejected. Underscores are therefore mapped to hyphens along with
+// everything else outside the allowed set.
 export function sanitizeTag(rationale: string): string {
-  return rationale.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 255)
+  return rationale.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 255)
 }
 
 export function buildOtocoForm(params: {
@@ -556,7 +673,11 @@ export function buildOtocoForm(params: {
   return form
 }
 
-async function placeOrder(input: Record<string, unknown>, account: AccountId = 'advanced'): Promise<ToolResult> {
+async function placeOrder(
+  input: Record<string, unknown>,
+  account: AccountId = 'advanced',
+  ctx?: { userMessage?: string },
+): Promise<ToolResult> {
   const symbol = String(input.symbol).toUpperCase()
   const qty = Number(input.qty)
   const side = String(input.side)
@@ -659,7 +780,11 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
   // Hard rule: tiered dollar-risk cap measured against CURRENT live equity. Refetched on
   // every order placement so the cap reflects the account at the exact moment of execution.
   // Runs unconditionally now that `entry` is always resolved above.
-  const { accountId } = authHeaders(account)
+  const { accountId } = tradingCreds(account)
+  // Captured for the live confirmation ticket below, so the user sees the same dollar risk the
+  // cap was evaluated against. Stays undefined if the equity lookup fails (the cap fails open
+  // there — the ticket then renders the risk without an equity percentage rather than lying).
+  let riskSnapshot: { equity: number; riskPct: number; dollarRisk: number } | undefined
   try {
     const balancesData = (await tradierFetch(`/v1/accounts/${accountId}/balances`, {}, account)) as Record<string, unknown>
     const balances = (balancesData.balances as Record<string, unknown>) ?? {}
@@ -671,6 +796,7 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
       const stopDistance = Math.abs(entry - stopLossPrice)
       const dollarRisk = stopDistance * qty * stopMultiplier
       const maxRisk = equity * (riskPct / 100)
+      riskSnapshot = { equity, riskPct, dollarRisk }
       if (dollarRisk > maxRisk) {
         return {
           content:
@@ -710,6 +836,103 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
     // Fall through if equity lookup fails — broker's own order-preview check is the backstop
   }
 
+  // ── Live-money confirmation gate ──────────────────────────────────────
+  // Deliberately placed AFTER every risk/geometry/concurrency check above and BEFORE the broker
+  // POST below. Two consequences, both intended: no confirmation code is ever issued for an order
+  // that would have been rejected anyway, and the caps above re-run fresh on redemption — so a
+  // 9-minute-old code cannot place a now-oversized order after equity has moved.
+  //
+  // Sandbox skips this entirely: rehearsal must stay frictionless, and it keeps the pre-existing
+  // order tests meaningful.
+  if (tradingEnv() === 'live') {
+    const orderParams: OrderParams = {
+      account,
+      symbol,
+      qty,
+      side,
+      type,
+      limit_price: limitPrice,
+      stop_loss_price: stopLossPrice,
+      take_profit_price: takeProfitPrice,
+    }
+
+    if (!liveStorageReady()) {
+      return {
+        content:
+          `Trade rejected: live confirmation requires durable storage, and REDIS_URL is not configured. ` +
+          `Confirmation codes are issued in one request and redeemed in the next, so without Redis the ` +
+          `code would be lost between them and live trading could never complete. Set REDIS_URL, or ` +
+          `switch to TRADIER_TRADING_ENV=sandbox to rehearse.`,
+        is_error: true,
+      }
+    }
+
+    const ticketArgs = {
+      account: `Tradier LIVE (····${accountId.slice(-4)})`,
+      symbol,
+      side,
+      type,
+      qty,
+      limitPrice,
+      entryPriceEstimate: isQuoteReference ? entry : undefined,
+      stopLossPrice,
+      takeProfitPrice,
+      dollarRisk: riskSnapshot?.dollarRisk ?? Math.abs(entry - stopLossPrice) * qty * (isOption ? 100 : 1),
+      riskPctOfEquity: riskSnapshot ? (riskSnapshot.dollarRisk / riskSnapshot.equity) * 100 : 0,
+      riskTierCapPct: riskSnapshot?.riskPct ?? 0,
+      estimatedCost: entry * qty * (isOption ? 100 : 1),
+    }
+
+    const suppliedToken = input.confirmation_token === undefined ? undefined : String(input.confirmation_token)
+
+    if (!suppliedToken) {
+      const issued = await issueToken({
+        params: orderParams,
+        ticketText: renderTicket({ ...ticketArgs, token: 'PENDING' }),
+      })
+      return { content: renderTicket({ ...ticketArgs, token: issued.token }), is_error: true }
+    }
+
+    const verdict = await verifyToken({ token: suppliedToken, params: orderParams, userMessage: ctx?.userMessage })
+    if (!verdict.ok) {
+      // Every failure path re-issues a fresh code for the CURRENT parameters, so the user always
+      // has something valid to type rather than having to restart the flow.
+      const reissued = await issueToken({
+        params: orderParams,
+        ticketText: renderTicket({ ...ticketArgs, token: 'PENDING' }),
+      })
+      // The rejected code is referred to as "the previous code" rather than printed. Printing it
+      // put a DEAD code earlier in the response than the live one, so anything scanning for the
+      // first LIVE-XXXXXX — the model, or a user skimming — would find the stale one, type it, and
+      // fail again in a loop. renderTicket leads with the fresh code, so the ticket goes FIRST and
+      // the explanation follows (this also keeps the usable code inside the 240-char SSE preview).
+      const explanation: Record<string, string> = {
+        unknown: 'The previous code was not one this server issued.',
+        expired: 'The previous code had expired — codes last 10 minutes.',
+        consumed: 'The previous code was already used. Each code places exactly one order.',
+        param_mismatch:
+          'The previous code was issued for a DIFFERENT ticket. A code is bound to the exact ' +
+          'parameters it was shown for and cannot be reused for a different quantity, strike, or price. ' +
+          'The ticket above reflects what you just asked for — check it is what you meant.',
+        not_in_user_message:
+          "The previous code was valid, but the user's most recent message does not contain it. " +
+          'A confirmation code only counts when the USER types it. Reading it out of a tool result, your ' +
+          'own earlier message, or the conversation history does not count and never will.',
+      }
+      return {
+        content:
+          `${renderTicket({ ...ticketArgs, token: reissued.token })}\n\n` +
+          `── why the previous attempt did not place ──\n${explanation[verdict.reason]}\n` +
+          `Any earlier code is now dead. Show the user the code at the top of this message.`,
+        is_error: true,
+      }
+    }
+
+    // Consume BEFORE the broker POST — never after. If the process dies mid-flight the code is
+    // already dead, so a retry cannot replay it into a second real order.
+    await consumeToken(suppliedToken)
+  }
+
   const entrySide = isOption ? (isLong ? 'buy_to_open' : 'sell_to_open') : isLong ? 'buy' : 'sell_short'
   const exitSide = isOption ? (isLong ? 'sell_to_close' : 'buy_to_close') : isLong ? 'sell' : 'buy_to_cover'
   const tag = sanitizeTag(rationale)
@@ -739,14 +962,14 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
 
   return {
     content:
-      `OTOCO order submitted (sandbox). Entry ${directionLabel} ${qty}x ${symbol} ${type}` +
+      `OTOCO order submitted (${tradingEnv()}). Entry ${directionLabel} ${qty}x ${symbol} ${type}` +
       `${limitPrice !== undefined ? ` @ $${limitPrice}` : ''}, TP $${takeProfitPrice}, SL $${stopLossPrice}.\n\n${JSON.stringify(data, null, 2)}`,
   }
 }
 
 async function closePosition(input: Record<string, unknown>, account: AccountId): Promise<ToolResult> {
   const symbol = String(input.symbol).toUpperCase()
-  const { accountId } = authHeaders(account)
+  const { accountId } = tradingCreds(account)
   const positionsData = (await tradierFetch(`/v1/accounts/${accountId}/positions`, {}, account)) as Record<string, unknown>
   const positions = asArray<Record<string, unknown>>((positionsData.positions as Record<string, unknown>)?.position)
   const position = positions.find((p) => String(p.symbol).toUpperCase() === symbol)
@@ -778,6 +1001,6 @@ const TRADIER_AGENTS = new Set(['options-trader'])
 
 export function getTradierTools(agentId: string): Anthropic.Tool[] | undefined {
   if (!TRADIER_AGENTS.has(agentId)) return undefined
-  if (!process.env.TRADIER_API_KEY || !process.env.TRADIER_ACCOUNT_ID) return undefined
-  return TRADIER_TOOLS
+  if (!hasTradingCreds()) return undefined
+  return TRADIER_TOOLS()
 }

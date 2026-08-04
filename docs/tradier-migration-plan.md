@@ -1,7 +1,28 @@
 # Migration Plan: Alpaca → Tradier (options-trader broker swap)
 
-**Status:** ready to execute • **Executor:** Claude (any session — this doc is self-contained)
-**Scope:** options-trader agent only. The forex-trader/OANDA side is untouched.
+> ## ⚠️ SUPERSEDED 2026-08-03 — this plan was NOT the outcome
+>
+> This document describes **replacing** Alpaca with a Tradier *sandbox*. That is not what shipped.
+> The decision changed to a **dual-broker** design:
+>
+> - **Alpaca stays** as the PAPER broker (all three accounts, workflow unchanged). `alpaca.ts` was
+>   restored, not deleted. Every `ALPACA_*` env var is load-bearing again.
+> - **Tradier is the LIVE real-money broker**, selected by `TRADIER_TRADING_ENV`, with sandbox kept
+>   as a rehearsal mode.
+> - Live orders require a **per-trade confirmation code the user types**, enforced in the tool
+>   layer (`live-confirm.ts`) — because the options-trader persona actively instructs
+>   no-confirmation execution and a prompt rule cannot override a persona rule.
+>
+> Sections below that say "delete alpaca.ts", "sandbox only / no live code path", "`TRADIER_BASE_URL`
+> must be the sandbox endpoint", or that treat `ALPACA_*` as dead are **wrong as of this date**.
+> `TRADIER_BASE_URL` no longer exists at all. The §4 Tradier API cheat sheet and the OTOCO field
+> reference remain accurate and useful.
+>
+> Current instructions: [`tradier-setup-checklist.md`](tradier-setup-checklist.md).
+> Architecture of record: `CLAUDE.md` → "Trade Execution — Two Brokers".
+
+**Status:** superseded (kept for the API reference and the rationale) • **Scope:** options-trader
+agent only. The forex-trader/OANDA side is untouched.
 
 ## 1. Objective
 
