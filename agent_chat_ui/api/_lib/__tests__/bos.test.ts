@@ -143,9 +143,10 @@ describe('findFirstEntryAfterBos -- SHORT (first Lower High after BOS)', () => {
     expect(s.entry).toBeCloseTo(1.12, 6) // close of the t17 candle
     // stop = entrySwing.price + 2 pips (pipSize('EUR_USD') = 0.0001) = 1.125 + 0.0002
     expect(s.stop).toBeCloseTo(1.1252, 6)
-    // targets = [level, 2*level - entrySwing.price] = [1.105, 2*1.105 - 1.125] = [1.105, 1.085]
-    expect(s.targets[0]).toBeCloseTo(1.105, 6)
-    expect(s.targets[1]).toBeCloseTo(1.085, 6)
+    // leg = |level - entrySwing.price| = |1.105 - 1.125| = 0.02
+    // targets = [level - leg, level - 1.5*leg] = [1.105 - 0.02, 1.105 - 0.03] = [1.085, 1.075]
+    expect(s.targets[0]).toBeCloseTo(1.085, 6)
+    expect(s.targets[1]).toBeCloseTo(1.075, 6)
   })
 
   it('rejects a stale entry swing: confirmed more than 3 candles before the end of the array', () => {
@@ -190,6 +191,65 @@ describe('findFirstEntryAfterBos -- SHORT (first Lower High after BOS)', () => {
     expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeDefined()
   })
 
+  // TIMEFRAME-DERIVED BOUND (2026-07-27): findBosSetup/findFirstEntryAfterBos is reused UNMODIFIED
+  // on H1 candles for the intraday-BOS variant (confluence.ts's bosSetupIntraday,
+  // validate-bos-intraday.ts). The real-time freshness bound used to be a hardcoded
+  // ENTRY_FRESHNESS_WINDOW * 4 (an H4 bar width), which stayed a 12-hour bound even when the
+  // candles passed in are H1 -- 4x too loose to catch the same weekend-defeat failure mode on that
+  // timeframe. The bound is now derived from the candles' own minimum consecutive gap. This fixture
+  // spaces indices 17-19 one hour apart (min gap 1h -> bound 3 * 1h = 3h) with the entry swing (t17)
+  // ~5 real hours before the last candle (t19) -- bar-count-fresh (index 17 sits right at
+  // freshCutoff), but real-time stale under the derived 3h bound. Under the OLD hardcoded 12h bound
+  // this would have wrongly been accepted.
+  it('rejects an H1-spaced entry swing that is bar-count-fresh but ~5 real hours old (the bug this fixes)', () => {
+    const candles = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' } // entry swing
+      if (i === 18) return { ...c, time: '2026-07-17T14:00:00Z' } // +1h -- sets the derived interval
+      if (i === 19) return { ...c, time: '2026-07-17T18:00:00Z' } // +4h more -- last candle, ~5h after t17
+      return c
+    })
+    const bos = detectBos(candles) as BosEvent
+    expect(bos).toBeDefined()
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeUndefined()
+  })
+
+  // Control for the test above: same H1 spacing (derived bound stays 3h), but the entry swing is
+  // only ~2 real hours old -- inside the bound, so it must still be accepted. Confirms the derived
+  // bound isn't simply always-reject on a fine timeframe.
+  it('accepts the same H1-spaced entry swing when it is only ~2 real hours old', () => {
+    const candles = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' } // entry swing
+      if (i === 18) return { ...c, time: '2026-07-17T14:00:00Z' } // +1h
+      if (i === 19) return { ...c, time: '2026-07-17T15:00:00Z' } // +1h more -- last candle, ~2h after t17
+      return c
+    })
+    const bos = detectBos(candles) as BosEvent
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeDefined()
+  })
+
+  // H4 regression: with genuinely H4-spaced candles the derived interval must still be 4h, giving
+  // the ORIGINAL 12-hour bound (3 * 4h) -- no published H4 backtest number may change from this fix.
+  // Explicit boundary check: ~8h old (inside 12h) accepted, ~16h old (outside 12h) rejected.
+  it('H4 regression: derived bound stays 12h -- ~8h-old swing accepted, ~16h-old swing rejected', () => {
+    const accepted = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' } // entry swing
+      if (i === 18) return { ...c, time: '2026-07-17T17:00:00Z' } // +4h -- sets the derived interval
+      if (i === 19) return { ...c, time: '2026-07-17T21:00:00Z' } // +4h more -- last candle, ~8h after t17
+      return c
+    })
+    const acceptedBos = detectBos(accepted) as BosEvent
+    expect(findFirstEntryAfterBos(accepted, acceptedBos, 'EUR_USD')).toBeDefined()
+
+    const rejected = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' } // entry swing
+      if (i === 18) return { ...c, time: '2026-07-17T17:00:00Z' } // +4h -- sets the derived interval (min gap)
+      if (i === 19) return { ...c, time: '2026-07-18T05:00:00Z' } // +12h more -- last candle, ~16h after t17
+      return c
+    })
+    const rejectedBos = detectBos(rejected) as BosEvent
+    expect(findFirstEntryAfterBos(rejected, rejectedBos, 'EUR_USD')).toBeUndefined()
+  })
+
   it('returns undefined when the BOS cannot be located in the given candle set', () => {
     const candles = uptrendBosAndEntryCandles()
     const mismatchedBos: BosEvent = {
@@ -216,9 +276,29 @@ describe('findFirstEntryAfterBos -- LONG (first Higher Low after BOS), mirror', 
     expect(s.entry).toBeCloseTo(1.112, 6) // close of the t17 candle
     // stop = entrySwing.price - 2 pips = 1.108 - 0.0002
     expect(s.stop).toBeCloseTo(1.1078, 6)
-    // targets = [level, 2*level - entrySwing.price] = [1.128, 2*1.128 - 1.108] = [1.128, 1.148]
-    expect(s.targets[0]).toBeCloseTo(1.128, 6)
-    expect(s.targets[1]).toBeCloseTo(1.148, 6)
+    // leg = |level - entrySwing.price| = |1.128 - 1.108| = 0.02
+    // targets = [level + leg, level + 1.5*leg] = [1.128 + 0.02, 1.128 + 0.03] = [1.148, 1.158]
+    expect(s.targets[0]).toBeCloseTo(1.148, 6)
+    expect(s.targets[1]).toBeCloseTo(1.158, 6)
+  })
+
+  // 2026-08-03: targets must be a measured-move projection BEYOND the level, not the level itself
+  // (the old formula's T1 was the level -- a zero-projection round trip back to the price the
+  // trade already broke through). Both targets strictly beyond the level, on the correct side.
+  it('projects both targets strictly beyond the level, in the direction of the trade', () => {
+    const shortCandles = uptrendBosAndEntryCandles()
+    const shortBos = detectBos(shortCandles) as BosEvent
+    const shortSetup = findFirstEntryAfterBos(shortCandles, shortBos, 'EUR_USD') as BosSetup
+    // SHORT: level 1.105 -- both targets below (further from entry than) the level.
+    expect(shortSetup.targets[0]).toBeLessThan(shortBos.level)
+    expect(shortSetup.targets[1]).toBeLessThan(shortSetup.targets[0])
+
+    const longCandles = downtrendBosAndEntryCandles()
+    const longBos = detectBos(longCandles) as BosEvent
+    const longSetup = findFirstEntryAfterBos(longCandles, longBos, 'EUR_USD') as BosSetup
+    // LONG: level 1.128 -- both targets above (further from entry than) the level.
+    expect(longSetup.targets[0]).toBeGreaterThan(longBos.level)
+    expect(longSetup.targets[1]).toBeGreaterThan(longSetup.targets[0])
   })
 })
 
