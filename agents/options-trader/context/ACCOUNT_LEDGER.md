@@ -4,20 +4,22 @@
 
 ---
 
-## 🟢 CURRENT STATUS (Jul 23, 2026 — 2:42 PM GMT-4)
+## 🟢 CURRENT STATUS (Aug 3, 2026 — verified balance)
 
-**Account Equity (Alpaca Live):** ~$108,000 (est post-close)
+**Account Equity (Alpaca PAPER — advanced, `PA349ZCHNAAR`):** $111,536.11 (verified)
 **Open Positions:** None
-**Cash:** ~$108,000
+**Cash:** ~$111,536.11
 **Working Orders:** None
 
 ---
 
 ## ⚠️ PLATFORM LIMITATION — CLOSING GTC ORDERS ON EXISTING LONGS
 
+**Applies to this Alpaca PAPER account.** (The Tradier LIVE account has its own ledger, `LIVE_ACCOUNT_LEDGER.md`, and its own confirmation-gated execution rules — see `EXECUTION_PROTOCOL.md`.)
+
 **CRITICAL NOTE:** `alpaca_place_order` with `side: sell` is validated as a new short entry by the tool layer.
 GTC stop/limit closes on existing long stock positions **cannot** be placed programmatically.
-**Workaround:** Use `alpaca_close_position` for immediate market exit (user preference — do NOT ask, just close).
+**Workaround:** Use `alpaca_close_position` for immediate market exit (user preference — do NOT ask, just close — this PAPER account only; closing a Tradier LIVE position is also ungated, since closing reduces risk, but see `EXECUTION_PROTOCOL.md` for the LIVE-specific workaround).
 **STOCK bracket orders at entry ARE supported (stop + take profit OCO) ✅ — always use brackets on new entries.**
 
 ---
@@ -67,8 +69,8 @@ GTC stop/limit closes on existing long stock positions **cannot** be placed prog
 ## 📊 PERFORMANCE SUMMARY (New Account)
 
 **Starting Capital:** $100,000.00
-**Current Equity:** ~$108,000 (est)
-**Total Return: ~+8.0%** ✅
+**Current Equity:** $111,536.11 (verified Aug 3, 2026)
+**Total Return: ~+11.5%** ✅
 
 ### Realized P&L Breakdown:
 
@@ -100,6 +102,6 @@ GTC stop/limit closes on existing long stock positions **cannot** be placed prog
 
 ---
 
-**Last Updated:** Jul 23, 2026 — 2:42 PM GMT-4
+**Last Updated:** Aug 3, 2026 (balance verified)
 **Positions:** None
-**Account:** ~$108,000 (est)
+**Account:** $111,536.11 (Alpaca PAPER — advanced)

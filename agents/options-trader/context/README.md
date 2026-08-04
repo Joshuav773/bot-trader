@@ -23,3 +23,14 @@ See `/context/` folder for:
 - Analysis frameworks
 - Performance reports
 - Integration guides
+
+## Context Files
+
+- `PROTOCOL.md` — session-scan flow, response format, timing tables.
+- `EXECUTION_PROTOCOL.md` — order mechanics, confirmation flow (Alpaca PAPER vs. Tradier LIVE), risk/sizing rules.
+- `MULTI_ACCOUNT_PROTOCOL.md` — account routing, env vars, per-account strategy across both brokers.
+- `MARKET_CONTEXT_FRAMEWORK.md` — pre-analysis macro/breadth checks.
+- `ACCOUNT_LEDGER.md` — Alpaca PAPER, Advanced account (~$111.5k).
+- `ACCOUNT_LEDGER_MID.md` — Alpaca PAPER, Mid account (~$25.4k).
+- `ACCOUNT_LEDGER_BASIC.md` — Alpaca PAPER, Basic account (~$2.75k).
+- `LIVE_ACCOUNT_LEDGER.md` — **Tradier LIVE, real money.** Single account, confirmation-code-gated entries.

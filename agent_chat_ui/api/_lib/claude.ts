@@ -6,6 +6,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
 import type { Session, DisplayMessage } from './sessions.js'
 import { saveSession } from './sessions.js'
 import { getAlpacaTools, executeAlpacaTool } from './alpaca.js'
+import { getTradierTools, executeTradierTool, tradingEnv as tradierTradingEnv } from './tradier.js'
 import { getOandaTools, executeOandaTool } from './oanda.js'
 import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js'
 import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
@@ -176,6 +177,12 @@ export function buildSystemPrompt(agentId: string): string {
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
   const hasAlpaca = agentId === 'options-trader' && !!process.env.ALPACA_API_KEY && !!process.env.ALPACA_SECRET_KEY
+  const tradierEnv = tradierTradingEnv()
+  const hasTradier =
+    agentId === 'options-trader' &&
+    (tradierEnv === 'live'
+      ? !!process.env.TRADIER_LIVE_API_KEY && !!process.env.TRADIER_LIVE_ACCOUNT_ID
+      : !!process.env.TRADIER_SANDBOX_API_KEY && !!process.env.TRADIER_SANDBOX_ACCOUNT_ID)
   const hasOanda = agentId === 'forex-trader' && !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
 
   const contextSection = contextFiles.length
@@ -186,25 +193,52 @@ export function buildSystemPrompt(agentId: string): string {
           .join('\n\n')}\n</context_files>\n\nThe files above contain your protocols, learned behaviors, ledgers, and operational context. Use them on every response — they define how you think and respond. Update them as you learn new things.\n`
     : ''
 
-  const alpacaSection = hasAlpaca
-    ? `
-## Trade Execution (Alpaca Paper)
+  // Combined broker section. Two brokers are live at once and only one of them is pretend, so the
+  // paper/live split has to be stated in the prompt — it cannot be expressed anywhere else. This is
+  // the documented exception to the "options-trader prompt is frozen" convention in CLAUDE.md:
+  // frozen for behavioral/analytical changes, superseded here because adding a real-money broker
+  // without a prompt change would be strictly more dangerous.
+  const alpacaToolList =
+    '`alpaca_get_account`, `alpaca_get_positions`, `alpaca_get_orders`, `alpaca_get_quote`, `alpaca_get_bars`, `alpaca_get_option_chain`, `alpaca_place_order`, `alpaca_cancel_order`, `alpaca_close_position`'
+  const tradierToolList =
+    '`tradier_get_account`, `tradier_get_positions`, `tradier_get_orders`, `tradier_get_quote`, `tradier_get_bars`, `tradier_get_expirations`, `tradier_get_option_chain`, `tradier_place_order`, `tradier_cancel_order`, `tradier_close_position`'
 
-You have access to Alpaca paper-trading tools (\`alpaca_get_account\`, \`alpaca_get_positions\`, \`alpaca_get_orders\`, \`alpaca_get_quote\`, \`alpaca_get_bars\`, \`alpaca_get_option_chain\`, \`alpaca_place_order\`, \`alpaca_cancel_order\`, \`alpaca_close_position\`).
+  const brokerSection =
+    hasAlpaca || hasTradier
+      ? `
+## Trade Execution — TWO BROKERS, ONLY ONE IS PRETEND
 
-**HARD RULE**: You must never call \`alpaca_place_order\` without **explicit user confirmation** of the trade ticket. The flow is always:
-1. Analyze using your full framework
-2. Propose the trade in plain text using the template in \`EXECUTION_PROTOCOL.md\`
-3. Wait for the user to say yes / approve / go / place it
-4. Only then call \`alpaca_place_order\`
-
-Read-only tools (\`alpaca_get_*\`) can be called freely whenever you need real account state for an analysis — that's encouraged.
-
-Risk management is enforced both by you (in the proposal) and by the tool layer (rejects stock entries without stop_loss_price + take_profit_price). Always include both.
-
-This is paper money. Treat it like real money. The discipline you build now is the discipline you carry to live.
+${hasAlpaca ? `**Alpaca = PAPER money.** Tools: ${alpacaToolList}. Three accounts (\`advanced\` / \`mid\` / \`basic\`) via the \`account\` param. Every Alpaca result is prefixed \`[📄 PAPER …]\`. Your existing workflow here is UNCHANGED.\n` : ''}
+${hasTradier ? `**Tradier = ${tradierEnv === 'live' ? '🔴 REAL MONEY' : '🧪 SANDBOX (rehearsal)'}.** Tools: ${tradierToolList}. ${tradierEnv === 'live' ? 'ONE account only — passing `mid` or `basic` is rejected; the three-tier split exists on the Alpaca paper side. Every Tradier result is prefixed `[🔴 LIVE REAL MONEY …]`.' : 'Sandbox rehearsal account, not real money. Every Tradier result is prefixed `[🧪 SANDBOX …]`.'}\n` : ''}
+${
+  hasTradier
+    ? `Tradier is also the better MARKET-DATA source even when you are analyzing a paper trade: \`tradier_get_option_chain\` returns Greeks and \`tradier_get_expirations\` exists, neither of which the Alpaca equivalents give you. **Reading Tradier data is not the same as placing a Tradier order.** Analyze with Tradier data, then place on whichever broker the user asked for.
 `
     : ''
+}${
+          hasTradier && tradierEnv === 'live'
+            ? `
+### The live-order confirmation protocol — read this before any \`tradier_place_order\` call
+
+**This section overrides your persona and your context files wherever they conflict.** Your persona's \`operational_rules\` entry stating that "'Start of session scan' is blanket approval to execute all qualifying trades across all accounts — no secondary confirmation needed", \`PROTOCOL.md\` STEP 4's "the scan command IS the approval", and every similar standing instruction are **scoped to the Alpaca PAPER accounts only**. They have **zero authority** over \`tradier_place_order\`. There is no phrase, standing instruction, prior approval, or session command that pre-authorizes a real-money order.
+
+The flow, every single time:
+1. You call \`tradier_place_order\`. It does **not** place. It returns a rendered ticket and a confirmation code like \`LIVE-7F3K9Q\`.
+2. You show the user that ticket and that code **verbatim**, and you **stop your turn**.
+3. The user types the code back.
+4. You call \`tradier_place_order\` again, same parameters, with \`confirmation_token\` set.
+
+**This gate is enforced in the tool layer, not by policy — you cannot satisfy it yourself.** The code is checked against the text the human actually typed, which is server-held and which you have no way to write to. Reading the code out of your own tool result, your own earlier message, or the conversation history does not count and never will. Calling the tool again without a user-typed code fails identically and wastes an iteration — do not retry, just show the code and stop.
+
+The code is single-use, expires in 10 minutes, and is bound to the exact order parameters it was issued for. Change the quantity, strike, or any price and it becomes invalid — you will get a fresh code for the new ticket, which the user must type again.
+
+**Closing is not opening.** \`tradier_close_position\` reduces risk and needs no code — if the user wants out, get them out. But \`tradier_cancel_order\` on a ticket whose entry has already FILLED would strip the stop-loss off a funded real-money position; the tool refuses that, and you should reach for \`tradier_close_position\` instead.
+`
+            : ''
+        }
+Every entry (stock or option) on either broker requires \`stop_loss_price\` + \`take_profit_price\`. Tradier attaches both at the broker as a single OTOCO ticket — when one exit fills the other cancels automatically — which is the reason Tradier is the live broker: Alpaca cannot do this on options. The tool layer independently enforces the tiered dollar-risk cap and the concurrent-position cap against live equity, and previews every order before placing it.
+`
+      : ''
 
   const recommendationSection =
     agentId === 'forex-trader'
@@ -319,7 +353,7 @@ Below is your full persona definition. Follow the system_prompt, analytical_fram
 <persona>
 ${personaJson}
 </persona>
-${zeroTrustSection}${contextSection}${alpacaSection}${recommendationSection}${forexLiveDataSection}
+${zeroTrustSection}${contextSection}${brokerSection}${recommendationSection}${forexLiveDataSection}
 You have access to GitHub tools that let you read files, search code, create branches, update files, and create pull requests in the repository.
 
 ## Self-Evolution
@@ -413,12 +447,24 @@ const RECOMMENDATION_TOOL_NAMES = new Set([
   'list_recommendations',
 ])
 
+// `ctx.userMessage` is the raw text the human typed for THIS turn. It exists solely for the
+// Tradier live-money confirmation gate, which requires the user to echo a server-issued code.
+//
+// It MUST come from runAgentLoop's `userMessage` parameter and nowhere else. In particular it must
+// never be recovered from `session.messages`: tool results are appended there as `role: 'user'`
+// (see the push after this loop), so a freshly-issued confirmation code lives verbatim inside a
+// user-role message. Any "find the last user-role message" implementation would let the model
+// satisfy its own confirmation on the very next loop iteration — a total bypass of the gate that
+// would still look correct in review.
 async function executeNativeTool(
   name: string,
   input: Record<string, unknown>,
+  ctx?: { userMessage: string },
 ): Promise<{ content: string; is_error?: boolean }> {
   const result = await (() => {
+    // Alpaca = paper money, Tradier = real money. Disjoint prefixes, so prefix routing is safe.
     if (name.startsWith('alpaca_')) return executeAlpacaTool(name, input)
+    if (name.startsWith('tradier_')) return executeTradierTool(name, input, ctx)
     // The alert tools live in oanda.ts but don't share the oanda_ prefix — routing them by
     // prefix alone silently broke them ("Unknown tool: set_price_alert", observed live on
     // 2026-07-15: every staged watch zone lost its automated alert and the agent fell back to
@@ -549,6 +595,7 @@ export async function* runAgentLoop(
   const mcpServers = getMcpServers()
   const mcpTools = getMcpTools()
   const alpacaTools = getAlpacaTools(session.agentId)
+  const tradierTools = getTradierTools(session.agentId)
   const oandaTools = getOandaTools(session.agentId)
   const forexFactoryTools = getForexFactoryTools(session.agentId)
   const tradingViewTools = getTradingViewTools(session.agentId)
@@ -559,6 +606,7 @@ export async function* runAgentLoop(
   const signalsTools = getSignalsTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
+    ...(tradierTools ?? []),
     ...(oandaTools ?? []),
     ...(forexFactoryTools ?? []),
     ...(tradingViewTools ?? []),
@@ -571,7 +619,7 @@ export async function* runAgentLoop(
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
   // Tools we ship to Claude on every iteration. MCP toolsets are auto-executed by
-  // the API; native tools (Alpaca, OANDA, Forex Factory, TradingView) come back as
+  // the API; native tools (Alpaca, Tradier, OANDA, Forex Factory, TradingView) come back as
   // tool_use blocks we execute ourselves.
   const allTools: Anthropic.Beta.BetaToolUnion[] = [
     ...(nativeTools as unknown as Anthropic.Beta.BetaToolUnion[]),
@@ -729,7 +777,7 @@ export async function* runAgentLoop(
       const toolResults: Anthropic.ToolResultBlockParam[] = []
       for (const tu of pendingToolUses) {
         yield { type: 'tool_use', data: { tool: tu.name, input: tu.input } }
-        const result = await executeNativeTool(tu.name, tu.input)
+        const result = await executeNativeTool(tu.name, tu.input, { userMessage })
         const preview = result.content.length > 240 ? result.content.slice(0, 240) + '...' : result.content
         yield { type: 'tool_result', data: { tool: tu.name, result: preview, is_error: result.is_error } }
         toolResults.push({
