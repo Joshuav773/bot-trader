@@ -23,7 +23,7 @@ const RISK_TIERS: { maxEquity: number; pct: number; maxConcurrent: number }[] = 
   { maxEquity: Infinity, pct: 2, maxConcurrent: 1 },
 ]
 
-function tierForEquity(equity: number): { pct: number; maxConcurrent: number; tierLabel: string } {
+export function tierForEquity(equity: number): { pct: number; maxConcurrent: number; tierLabel: string } {
   const override = process.env.RISK_CAP_PCT_OVERRIDE
   let overridePct: number | undefined
   if (override) {
@@ -102,7 +102,7 @@ function authHeaders(account: AccountId = 'advanced'): { token: string; accountI
 // (positions.position, orders.order, quotes.quote, options.option, expirations.date), and
 // the literal string "null" instead of [] / JSON null when there are zero items. One
 // normalizer, used on every list read.
-function asArray<T>(x: unknown): T[] {
+export function asArray<T>(x: unknown): T[] {
   if (Array.isArray(x)) return x as T[]
   if (x === undefined || x === null || x === 'null') return []
   return [x as T]
@@ -262,8 +262,11 @@ export const TRADIER_TOOLS: Anthropic.Tool[] = [
       'Never call on your own initiative — propose the trade in plain text first and wait for confirmation. ' +
       'To CLOSE an existing position, use tradier_close_position instead.\n\n' +
       'EVERY entry requires a stop_loss_price and a take_profit_price — regardless of instrument (stock, option) or direction (buy = long, sell = short). ' +
-      'The tool validates SL/TP direction, checks the tiered dollar-risk cap against live equity, checks the concurrent-position cap, previews the order ' +
-      '(preview=true) before placing it for real, and surfaces any broker-side rejection as an error.',
+      'OPTIONS ARE LONG-ONLY: selling to open a single-leg option (side="sell" on an OCC symbol) is rejected outright — undefined-risk short premium, ' +
+      'no multileg/spread support yet. Stocks may be long or short. ' +
+      'The tool validates SL/TP direction, checks the tiered dollar-risk cap against live equity, checks the concurrent-position cap — for a market entry ' +
+      'this resolves a live quote as a pre-fill reference price so the caps still apply, and rejects the order outright if no reference price can be ' +
+      'resolved — previews the order (preview=true) before placing it for real, and surfaces any broker-side rejection as an error.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -289,7 +292,8 @@ export const TRADIER_TOOLS: Anthropic.Tool[] = [
             'HARD RULE: dollar risk — |entry − stop| × qty × multiplier — must not exceed the tiered risk cap for the current account equity ' +
             '(25% under $1k, 15% to $5k, 8% to $25k, 3% to $100k, 2% above). Smaller accounts compound aggressively; larger accounts preserve. ' +
             'A concurrent-position cap also applies (3 under $5k, 2 to $100k, 1 above) — the tool rejects entries that exceed it. ' +
-            'On a market entry, geometry/risk checks are skipped up front (no ahead-of-fill price) — the broker-side preview is the backstop.',
+            'On a market entry (no ahead-of-fill price), the tool fetches a live quote to use as a pre-fill reference price so these checks still ' +
+            'run — the order is rejected outright if no reference price can be resolved, rather than placed ungated.',
         },
         take_profit_price: {
           type: 'number',
@@ -503,11 +507,11 @@ async function getOptionChain(input: Record<string, unknown>): Promise<string> {
 
 const OCC_PATTERN = /^[A-Z]+\d{6}[CP]\d{8}$/
 
-function sanitizeTag(rationale: string): string {
+export function sanitizeTag(rationale: string): string {
   return rationale.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 255)
 }
 
-function buildOtocoForm(params: {
+export function buildOtocoForm(params: {
   symbol: string
   isOption: boolean
   qty: number
@@ -585,85 +589,130 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
   const isLong = side === 'buy'
   const directionLabel = isLong ? 'long' : 'short'
 
-  // Direction-aware geometry: long wants SL < entry < TP, short wants TP < entry < SL.
-  // Only checkable when we have an ahead-of-fill price (limit entries) — market entries skip
-  // this and lean on the broker-side preview as the backstop, mirroring the Alpaca original.
-  const entry = limitPrice
-  if (entry !== undefined) {
-    if (isLong) {
-      if (stopLossPrice >= entry) {
-        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be BELOW entry ($${entry}) for a long.`, is_error: true }
-      }
-      if (takeProfitPrice <= entry) {
-        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be ABOVE entry ($${entry}) for a long.`, is_error: true }
-      }
-    } else {
-      if (stopLossPrice <= entry) {
-        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be ABOVE entry ($${entry}) for a short.`, is_error: true }
-      }
-      if (takeProfitPrice >= entry) {
-        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be BELOW entry ($${entry}) for a short.`, is_error: true }
-      }
+  // Naked short premium (sell_to_open on a single option leg) has unbounded max loss — the
+  // stop-loss leg is a resting order on the broker, not a guarantee, and a gap through it
+  // (earnings, a halt, overnight news) can lose far more than the tiered cap below assumes
+  // the trade is capable of losing. Defined-risk short exposure needs a spread (multileg
+  // order class), which this integration does not build yet — reject rather than let the
+  // dollar-risk math below silently understate the real exposure.
+  if (isOption && !isLong) {
+    return {
+      content:
+        `Trade rejected: selling to open a single-leg option (${symbol}) is undefined-risk — max loss is unbounded if price ` +
+        `gaps through the stop, which the dollar-risk cap below does not account for. This integration only supports long ` +
+        `options (buy_to_open) plus long/short stock. Defined-risk short option exposure requires a spread via the multileg ` +
+        `order class, which is not yet implemented here.`,
+      is_error: true,
     }
+  }
 
-    // Hard rule: tiered dollar-risk cap measured against CURRENT live equity. Refetched on
-    // every order placement so the cap reflects the account at the exact moment of execution.
-    const { accountId } = authHeaders(account)
+  // Reference price for geometry + risk gating. A limit entry supplies this directly. A market
+  // entry has no ahead-of-fill price, so previously `entry` was `undefined` here and the ENTIRE
+  // gating block below (geometry, dollar-risk cap, concurrency cap) was skipped outright — the
+  // default order path (type defaults to 'market') was completely ungated. Fetch a live quote
+  // as a pre-fill stand-in so a market entry gates exactly like a limit entry does; if no usable
+  // price comes back, fail safe (reject) rather than size/gate the order on a guess.
+  let entry: number | undefined
+  const isQuoteReference = limitPrice === undefined
+  if (!isQuoteReference) {
+    entry = limitPrice
+  } else {
     try {
-      const balancesData = (await tradierFetch(`/v1/accounts/${accountId}/balances`, {}, account)) as Record<string, unknown>
-      const balances = (balancesData.balances as Record<string, unknown>) ?? {}
-      const equity = Number(balances.total_equity)
+      const quoteData = (await tradierFetch('/v1/markets/quotes', { params: { symbols: symbol } }, account)) as Record<string, unknown>
+      const quotes = asArray<Record<string, unknown>>((quoteData.quotes as Record<string, unknown>)?.quote)
+      const quotePrice = quotes[0] ? Number(quotes[0].last ?? quotes[0].ask ?? quotes[0].bid) : undefined
+      if (Number.isFinite(quotePrice)) entry = quotePrice
+    } catch {
+      // entry stays undefined — the fail-safe check right below rejects the order
+    }
+  }
+  if (entry === undefined || !Number.isFinite(entry)) {
+    return {
+      content:
+        `Trade rejected: this is a market entry with no supplied limit_price, and the dollar-risk cap could not be ` +
+        `evaluated without a reference price — the live quote fetch for ${symbol} failed or returned no usable price. ` +
+        `Retry, or supply a limit_price so the order can be gated on a known price.`,
+      is_error: true,
+    }
+  }
+  const referenceLabel = isQuoteReference ? 'reference price (quote-derived, not the guaranteed fill)' : 'entry'
 
-      if (Number.isFinite(equity) && equity > 0) {
-        const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
-        const stopMultiplier = isOption ? 100 : 1
-        const stopDistance = Math.abs(entry - stopLossPrice)
-        const dollarRisk = stopDistance * qty * stopMultiplier
-        const maxRisk = equity * (riskPct / 100)
-        if (dollarRisk > maxRisk) {
+  // Direction-aware geometry: long wants SL < entry < TP, short wants TP < entry < SL. `entry`
+  // is always resolved by this point (supplied limit_price, or a live-quote stand-in above), so
+  // this now runs for every order — market entries no longer skip it.
+  if (isLong) {
+    if (stopLossPrice >= entry) {
+      return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be BELOW ${referenceLabel} ($${entry}) for a long.`, is_error: true }
+    }
+    if (takeProfitPrice <= entry) {
+      return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be ABOVE ${referenceLabel} ($${entry}) for a long.`, is_error: true }
+    }
+  } else {
+    if (stopLossPrice <= entry) {
+      return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be ABOVE ${referenceLabel} ($${entry}) for a short.`, is_error: true }
+    }
+    if (takeProfitPrice >= entry) {
+      return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be BELOW ${referenceLabel} ($${entry}) for a short.`, is_error: true }
+    }
+  }
+
+  // Hard rule: tiered dollar-risk cap measured against CURRENT live equity. Refetched on
+  // every order placement so the cap reflects the account at the exact moment of execution.
+  // Runs unconditionally now that `entry` is always resolved above.
+  const { accountId } = authHeaders(account)
+  try {
+    const balancesData = (await tradierFetch(`/v1/accounts/${accountId}/balances`, {}, account)) as Record<string, unknown>
+    const balances = (balancesData.balances as Record<string, unknown>) ?? {}
+    const equity = Number(balances.total_equity)
+
+    if (Number.isFinite(equity) && equity > 0) {
+      const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
+      const stopMultiplier = isOption ? 100 : 1
+      const stopDistance = Math.abs(entry - stopLossPrice)
+      const dollarRisk = stopDistance * qty * stopMultiplier
+      const maxRisk = equity * (riskPct / 100)
+      if (dollarRisk > maxRisk) {
+        return {
+          content:
+            `Trade rejected: dollar risk on this ${directionLabel} ${isOption ? 'option' : 'stock'} entry is $${dollarRisk.toFixed(2)} ` +
+            `(${((dollarRisk / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), ` +
+            `exceeds the ${riskPct}% cap for tier ${tierLabel}. ` +
+            `Lower qty or tighten the stop. Suggested max qty at this stop = ` +
+            `${Math.floor(maxRisk / Math.max(0.01, stopDistance * stopMultiplier))}.`,
+          is_error: true,
+        }
+      }
+
+      // Concurrent-position cap: Tradier's orders list returns whole tickets with legs
+      // nested inside, so pending entries = open top-level orders — no parent-order
+      // filtering needed (unlike Alpaca's separate bracket children).
+      try {
+        const positionsData = (await tradierFetch(`/v1/accounts/${accountId}/positions`, {}, account)) as Record<string, unknown>
+        const positions = asArray((positionsData.positions as Record<string, unknown>)?.position)
+        const ordersData = (await tradierFetch(`/v1/accounts/${accountId}/orders`, {}, account)) as Record<string, unknown>
+        const orders = asArray<Record<string, unknown>>((ordersData.orders as Record<string, unknown>)?.order)
+        const pendingEntries = orders.filter((o) => ['open', 'pending', 'partially_filled'].includes(String(o.status)))
+        const concurrentNow = positions.length + pendingEntries.length
+        if (concurrentNow + 1 > maxConcurrent) {
           return {
             content:
-              `Trade rejected: dollar risk on this ${directionLabel} ${isOption ? 'option' : 'stock'} entry is $${dollarRisk.toFixed(2)} ` +
-              `(${((dollarRisk / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), ` +
-              `exceeds the ${riskPct}% cap for tier ${tierLabel}. ` +
-              `Lower qty or tighten the stop. Suggested max qty at this stop = ` +
-              `${Math.floor(maxRisk / Math.max(0.01, stopDistance * stopMultiplier))}.`,
+              `Trade rejected: would create ${concurrentNow + 1} concurrent positions, exceeds cap of ${maxConcurrent} for tier ${tierLabel} ` +
+              `($${equity.toFixed(2)} equity). Higher tiers prioritize consolidation over stacking — ` +
+              `close an existing position before opening a new one, or wait for a pending entry to fill or cancel.`,
             is_error: true,
           }
         }
-
-        // Concurrent-position cap: Tradier's orders list returns whole tickets with legs
-        // nested inside, so pending entries = open top-level orders — no parent-order
-        // filtering needed (unlike Alpaca's separate bracket children).
-        try {
-          const positionsData = (await tradierFetch(`/v1/accounts/${accountId}/positions`, {}, account)) as Record<string, unknown>
-          const positions = asArray((positionsData.positions as Record<string, unknown>)?.position)
-          const ordersData = (await tradierFetch(`/v1/accounts/${accountId}/orders`, {}, account)) as Record<string, unknown>
-          const orders = asArray<Record<string, unknown>>((ordersData.orders as Record<string, unknown>)?.order)
-          const pendingEntries = orders.filter((o) => ['open', 'pending', 'partially_filled'].includes(String(o.status)))
-          const concurrentNow = positions.length + pendingEntries.length
-          if (concurrentNow + 1 > maxConcurrent) {
-            return {
-              content:
-                `Trade rejected: would create ${concurrentNow + 1} concurrent positions, exceeds cap of ${maxConcurrent} for tier ${tierLabel} ` +
-                `($${equity.toFixed(2)} equity). Higher tiers prioritize consolidation over stacking — ` +
-                `close an existing position before opening a new one, or wait for a pending entry to fill or cancel.`,
-              is_error: true,
-            }
-          }
-        } catch {
-          // Fall through if positions/orders lookup fails — risk cap above is the primary gate
-        }
+      } catch {
+        // Fall through if positions/orders lookup fails — risk cap above is the primary gate
       }
-    } catch {
-      // Fall through if equity lookup fails — broker's own order-preview check is the backstop
     }
+  } catch {
+    // Fall through if equity lookup fails — broker's own order-preview check is the backstop
   }
 
   const entrySide = isOption ? (isLong ? 'buy_to_open' : 'sell_to_open') : isLong ? 'buy' : 'sell_short'
   const exitSide = isOption ? (isLong ? 'sell_to_close' : 'buy_to_close') : isLong ? 'sell' : 'buy_to_cover'
   const tag = sanitizeTag(rationale)
-  const { accountId } = authHeaders(account)
 
   const formParams = {
     symbol,
