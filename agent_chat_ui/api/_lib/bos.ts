@@ -52,15 +52,44 @@ const ENTRY_FRESHNESS_WINDOW = 3
 
 // REAL-TIME FRESHNESS BOUND (2026-07-20, root-caused from the AUD_JPY/NZD_USD alerts that fired
 // 2026-07-20T03:53 UTC and immediately reversed): bar-count freshness alone is silently defeated
-// by a weekend close. H4 candles don't print while the market is shut (Fri 21:00 -> Sun 21:00
-// UTC), so a swing candle from Friday afternoon can still occupy array position `length - 3` on
-// Monday morning -- only 2 real candles (Fri 17:00, Sun 21:00 reopen) separate it from "now," even
-// though ~2.5 real days have passed and the weekend gave the market time to fully re-price. Both
-// live alerts anchored on the SAME Friday-13:00 swing and both saw their structure re-break in the
+// by a weekend close. Candles don't print while the market is shut (Fri 21:00 -> Sun 21:00 UTC),
+// so a swing candle from Friday afternoon can still occupy array position `length - 3` on Monday
+// morning -- only 2 real candles (Fri 17:00, Sun 21:00 reopen) separate it from "now," even though
+// ~2.5 real days have passed and the weekend gave the market time to fully re-price. Both live
+// alerts anchored on the SAME Friday-13:00 swing and both saw their structure re-break in the
 // opposite direction within the first two H4 candles of the new week. During a normal weekday, 3
 // H4 bars IS 12 hours -- this bound is a no-op then and only binds across a weekend gap, which is
 // exactly the case it exists to catch.
-const ENTRY_FRESHNESS_HOURS = ENTRY_FRESHNESS_WINDOW * 4
+//
+// TIMEFRAME-DERIVED (2026-07-27): originally hardcoded as `ENTRY_FRESHNESS_WINDOW * 4` -- an H4
+// bar width baked into the constant. But findBosSetup/findFirstEntryAfterBos is deliberately
+// reused UNMODIFIED on H1 candles for the intraday-BOS variant (see confluence.ts's
+// bosSetupIntraday field and validate-bos-intraday.ts, both of which pass H1 series into this same
+// function). On H1, 3 bars is 3 real hours, but a hardcoded 12-hour bound stayed 4x too loose --
+// the exact weekend-defeat failure mode this constant exists to catch, unfixed on the timeframe it
+// now also runs on. The bound is now derived per-call from the candles themselves: the smallest
+// positive gap between consecutive timestamps (the true bar interval -- immune to the weekend gaps
+// it guards against, since a gap is a LARGE diff, never the minimum), times ENTRY_FRESHNESS_WINDOW.
+// This is the same derivation continuation.ts's confirmationTooStale already uses for the
+// equivalent break-retest bound. On H4 candles this reproduces the original bound byte-for-byte
+// (min gap 4h * 3 = 12h -- no published backtest number changes). On H1 candles it correctly
+// tightens to 1h * 3 = 3h.
+function entryTooStale(candles: OhlcCandle[], entryTime: string): boolean {
+  const lastMs = Date.parse(candles[candles.length - 1].time)
+  const entryMs = Date.parse(entryTime)
+  if (!Number.isFinite(lastMs) || !Number.isFinite(entryMs)) return false
+  let intervalMs = Infinity
+  for (let i = 1; i < candles.length; i++) {
+    const a = Date.parse(candles[i - 1].time)
+    const b = Date.parse(candles[i].time)
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      const d = b - a
+      if (d > 0 && d < intervalMs) intervalMs = d
+    }
+  }
+  if (!Number.isFinite(intervalMs)) return false
+  return lastMs - entryMs > ENTRY_FRESHNESS_WINDOW * intervalMs
+}
 
 // Tightened from 5 to 2 pips (2026-07-21) after a parameter sweep found the wider buffer wasn't
 // optimal: 2 pips beat 5 on expectancy, trade count, AND drawdown, confirmed multi-year (~1yr:
@@ -163,17 +192,13 @@ export function detectBos(h4Candles: OhlcCandle[]): BosEvent | undefined {
 //
 // DESIGN CHOICE beyond the doc's literal text: the doc only says "first entry = first Lower High
 // after BOS" (mirrored) -- it does not further qualify the Lower High's price relative to the
-// broken level, and this implementation does NOT add one. An earlier draft of this task's brief
-// suggested constraining the entry swing to sit on the *far* side of the level from price (e.g.
-// "below the broken HL level" for the SHORT case) -- verified by hand with concrete numbers, that
-// constraint is incompatible with the target formula below: if the entry swing is on the far side
-// of the level from where price is heading, "the BOS level itself" as a first target sits on the
-// *wrong* side of entry (worse than the stop, not a profit target). The geometry only works, and
-// only plugs cleanly into a backtest harness the way BreakRetestSetup does, when the entry swing
-// is a genuine retest-and-reject of the just-broken level from its new side (the swing forms
-// *between* the level and the stop) -- so this function takes the first confirmed swing after the
-// break with no additional price-vs-level filter, and relies on the geometry guard below to reject
-// any case where that doesn't hold up as a same-direction setup.
+// broken level, and this implementation does NOT add one. This function takes the first confirmed
+// swing after the break with no additional price-vs-level filter, and relies on the geometry guard
+// below to reject any case where that doesn't hold up as a same-direction setup: the entry swing
+// is expected to be a genuine retest-and-reject of the just-broken level from its new side (the
+// swing forms *between* the level and the stop), which is what puts the level<->entrySwing leg on
+// the correct side to project the targets below beyond the level, in the trade's direction, rather
+// than back toward entry.
 export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, pair: string): BosSetup | undefined {
   const breakEndIndex = h4Candles.findIndex((c) => c.time === bos.breakCandleTimes[1])
   if (breakEndIndex === -1) return undefined // bos wasn't produced from (a prefix of) this candle set
@@ -189,14 +214,10 @@ export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, p
   if (entrySwing.index < freshCutoff) return undefined
 
   // REAL-TIME FRESHNESS BOUND: reject a swing that only passes the bar-count check because a
-  // weekend close suppressed candle prints (see constant doc above). Time filter skipped only if
-  // either timestamp fails to parse (defensive; live OANDA candles always have valid ISO times).
-  const lastCandleMs = Date.parse(h4Candles[h4Candles.length - 1].time)
-  const swingMs = Date.parse(entrySwing.time)
-  if (Number.isFinite(lastCandleMs) && Number.isFinite(swingMs)) {
-    const ageHours = (lastCandleMs - swingMs) / (3600 * 1000)
-    if (ageHours > ENTRY_FRESHNESS_HOURS) return undefined
-  }
+  // weekend close suppressed candle prints (see entryTooStale's doc above). Timeframe-derived so
+  // this also binds correctly when h4Candles is actually an H1 series (intraday-BOS reuse). Skipped
+  // only if timestamps fail to parse (defensive; live OANDA candles always have valid ISO times).
+  if (entryTooStale(h4Candles, entrySwing.time)) return undefined
 
   const swingCandle = h4Candles[entrySwing.index]
   const entry = swingCandle.close
@@ -206,11 +227,17 @@ export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, p
   const stop = direction === 'SHORT' ? entrySwing.price + buffer : entrySwing.price - buffer
 
   const level = bos.level
-  // Measured move: the entry swing's price reflected across the BOS level. Mirrors
-  // continuation.ts's measured-move targets in spirit (project the same distance the setup's own
-  // reference leg covered) but the reference leg here is level<->entrySwing, not level<->opposing
-  // H4 swing, since the doc's BOS/first-entry rule doesn't name a second swing to measure from.
-  const targets: [number, number] = [level, 2 * level - entrySwing.price]
+  // Measured move, projected BEYOND the level (2026-08-03 fix): T1/T2 used to be
+  // [level, 2*level - entrySwing.price] -- T1 was the level itself, a zero-projection round trip
+  // back to the price the trade already broke through (a live 2026-08-03 USD/JPY alert priced T1
+  // only 8.4 pips from entry against 34.5 pips of risk, R:R 0.24). Mirrors continuation.ts's
+  // computeTargets in spirit (project the same distance the setup's own reference leg covered, then
+  // 1.5x that distance for T2) but the reference leg here is level<->entrySwing, not
+  // level<->opposing H4 swing, since the doc's BOS/first-entry rule doesn't name a second swing to
+  // measure from.
+  const leg = Math.abs(level - entrySwing.price)
+  const targets: [number, number] =
+    direction === 'SHORT' ? [level - leg, level - 1.5 * leg] : [level + leg, level + 1.5 * leg]
 
   // Geometry guard, same convention as continuation.ts's: a stop/target on the wrong side of
   // entry is not a soft warning, it's a setup that shouldn't be reported at all. This is what
