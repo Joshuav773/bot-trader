@@ -182,3 +182,183 @@ describe('oanda_place_order live-money expectancy gate', () => {
     expect(result.content).toMatch(/OANDA_PAPER_API_KEY|OANDA_API_KEY/)
   })
 })
+
+// ── Manual risk-based sizing (oanda_calculate_position_size + placeOrder's safety cap) ─────────
+// These tests exercise fetchSizingInputs/fetchPrice's real network path (unlike the gate tests
+// above, which stub credentials empty specifically to short-circuit before any fetch). Real
+// credentials must never be used even for a mocked call, so a fake, obviously-fake paper account
+// id/token is stubbed in, and global fetch is replaced entirely -- no request in this block can
+// ever reach the real network regardless of what URL the code builds.
+//
+// mockOandaFetch keys responses off substrings of the request URL/method so one mock function
+// covers every endpoint placeOrder/fetchSizingInputs/fetchPrice may hit in a given test: account
+// summary (balance), pricing w/ homeConversions (quote->home conversion factor), plain pricing
+// (bid/ask for a MARKET order's reference price), and the order-submission POST itself.
+function mockOandaFetch(opts: {
+  balance?: number
+  homeCurrency?: string
+  quoteAccountLoss?: number
+  quoteCurrency?: string
+  bid?: number
+  ask?: number
+  summaryOk?: boolean
+}) {
+  const {
+    balance = 10000,
+    homeCurrency = 'USD',
+    quoteAccountLoss = 1,
+    quoteCurrency = 'USD',
+    bid = 1.1000,
+    ask = 1.1002,
+    summaryOk = true,
+  } = opts
+  return vi.fn(async (url: string) => {
+    const u = String(url)
+    const ok = (body: unknown) => ({ ok: true, text: async () => JSON.stringify(body) }) as Response
+    const bad = (status: number, body: string) => ({ ok: false, status, text: async () => body }) as Response
+    if (u.includes('/summary')) {
+      if (!summaryOk) return bad(500, 'internal server error')
+      return ok({ account: { balance: String(balance), currency: homeCurrency } })
+    }
+    if (u.includes('includeHomeConversions=true')) {
+      return ok({ homeConversions: [{ currency: quoteCurrency, accountLoss: String(quoteAccountLoss) }] })
+    }
+    if (u.includes('/pricing')) {
+      return ok({ prices: [{ time: new Date().toISOString(), bids: [{ price: String(bid) }], asks: [{ price: String(ask) }] }] })
+    }
+    if (u.includes('/orders')) {
+      return ok({ orderFillTransaction: { price: String(ask) } })
+    }
+    throw new Error(`mockOandaFetch: unexpected URL ${u}`)
+  })
+}
+
+describe('oanda_place_order manual risk cap', () => {
+  let executeOandaTool: typeof import('../oanda.js').executeOandaTool
+  let getRecommendationMock: typeof import('../recommendations.js').getRecommendation
+
+  const limitOrderInput = {
+    instrument: 'EUR_USD',
+    units: 25000,
+    type: 'LIMIT',
+    price: 1.1000,
+    stop_loss_price: 1.0900,
+    take_profit_price: 1.1200,
+    rationale: 'test',
+    recommendation_id: 'rec_123_abcde',
+  }
+
+  beforeEach(async () => {
+    // Real creds must stay empty; a distinct fake paper account stands in so tradingCreds()
+    // succeeds without ever touching a real key -- global fetch is fully replaced below so no
+    // actual request escapes regardless.
+    vi.stubEnv('OANDA_API_KEY', '')
+    vi.stubEnv('OANDA_ACCOUNT_ID', '')
+    vi.stubEnv('OANDA_PAPER_API_KEY', 'fake-paper-token')
+    vi.stubEnv('OANDA_PAPER_ACCOUNT_ID', 'fake-paper-account')
+    vi.stubEnv('OANDA_TRADING_ENV', 'practice')
+    vi.stubEnv('MAX_MANUAL_RISK_PCT', '')
+    const oanda = await import('../oanda.js')
+    executeOandaTool = oanda.executeOandaTool
+    getRecommendationMock = (await import('../recommendations.js')).getRecommendation
+    vi.mocked(getRecommendationMock).mockReset()
+    vi.mocked(getRecommendationMock).mockResolvedValue(baseRecommendation({ status: 'triggered', codeVerdict: 'PASS' }))
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('rejects an order whose implied risk exceeds the 2% cap', async () => {
+    // balance 10000 USD, quoteAccountLoss 1 (EUR_USD, USD-quoted), entry 1.1000, stop 1.0900 ->
+    // stop distance 0.0100. 25000 units * 0.0100 * 1 = 250 USD implied risk = 2.5% of 10000,
+    // above the 2% default cap.
+    vi.stubGlobal('fetch', mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' }))
+    const result = await executeOandaTool('oanda_place_order', limitOrderInput)
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/2\.50%/)
+    expect(result.content).toMatch(/above the 2% cap/)
+    // Suggested units at 2%: floor(10000*0.02 / (|1.1000-1.0900|*1)) -- verified in node, this is
+    // 19999 not the naive 20000: 1.1000-1.0900 is 0.010000000000000009 in IEEE754, not exactly
+    // 0.01, so 200/that lands at 19999.99999998, which floor()s down one unit. Real computeUnits
+    // behavior, not a typo -- below the rejected 25000 either way.
+    expect(result.content).toMatch(/19999/)
+  })
+
+  it('passes an order at/below the cap through to order submission', async () => {
+    // balance 10000 USD, quoteAccountLoss 1, entry 1.1000, stop 1.0950 -> stop distance 0.0050.
+    // 2000 units * 0.0050 * 1 = 10 USD implied risk = 0.1% of 10000, well under the 2% cap.
+    vi.stubGlobal('fetch', mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' }))
+    const result = await executeOandaTool('oanda_place_order', {
+      ...limitOrderInput,
+      units: 2000,
+      stop_loss_price: 1.0950,
+    })
+    expect(result.content).not.toMatch(/risk cap|MAX_MANUAL_RISK_PCT|% of account balance/)
+    expect(result.content).toMatch(/Order submitted/)
+  })
+
+  it('does not block the order when sizing inputs cannot be fetched (fail-safe)', async () => {
+    // /summary itself errors -> fetchSizingInputs returns {error}. The 25000-unit order from the
+    // first test would have been rejected had sizing succeeded; here it must sail through to
+    // order submission untouched, proving the check fails OPEN, not closed.
+    vi.stubGlobal('fetch', mockOandaFetch({ summaryOk: false }))
+    const result = await executeOandaTool('oanda_place_order', limitOrderInput)
+    expect(result.content).not.toMatch(/risk cap|MAX_MANUAL_RISK_PCT|% of account balance/)
+    expect(result.content).toMatch(/Order submitted/)
+  })
+})
+
+describe('oanda_calculate_position_size', () => {
+  let executeOandaTool: typeof import('../oanda.js').executeOandaTool
+
+  beforeEach(async () => {
+    vi.stubEnv('OANDA_API_KEY', '')
+    vi.stubEnv('OANDA_ACCOUNT_ID', '')
+    vi.stubEnv('OANDA_PAPER_API_KEY', 'fake-paper-token')
+    vi.stubEnv('OANDA_PAPER_ACCOUNT_ID', 'fake-paper-account')
+    vi.stubEnv('OANDA_TRADING_ENV', 'practice')
+    const oanda = await import('../oanda.js')
+    executeOandaTool = oanda.executeOandaTool
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('returns the hand-computed suggested units for a known case', async () => {
+    // balance 10000 USD, riskPct default 1% -> riskHome = 100 USD. entry 1.1000, stop 1.0950 ->
+    // stopDistance |1.0950-1.1000|. quoteAccountLoss 1 (USD-quoted). units = floor(100 /
+    // (stopDistance*1)), positive (stop below entry => LONG). Verified in node: the IEEE754
+    // subtraction is 0.0050000000000001155, not exactly 0.0050, so 100/that floors to 19999, not
+    // the naive 20000 -- real computeUnits behavior, asserted exactly rather than rounded away.
+    // impliedRiskHome recomputed from that same units count: 19999*0.0050000000000001155*1.
+    vi.stubGlobal('fetch', mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' }))
+    const result = await executeOandaTool('oanda_calculate_position_size', {
+      instrument: 'EUR_USD',
+      entry: 1.1000,
+      stop: 1.0950,
+    })
+    expect(result.is_error).toBeFalsy()
+    const parsed = JSON.parse(result.content)
+    expect(parsed.suggestedUnits).toBe(19999)
+    expect(parsed.direction).toBe('LONG')
+    expect(parsed.impliedRiskHome).toBeCloseTo(99.99, 1)
+    expect(parsed.homeCurrency).toBe('USD')
+    expect(parsed.accountBalance).toBe(10000)
+    expect(parsed.stopDistancePips).toBeCloseTo(50, 5)
+  })
+
+  it('returns is_error and fabricates nothing when sizing inputs cannot be fetched', async () => {
+    vi.stubGlobal('fetch', mockOandaFetch({ summaryOk: false }))
+    const result = await executeOandaTool('oanda_calculate_position_size', {
+      instrument: 'EUR_USD',
+      entry: 1.1000,
+      stop: 1.0950,
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/Could not calculate position size/)
+  })
+})

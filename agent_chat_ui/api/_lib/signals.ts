@@ -27,6 +27,24 @@ export interface StoredSignal {
   // The full detected setup, verbatim from the scanner — enough to replay/backtest later.
   details: Record<string, unknown>
   notified: boolean
+  // Result of running the same R:R floors the real entry gates enforce (checkRR in
+  // validate-setup.ts), evaluated at signal-extraction time (2026-07-27). Added after a
+  // bos_intraday alert was emailed for a USD_CAD LONG (entry 1.410125, stop 1.40975, targets
+  // [1.41027, 1.41059] — rrT1 0.387 against a 1.0 floor, rrLast 1.240 against a 2.0 floor) that
+  // the real gate (validate-bos-intraday.ts) would have FAILed outright — the user was emailed a
+  // trade the system would have refused to place. Optional: only populated for entry-type kinds
+  // ('bos', 'bos_intraday', 'break_retest'); 'at_zone' is a watch-only staging alert and is left
+  // unfiltered, so it carries no notifyGate.
+  notifyGate?: {
+    passes: boolean
+    rrT1: number | null
+    rrLast: number | null
+    // Mirrors validate-bos.ts's T2-exit rescue: only ever true for kind 'bos' (the only entry
+    // type that gate applies to — see validate-bos-intraday.ts/validate-continuation.ts, which
+    // deliberately do not port it).
+    rescuedViaT2?: boolean
+    reason?: string
+  }
 }
 
 // Rolling cap: the journal is an audit trail and backtest feed, not unbounded storage. 500

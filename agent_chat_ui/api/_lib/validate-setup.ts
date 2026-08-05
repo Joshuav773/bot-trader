@@ -4,8 +4,9 @@ import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar, type CalendarEvent } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, isFxMarketClosed, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { checkZoneChopDecay, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, isDistributing } from './swings.js'
-import { newsPhaseGuard } from './news-phases.js'
+import { checkPhase3Exhaustion, newsPhaseGuard } from './news-phases.js'
 import { parseLabeledTime } from './clock.js'
+import { isDoji } from './indicators.js'
 
 // The code-enforced gate: pip arithmetic, R:R, and the strategy's hard blocks become code here.
 // The model proposes a setup, this disposes of it. Built specifically to catch the failure mode
@@ -143,6 +144,33 @@ export function checkRejectionCandle(
     return { pass: false, reason: 'Claimed rejection candle is not yet complete (still forming) -- cannot confirm.' }
   }
   const body = Math.abs(candle.close - candle.open)
+  // Doji gate (2026-07-29, agents/forex-trader/context/01_FUNDAMENTALS.md:174 "Doji = ignore --
+  // no directional conviction"). isDoji (indicators.ts) is the SAME function all six candlestick
+  // pattern detectors in that file already apply -- its threshold is body/range < 10%
+  // (DOJI_BODY_RATIO), a STRICT less-than, so a candle sitting exactly at 10% is NOT flagged; a
+  // zero-range candle (high === low) is always a doji since there's no ratio to compute. Before
+  // this fix, the wick check below was the ONLY test applied here, and since body = |close -
+  // open|, a near-zero body satisfies "wick >= 1.5x body" almost trivially -- a near-doji with a
+  // marginally positive body passed this gate on essentially any wick length. This makes the gate
+  // STRICTER (the conservative direction): a doji now fails outright, before the wick/close checks
+  // even run. This is NOT the "engulfing OR long lower wick" relaxation measured and REJECTED
+  // 2026-07-17 (-0.149R over 90 trades, see CLAUDE.md round-2 shootout) -- that would have ADMITTED
+  // more candles (engulfing shapes without a long wick); this REJECTS more candles (dojis that were
+  // previously sneaking through on a technicality). Blast radius is small: reversal-type entries
+  // are already disabled in recommendations.ts (measured -0.458R, round 3), so today this only
+  // affects at-zone scan display and the disabled reversal gate's own preview, not a live-enterable
+  // path.
+  if (isDoji(candle)) {
+    const range = candle.high - candle.low
+    const ratio = range === 0 ? 0 : body / range
+    return {
+      pass: false,
+      reason:
+        `Claimed rejection candle is a doji (body ${body.toFixed(5)} / range ${range.toFixed(5)} = ` +
+        `${(ratio * 100).toFixed(1)}% of range, below the 10% doji threshold [DOJI_BODY_RATIO]) -- ` +
+        `no directional conviction, cannot confirm a rejection.`,
+    }
+  }
   if (direction === 'LONG') {
     const lowerWick = Math.min(candle.open, candle.close) - candle.low
     const qualifies = lowerWick >= REJECTION_WICK_MULTIPLE * body && candle.close > candle.open && candle.close > priorCandle.open
@@ -347,8 +375,12 @@ export async function validateSetup(
   // 4b. Chop-decay: independent re-check (a model could claim a zone directly via
   // log_recommendation without it ever passing through run_confluence_scan's own chop filter).
   // Separate H1 fetch (count, not the rejection-candle's narrow from/to window) — see swings.ts.
+  // Hoisted to outer scope (not just try-local) because section 6 below reuses this SAME H1 series
+  // for the Phase-3 exhaustion check (news-phases.ts) instead of issuing a second fetch for data
+  // this function already has.
+  let recentH1: Candle[] = []
   try {
-    const recentH1 = await d.fetchCandles(instrument, 'H1', { count: 30 })
+    recentH1 = await d.fetchCandles(instrument, 'H1', { count: 30 })
     const chop = checkZoneChopDecay(recentH1, input.zone)
     if (chop.decayed) failures.push(`Chop-decay guard: ${chop.reason}`)
   } catch (err) {
@@ -381,6 +413,31 @@ export async function validateSetup(
     warnings.push(...newsCheck.warnings)
     const phaseCheck = newsPhaseGuard(events, currencies, d.now)
     if (phaseCheck.blocked && phaseCheck.reason) failures.push(`News-phase guard: ${phaseCheck.reason}`)
+
+    // Phase-3 exhaustion (2026-07-29): checkPhase3Exhaustion (news-phases.ts) implements the check
+    // named in the strategy doc's own hard-blocks table (02_CONFLUENCE_STRATEGY.md:97 -- block a
+    // news-day spike-direction entry mid-correction when there's "no confirmed higher-low/
+    // exhaustion") but was fully built and unit-tested and never called by anything (verified zero
+    // non-test importers). Today `newsPhaseGuard` above applies a blanket block across the whole
+    // IMPULSE/CORRECTION window regardless of exhaustion. Wiring checkPhase3Exhaustion as a REAL
+    // relaxation -- permitting entry once exhaustion IS confirmed -- would LOOSEN that blanket
+    // block and is explicitly OUT OF SCOPE: it needs its own measurement first, same as every
+    // other gate change in this codebase (see the round-by-round backtest log in CLAUDE.md). So
+    // this only ever pushes a warning -- visible and auditable for the model/journal, NEVER a
+    // failures[] entry, and it can never flip `verdict` since the blanket block above (or its
+    // absence) is computed independently and first. Only evaluated when there's a relevant
+    // fresh/continuation-window high-impact event for this pair (phaseCheck.phase is set) --
+    // outside a news context "is a higher-low forming" is just noise about an irrelevant chart
+    // read. Reuses `recentH1` (the same H1 series already fetched for the chop-decay check above)
+    // rather than a second fetch.
+    if (phaseCheck.phase && recentH1.length > 0) {
+      const phase3 = checkPhase3Exhaustion(input.direction, recentH1, input.zone)
+      warnings.push(
+        phase3.confirmed
+          ? `Phase-3 exhaustion confirmed (zone reached, H1 rejection candle closed at it, ${input.direction === 'LONG' ? 'higher-low' : 'lower-high'} forming) -- informational only, does not override the news-phase block above if one applies.`
+          : `Phase-3 exhaustion NOT confirmed (missing: ${phase3.missing.join(', ')}) -- informational only.`,
+      )
+    }
   } catch (err) {
     warnings.push(`Could not fetch the economic calendar -- news proximity unchecked: ${err instanceof Error ? err.message : String(err)}`)
   }

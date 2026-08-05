@@ -1,8 +1,9 @@
 // Donchian Channel + naked-chart candlestick pattern detectors (agents/forex-trader/context/
 // 03_ADVANCED_TECHNIQUES.md secs 2-3, agents/forex-trader/context/01_FUNDAMENTALS.md sec 9). Pure
 // functions only -- no I/O, no dates, no randomness -- so this stays unit-testable and reusable by
-// whatever wires it into the scanner/gate next. Not yet called from confluence.ts or
-// validate-setup.ts.
+// whatever wires it into the scanner/gate next. donchian/engulfing/star/tweezer/variation/sma are
+// still not called from confluence.ts or validate-setup.ts. isDoji IS exported and used by
+// validate-setup.ts's checkRejectionCandle (2026-07-29) -- see that function's comment for why.
 
 export interface Candle {
   time: string
@@ -28,7 +29,7 @@ function candleRange(c: Candle): number {
   return c.high - c.low
 }
 
-function isDoji(c: Candle): boolean {
+export function isDoji(c: Candle): boolean {
   const range = candleRange(c)
   if (range === 0) return true
   return candleBody(c) / range < DOJI_BODY_RATIO

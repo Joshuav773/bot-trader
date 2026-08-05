@@ -7,9 +7,9 @@ import { validateSetup } from './validate-setup.js'
 import { validateBreakRetest } from './validate-continuation.js'
 import { validateBos } from './validate-bos.js'
 import { validateBosIntraday } from './validate-bos-intraday.js'
-import { disciplineGate } from './discipline.js'
+import { disciplineGate, hasOpenPositionOnPair } from './discipline.js'
 import { checkZoneReachability } from './swings.js'
-import { fetchCandles } from './oanda.js'
+import { fetchCandles, fetchOpenTradeInstruments } from './oanda.js'
 import { dualTimeLabel } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -254,10 +254,27 @@ export interface ToolResult {
 
 const VALID_STATUSES: RecommendationStatus[] = ['watching', 'triggered', 'user_filled', 'closed', 'invalidated', 'expired']
 
+// I/O injected the same way validate-setup.ts injects its `deps` (fetchCandles/fetchCalendar/
+// fetchPrice) — real implementation is the default, tests override without touching the network.
+// A static import of fetchOpenTradeInstruments from oanda.ts is safe here (no new circularity):
+// this module already statically imports fetchCandles from oanda.ts above, and oanda.ts only
+// ever reaches back into this module via a *dynamic* import (getRecommendation, see its comment)
+// specifically to avoid the cycle — that asymmetry is unaffected by adding one more named import
+// in the same, already-existing direction.
+export interface RecommendationDeps {
+  getOpenTradeInstruments: () => Promise<Set<string>>
+}
+
+const defaultDeps: RecommendationDeps = {
+  getOpenTradeInstruments: fetchOpenTradeInstruments,
+}
+
 export async function executeRecommendationTool(
   name: string,
   input: Record<string, unknown>,
+  deps: Partial<RecommendationDeps> = {},
 ): Promise<ToolResult> {
+  const d = { ...defaultDeps, ...deps }
   try {
     switch (name) {
       case 'log_recommendation': {
@@ -335,6 +352,37 @@ export async function executeRecommendationTool(
           const gate = disciplineGate(existing, new Date(), openToday)
           if (gate.locked) {
             return { content: `Recommendation rejected by the session-discipline gate: ${gate.reason}`, is_error: true }
+          }
+
+          // Duplicate-position guard (02_CONFLUENCE_STRATEGY.md:329, "Do not average into losing
+          // positions" — see hasOpenPositionOnPair in discipline.ts for the day-to-day
+          // "any open position" CONVENTION CHOICE this makes). Same scope as the gate immediately
+          // above: NEW entries only, never fillPrice recording or watch-only staging.
+          //
+          // FAIL-SAFE DIRECTION (deliberately the opposite of the discipline gate above): if the
+          // open-trades lookup itself fails (network/API error), we do NOT block the entry. An
+          // OANDA outage must never become a de facto trading halt for an otherwise-valid setup —
+          // that would turn a conservative risk guard into an availability dependency. This
+          // mirrors the watch-only reachability check further down (fetchCandles failure degrades
+          // to an unchecked note, never a rejection), not the discipline gate above (which BLOCKS
+          // on its own missing/bad data because its inputs come from this app's own store, not a
+          // third-party API — a store read failure there is a real bug to surface, not routine
+          // upstream flakiness to absorb).
+          try {
+            const openInstruments = await d.getOpenTradeInstruments()
+            if (hasOpenPositionOnPair(openInstruments, pair)) {
+              return {
+                content:
+                  `Recommendation rejected: an open position already exists on ${pair} ` +
+                  `(02_CONFLUENCE_STRATEGY.md: "Do not average into losing positions"). Close or manage the ` +
+                  `existing position before opening a new one on this pair.`,
+                is_error: true,
+              }
+            }
+          } catch (err) {
+            console.warn(
+              `[duplicate-position-guard] open-trades lookup failed, skipping check (fail-open): ${err instanceof Error ? err.message : String(err)}`,
+            )
           }
         }
 

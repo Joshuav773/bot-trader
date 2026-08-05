@@ -21,8 +21,16 @@ vi.mock('../validate-setup.js', () => ({
 // The watch-only path now fetches H4 candles for the zone-reachability gate (2026-07-15 fix) --
 // mocked so tests never hit live OANDA. Default is an empty candle set (= reachability trivially
 // passes); individual tests override to exercise the unreachable-zone rejection.
+//
+// fetchOpenTradeInstruments backs the duplicate-position guard's DEFAULT dependency (production
+// wiring: executeRecommendationTool's third `deps` param defaults to the real implementation).
+// Most tests below never touch this directly -- they either rely on the beforeEach default (an
+// empty Set, i.e. "no open positions anywhere") or pass an explicit `deps` override per-call,
+// which is the injection path the guard is designed around (see the "duplicate-position guard"
+// describe block).
 vi.mock('../oanda.js', () => ({
   fetchCandles: vi.fn(),
+  fetchOpenTradeInstruments: vi.fn(),
 }))
 
 // The break-retest gate (2026-07-16) does its own live fetches -- mocked the same way as
@@ -56,6 +64,7 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
   let validateBreakRetestMock: typeof import('../validate-continuation.js').validateBreakRetest
   let validateBosMock: typeof import('../validate-bos.js').validateBos
   let fetchCandlesMock: typeof import('../oanda.js').fetchCandles
+  let fetchOpenTradeInstrumentsMock: typeof import('../oanda.js').fetchOpenTradeInstruments
 
   beforeEach(async () => {
     vi.stubEnv('REDIS_URL', '')
@@ -66,11 +75,14 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     validateBreakRetestMock = (await import('../validate-continuation.js')).validateBreakRetest
     validateBosMock = (await import('../validate-bos.js')).validateBos
     fetchCandlesMock = (await import('../oanda.js')).fetchCandles
+    fetchOpenTradeInstrumentsMock = (await import('../oanda.js')).fetchOpenTradeInstruments
     vi.mocked(validateSetupMock).mockReset()
     vi.mocked(validateBreakRetestMock).mockReset()
     vi.mocked(validateBosMock).mockReset()
     vi.mocked(fetchCandlesMock).mockReset()
     vi.mocked(fetchCandlesMock).mockResolvedValue([])
+    vi.mocked(fetchOpenTradeInstrumentsMock).mockReset()
+    vi.mocked(fetchOpenTradeInstrumentsMock).mockResolvedValue(new Set())
   })
 
   afterEach(() => {
@@ -575,5 +587,273 @@ describe('recommendations store (file-fallback, no REDIS_URL)', () => {
     const { executeRecommendationTool } = recommendations
     const result = await executeRecommendationTool('update_recommendation', { id: 'rec_does_not_exist', note: 'x' })
     expect(result.is_error).toBe(true)
+  })
+
+  describe('post-loss cooldown (discipline.ts, 04_PSYCHOLOGY: "Never re-enter within 2 minutes of a loss")', () => {
+    it('does NOT block fillPrice recording within the cooldown window', async () => {
+      const { executeRecommendationTool } = recommendations
+      // Log + close a losing fill so a fresh loss exists right at "now".
+      const logged = JSON.parse(
+        (
+          await executeRecommendationTool('log_recommendation', {
+            pair: 'EUR_USD',
+            direction: 'LONG',
+            zone: { lo: 1.098, hi: 1.1 },
+            fillPrice: 1.1,
+            stop: 1.098,
+            targets: [1.105],
+            confluenceScore: 0,
+            confluenceFactors: [],
+          })
+        ).content,
+      )
+      await executeRecommendationTool('close_recommendation', { id: logged.id, closePrice: 1.098, note: 'stopped' })
+
+      // Immediately (well inside the 2-minute window) record a live fill on a DIFFERENT pair --
+      // fillPrice recording must never be gated by discipline, cooldown included.
+      const fillResult = await executeRecommendationTool('log_recommendation', {
+        pair: 'GBP_USD',
+        direction: 'LONG',
+        zone: { lo: 1.34, hi: 1.3418 },
+        fillPrice: 1.3412,
+        stop: 1.3388,
+        targets: [1.3438],
+        confluenceScore: 0,
+        confluenceFactors: [],
+      })
+      expect(fillResult.is_error).toBeFalsy()
+      expect(JSON.parse(fillResult.content).status).toBe('user_filled')
+    })
+
+    it('does NOT block staging a watch-only zone within the cooldown window', async () => {
+      const { executeRecommendationTool } = recommendations
+      const logged = JSON.parse(
+        (
+          await executeRecommendationTool('log_recommendation', {
+            pair: 'EUR_USD',
+            direction: 'LONG',
+            zone: { lo: 1.098, hi: 1.1 },
+            fillPrice: 1.1,
+            stop: 1.098,
+            targets: [1.105],
+            confluenceScore: 0,
+            confluenceFactors: [],
+          })
+        ).content,
+      )
+      await executeRecommendationTool('close_recommendation', { id: logged.id, closePrice: 1.098, note: 'stopped' })
+
+      const watchResult = await executeRecommendationTool('log_recommendation', {
+        pair: 'GBP_USD',
+        direction: 'LONG',
+        zone: { lo: 1.34, hi: 1.3418 },
+        stop: 1.3388,
+        targets: [1.3488],
+        confluenceScore: 0,
+        confluenceFactors: [],
+      })
+      expect(watchResult.is_error).toBeFalsy()
+      expect(JSON.parse(watchResult.content).status).toBe('watching')
+    })
+
+    it('blocks a NEW gated entry inside the cooldown window, before the entry-type gate runs', async () => {
+      const { executeRecommendationTool } = recommendations
+      const logged = JSON.parse(
+        (
+          await executeRecommendationTool('log_recommendation', {
+            pair: 'EUR_USD',
+            direction: 'LONG',
+            zone: { lo: 1.098, hi: 1.1 },
+            fillPrice: 1.1,
+            stop: 1.098,
+            targets: [1.105],
+            confluenceScore: 0,
+            confluenceFactors: [],
+          })
+        ).content,
+      )
+      await executeRecommendationTool('close_recommendation', { id: logged.id, closePrice: 1.098, note: 'stopped' })
+
+      const blocked = await executeRecommendationTool('log_recommendation', {
+        pair: 'GBP_USD',
+        direction: 'LONG',
+        entryType: 'bos',
+        zone: { lo: 1.34, hi: 1.3418 },
+        entry: 1.3412,
+        stop: 1.3388,
+        targets: [1.3438, 1.346],
+        confluenceScore: 3,
+        confluenceFactors: [],
+      })
+      expect(blocked.is_error).toBe(true)
+      expect(blocked.content).toMatch(/session-discipline gate/)
+      expect(blocked.content).toMatch(/post-loss cooldown/i)
+      expect(validateBosMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('duplicate-position guard (02_CONFLUENCE_STRATEGY.md:329, "Do not average into losing positions")', () => {
+    it('refuses a new gated entry when the pair already has an open position', async () => {
+      const { executeRecommendationTool } = recommendations
+      vi.mocked(validateBosMock).mockResolvedValue({
+        verdict: 'PASS',
+        failures: [],
+        warnings: [],
+        computed: { rrT1: 2.7, rrLast: 6.4 },
+        sessionFitness: 'BEST',
+        activeSessions: ['london'],
+      })
+      const result = await executeRecommendationTool(
+        'log_recommendation',
+        {
+          pair: 'EUR_USD',
+          direction: 'SHORT',
+          entryType: 'bos',
+          zone: { lo: 1.118, hi: 1.125 },
+          entry: 1.12,
+          stop: 1.1255,
+          targets: [1.105, 1.085],
+          confluenceScore: 0,
+          confluenceFactors: [],
+        },
+        { getOpenTradeInstruments: async () => new Set(['EUR_USD']) },
+      )
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/an open position already exists on EUR_USD/)
+      expect(result.content).toMatch(/Do not average into losing positions/)
+      expect(validateBosMock).not.toHaveBeenCalled() // rejected before the entry-type gate runs
+
+      const listResult = await executeRecommendationTool('list_recommendations', {})
+      expect(JSON.parse(listResult.content).open).toHaveLength(0)
+    })
+
+    it('allows a new gated entry when the pair has no open position', async () => {
+      const { executeRecommendationTool } = recommendations
+      vi.mocked(validateBosMock).mockResolvedValue({
+        verdict: 'PASS',
+        failures: [],
+        warnings: [],
+        computed: { rrT1: 2.7, rrLast: 6.4 },
+        sessionFitness: 'BEST',
+        activeSessions: ['london'],
+      })
+      const result = await executeRecommendationTool(
+        'log_recommendation',
+        {
+          pair: 'EUR_USD',
+          direction: 'SHORT',
+          entryType: 'bos',
+          zone: { lo: 1.118, hi: 1.125 },
+          entry: 1.12,
+          stop: 1.1255,
+          targets: [1.105, 1.085],
+          confluenceScore: 0,
+          confluenceFactors: [],
+        },
+        { getOpenTradeInstruments: async () => new Set(['GBP_USD']) }, // a DIFFERENT pair is open
+      )
+      expect(result.is_error).toBeFalsy()
+      expect(JSON.parse(result.content).status).toBe('triggered')
+      expect(validateBosMock).toHaveBeenCalledOnce()
+    })
+
+    it('fails open (does not block) when the open-trades lookup throws', async () => {
+      const { executeRecommendationTool } = recommendations
+      vi.mocked(validateBosMock).mockResolvedValue({
+        verdict: 'PASS',
+        failures: [],
+        warnings: [],
+        computed: { rrT1: 2.7, rrLast: 6.4 },
+        sessionFitness: 'BEST',
+        activeSessions: ['london'],
+      })
+      const result = await executeRecommendationTool(
+        'log_recommendation',
+        {
+          pair: 'EUR_USD',
+          direction: 'SHORT',
+          entryType: 'bos',
+          zone: { lo: 1.118, hi: 1.125 },
+          entry: 1.12,
+          stop: 1.1255,
+          targets: [1.105, 1.085],
+          confluenceScore: 0,
+          confluenceFactors: [],
+        },
+        {
+          getOpenTradeInstruments: async () => {
+            throw new Error('OANDA 503')
+          },
+        },
+      )
+      expect(result.is_error).toBeFalsy()
+      expect(JSON.parse(result.content).status).toBe('triggered')
+      expect(validateBosMock).toHaveBeenCalledOnce()
+    })
+
+    it('does NOT block fillPrice recording on a pair that already has an open position (reality-tracking is exempt)', async () => {
+      const { executeRecommendationTool } = recommendations
+      const result = await executeRecommendationTool(
+        'log_recommendation',
+        {
+          pair: 'EUR_USD',
+          direction: 'LONG',
+          zone: { lo: 1.1406, hi: 1.1417 },
+          fillPrice: 1.1438,
+          stop: 1.1404,
+          targets: [1.1459],
+          confluenceScore: 0,
+          confluenceFactors: [],
+        },
+        { getOpenTradeInstruments: async () => new Set(['EUR_USD']) },
+      )
+      expect(result.is_error).toBeFalsy()
+      expect(JSON.parse(result.content).status).toBe('user_filled')
+    })
+
+    it('does NOT block staging a watch-only zone on a pair that already has an open position', async () => {
+      const { executeRecommendationTool } = recommendations
+      const result = await executeRecommendationTool(
+        'log_recommendation',
+        {
+          pair: 'EUR_USD',
+          direction: 'LONG',
+          zone: { lo: 1.1, hi: 1.101 },
+          stop: 1.098,
+          targets: [1.105],
+          confluenceScore: 3,
+          confluenceFactors: [],
+        },
+        { getOpenTradeInstruments: async () => new Set(['EUR_USD']) },
+      )
+      expect(result.is_error).toBeFalsy()
+      expect(JSON.parse(result.content).status).toBe('watching')
+    })
+
+    it('uses the real fetchOpenTradeInstruments (mocked at the module level) when no deps override is passed', async () => {
+      const { executeRecommendationTool } = recommendations
+      vi.mocked(fetchOpenTradeInstrumentsMock).mockResolvedValue(new Set(['EUR_USD']))
+      vi.mocked(validateBosMock).mockResolvedValue({
+        verdict: 'PASS',
+        failures: [],
+        warnings: [],
+        computed: { rrT1: 2.7, rrLast: 6.4 },
+        sessionFitness: 'BEST',
+        activeSessions: ['london'],
+      })
+      const result = await executeRecommendationTool('log_recommendation', {
+        pair: 'EUR_USD',
+        direction: 'SHORT',
+        entryType: 'bos',
+        zone: { lo: 1.118, hi: 1.125 },
+        entry: 1.12,
+        stop: 1.1255,
+        targets: [1.105, 1.085],
+        confluenceScore: 0,
+        confluenceFactors: [],
+      })
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/an open position already exists on EUR_USD/)
+    })
   })
 })

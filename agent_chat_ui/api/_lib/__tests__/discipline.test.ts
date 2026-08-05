@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { disciplineGate, sessionLossCount, type ClosedRecommendationLike } from '../discipline.js'
+import { disciplineGate, hasOpenPositionOnPair, sessionLossCount, type ClosedRecommendationLike } from '../discipline.js'
 
 const TODAY_NOON = new Date('2026-07-16T12:00:00Z')
 
@@ -110,5 +110,72 @@ describe('disciplineGate — 3-trade daily cap (SESSION_PLAYBOOK: "Maximum 2-3 t
 
   it('locks when open trades alone reach the cap', () => {
     expect(disciplineGate([], TODAY_NOON, 3).locked).toBe(true)
+  })
+})
+
+describe('disciplineGate — post-loss cooldown (04_PSYCHOLOGY: "Never re-enter within 2 minutes of a loss")', () => {
+  it('refuses a new entry 30s after a loss (inside the 2-minute window)', () => {
+    const recs = [closed(-10, '2026-07-16T11:59:30Z')] // 30s before TODAY_NOON
+    const result = disciplineGate(recs, TODAY_NOON)
+    expect(result.locked).toBe(true)
+    expect(result.reason).toMatch(/post-loss cooldown/i)
+  })
+
+  it('allows a new entry at exactly the 2-minute boundary (elapsed === cooldown, strict inequality)', () => {
+    // TODAY_NOON is exactly 120s after 11:58:00 -- the check is `elapsedMs < cooldownMs`, so an
+    // elapsed time exactly equal to the cooldown is already outside the locked range.
+    const recs = [closed(-10, '2026-07-16T11:58:00Z')]
+    expect(disciplineGate(recs, TODAY_NOON).locked).toBe(false)
+  })
+
+  it('allows a new entry once the 2-minute window has fully elapsed', () => {
+    const recs = [closed(-10, '2026-07-16T11:57:59Z')] // 121s before TODAY_NOON
+    expect(disciplineGate(recs, TODAY_NOON).locked).toBe(false)
+  })
+
+  it('is not tripped by a win, however recent', () => {
+    const recs = [closed(20, '2026-07-16T11:59:59Z')] // 1s before TODAY_NOON, but a win
+    expect(disciplineGate(recs, TODAY_NOON).locked).toBe(false)
+  })
+
+  it('uses the MOST RECENT loss by timestamp, regardless of array order', () => {
+    // Only ONE loss falls today (the day-loss/trade caps stay well under their limits), so if
+    // this trips, it can only be the cooldown check -- and the older loss is listed FIRST in the
+    // array to prove the max-timestamp logic isn't just picking off the first/last element.
+    const recs = [
+      closed(-3, '2026-07-15T08:00:00Z'), // yesterday, long past any cooldown
+      closed(-5, '2026-07-16T11:59:50Z'), // 10s before TODAY_NOON -- this is the one that matters
+    ]
+    const result = disciplineGate(recs, TODAY_NOON)
+    expect(result.locked).toBe(true)
+    expect(result.reason).toMatch(/post-loss cooldown/i)
+  })
+
+  it('can straddle a UTC day boundary (unscoped by day, unlike the other two checks)', () => {
+    // Loss at 23:59:30 on 07-15, "now" at 00:00:30 on 07-16 -- 60s elapsed, still inside cooldown,
+    // despite being a different UTC day (which would reset sessionLossCount to 0).
+    const recs = [closed(-10, '2026-07-15T23:59:30Z')]
+    const now = new Date('2026-07-16T00:00:30Z')
+    const result = disciplineGate(recs, now)
+    expect(result.locked).toBe(true)
+    expect(result.reason).toMatch(/post-loss cooldown/i)
+  })
+})
+
+describe('hasOpenPositionOnPair (duplicate-position guard predicate)', () => {
+  it('is true when the pair has an open trade', () => {
+    expect(hasOpenPositionOnPair(new Set(['EUR_USD']), 'EUR_USD')).toBe(true)
+  })
+
+  it('is false when the pair has no open trade', () => {
+    expect(hasOpenPositionOnPair(new Set(['GBP_USD']), 'EUR_USD')).toBe(false)
+  })
+
+  it('is false against an empty set', () => {
+    expect(hasOpenPositionOnPair(new Set(), 'EUR_USD')).toBe(false)
+  })
+
+  it('is case-insensitive on the queried pair', () => {
+    expect(hasOpenPositionOnPair(new Set(['EUR_USD']), 'eur_usd')).toBe(true)
   })
 })

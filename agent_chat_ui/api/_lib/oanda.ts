@@ -5,6 +5,13 @@ import { readFileSync, writeFileSync, existsSync, renameSync } from 'fs'
 import { tmpdir } from 'os'
 import { createClient, type RedisClientType } from 'redis'
 import { localTimestampLabel, userTimeZone } from './clock.js'
+import { pips } from './trade-math.js'
+// computeUnits is pure sizing math (auto-execute.ts). Checked for a circular import before adding
+// this: auto-execute.ts only imports `Direction` from trade-math.ts (which imports nothing) --
+// oanda.ts -> auto-execute.ts is a new edge, not a cycle, so (unlike the recommendations.js /
+// evaluation.js dynamic imports elsewhere in this file, which exist specifically because THOSE
+// really are circular) a normal static import is safe here.
+import { computeUnits } from './auto-execute.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -330,6 +337,30 @@ export function OANDA_TRADING_TOOLS(): Anthropic.Tool[] {
       },
     },
     {
+      name: 'oanda_calculate_position_size',
+      description:
+        `Calculate a risk-based position size for a proposed FX entry against the ${envLabel} account's ` +
+        'current balance. READ-ONLY -- places nothing, requires no confirmation. TRADE_OUTPUT_FORMAT.md:83 ' +
+        'mandates risking no more than 1-2% of account balance per trade, and TRADE_JOURNAL.md:26 says ' +
+        '"size by RISK, not lots" -- call this instead of hand-computing units. Returns the suggested ' +
+        'units (signed: positive = long, negative = short), the implied home-currency risk amount, the ' +
+        'account balance/currency, and the stop distance in pips. Returns is_error on any data gap ' +
+        '(never fabricates a number) -- pair with oanda_get_account_summary if you need the raw balance too.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          instrument: { type: 'string', description: 'OANDA instrument code, e.g. "EUR_USD".' },
+          entry: { type: 'number', description: 'Proposed entry price.' },
+          stop: { type: 'number', description: 'Proposed stop-loss price.' },
+          risk_pct: {
+            type: 'number',
+            description: 'Percent of account balance to risk (default 1). TRADE_OUTPUT_FORMAT.md:83 caps this range at 1-2%.',
+          },
+        },
+        required: ['instrument', 'entry', 'stop'],
+      },
+    },
+    {
       name: 'oanda_place_order',
       description:
         `Open a NEW FX position on the ${envLabel} OANDA account — ONLY after the user explicitly approved the ` +
@@ -627,6 +658,9 @@ export async function executeOandaTool(name: string, input: Record<string, unkno
         )
         return { content: JSON.stringify(data) }
       }
+      case 'oanda_calculate_position_size': {
+        return await calculatePositionSize(input)
+      }
       case 'set_price_alert': {
         const alerts = await loadAlerts()
         const newAlert: PriceAlert = {
@@ -783,6 +817,60 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
     }
   }
 
+  // ── Manual-order risk cap (TRADE_OUTPUT_FORMAT.md:83, TRADE_JOURNAL.md:26) ───────────────────
+  // Both docs mandate risk-based sizing ("no more than 1-2% of account balance", "size by RISK,
+  // not lots") but nothing enforced it before this -- a human calling oanda_place_order could type
+  // any units number and it went straight to the broker. computeUnits/fetchSizingInputs already
+  // existed for the auto paper-executor (auto-execute.ts, 2026-07-25); this reuses the identical
+  // math for the one order-placement path a human still drives directly.
+  //
+  // Fail-safe direction matters, and it is the OPPOSITE of the recommendation/track-record gates
+  // above: if sizing inputs (account balance, quote->home conversion factor) or a reference price
+  // can't be fetched -- OANDA hiccup, missing homeConversions entry -- this check is SKIPPED, not
+  // failed closed. It exists only to catch an oversized order on an otherwise-valid setup; it must
+  // never become a second, unrelated way for a transient API error to block a legitimate trade (the
+  // gates above fail closed deliberately, because an unproven setup/strategy SHOULD be blocked --
+  // an API blip has no such justification).
+  try {
+    const sizing = await fetchSizingInputs(instrument)
+    if (!('error' in sizing)) {
+      // For a LIMIT order `entry` (== price) is the real order price. For a MARKET order there is
+      // no order price yet, so use the current market price via the same fetchPrice() helper
+      // validate-setup.ts's spread readout already uses -- the ask if buying (a long fills near
+      // the ask), the bid if selling (a short fills near the bid).
+      let entryRef = entry
+      if (entryRef === undefined) {
+        const { bid, ask } = await fetchPrice(instrument)
+        entryRef = isLong ? ask : bid
+      }
+      if (Number.isFinite(entryRef)) {
+        const stopDistance = Math.abs(entryRef - stopLossPrice)
+        if (stopDistance > 0) {
+          const impliedRiskHome = Math.abs(units) * stopDistance * sizing.quoteAccountLoss
+          const riskPct = (impliedRiskHome / sizing.balance) * 100
+          const capPct = maxManualRiskPct()
+          if (riskPct > capPct) {
+            const suggested = computeUnits(sizing.balance, capPct / 100, entryRef, stopLossPrice, sizing.quoteAccountLoss, defaultMaxUnits())
+            const stopPips = Math.abs(pips(instrument, entryRef, stopLossPrice))
+            return {
+              content:
+                `Trade rejected: implied risk is ${riskPct.toFixed(2)}% of account balance, above the ${capPct}% ` +
+                `cap (MAX_MANUAL_RISK_PCT; TRADE_OUTPUT_FORMAT.md:83 mandates 1-2%). ${Math.abs(units)} units at a ` +
+                `${stopPips} pip stop risks ${impliedRiskHome.toFixed(2)} ${sizing.homeCurrency} against a ` +
+                `${sizing.balance.toFixed(2)} ${sizing.homeCurrency} balance. Suggested units at ${capPct}%: ` +
+                `${suggested === 0 ? 'none -- stop is too wide for any size at this risk cap' : Math.abs(suggested)}. ` +
+                'Resubmit with reduced units, or call oanda_calculate_position_size for a precise number.',
+              is_error: true,
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Network/API failure fetching sizing inputs or a reference price -- skip the check per the
+    // fail-safe comment above, do not block the order.
+  }
+
   const { base, token, accountId, label } = tradingCreds()
   const clientExtensions = {
     comment: rationale.slice(0, 200),
@@ -806,7 +894,7 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   return { content: `Order submitted (${label}). ${JSON.stringify(data)}` }
 }
 
-// ── Position-sizing inputs (for the auto paper-executor) ──────────────────
+// ── Position-sizing inputs (for the auto paper-executor AND manual sizing) ────────────────────
 //
 // Risk-based sizing needs the account balance AND the value of the instrument's QUOTE currency in
 // the account's home currency (so a stop-distance loss can be converted to a home-currency risk
@@ -847,6 +935,90 @@ export async function fetchSizingInputs(instrument: string): Promise<SizingInput
     return { balance, homeCurrency, quoteAccountLoss: factor }
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+// Shared by both consumers of the sizing math below: the read-only oanda_calculate_position_size
+// tool and placeOrder's safety cap.
+
+const DEFAULT_MAX_MANUAL_RISK_PCT = 2
+
+// TRADE_OUTPUT_FORMAT.md:83 caps manual risk at 1-2% of account balance -- 2 is the upper bound of
+// that range, not the target (oanda_calculate_position_size defaults risk_pct to 1, the lower
+// bound). Overridable via MAX_MANUAL_RISK_PCT. Parsed defensively: Number(garbage) is NaN, and
+// `NaN > capPct` is always false, so an unguarded env var would silently let every order through
+// uncapped instead of falling back -- the opposite of what a safety cap should do on bad input.
+function maxManualRiskPct(): number {
+  const raw = Number(process.env.MAX_MANUAL_RISK_PCT)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_MANUAL_RISK_PCT
+}
+
+const DEFAULT_MAX_SIZING_UNITS = 100000
+
+// Ceiling for suggested units (the calculator tool's output and placeOrder's rejection-message
+// suggestion) -- same env var and default as the auto paper-executor (auto-execute.ts, wired via
+// scheduled-scan.ts's realAutoExecDeps), so a human sizing a manual trade sees a number consistent
+// with what the automated path would produce for the same instrument.
+function defaultMaxUnits(): number {
+  const raw = Number(process.env.AUTO_PAPER_MAX_UNITS)
+  return Number.isFinite(raw) && raw >= 1 ? raw : DEFAULT_MAX_SIZING_UNITS
+}
+
+// ── oanda_calculate_position_size ──────────────────────────────────────────
+// Read-only sizing calculator -- the gap this closes: TRADE_OUTPUT_FORMAT.md:83 ("risk no more
+// than 1-2% of account balance") and TRADE_JOURNAL.md:26 ("size by RISK, not lots") were pure
+// prose with nothing in code computing that number, so a human placing a manual trade had to do
+// the arithmetic by hand (or skip it). Reuses fetchSizingInputs + computeUnits verbatim -- same
+// math the auto paper-executor already trusts for real order sizing, not a second implementation.
+async function calculatePositionSize(input: Record<string, unknown>): Promise<ToolResult> {
+  const instrument = String(input.instrument).toUpperCase()
+  const entry = Number(input.entry)
+  const stop = Number(input.stop)
+  const riskPct = input.risk_pct !== undefined ? Number(input.risk_pct) : 1
+
+  if (!Number.isFinite(entry) || !Number.isFinite(stop)) {
+    return { content: `Invalid entry/stop: entry=${input.entry}, stop=${input.stop}. Both must be numbers.`, is_error: true }
+  }
+  if (entry === stop) {
+    return { content: 'Invalid entry/stop: entry and stop cannot be equal (zero stop distance).', is_error: true }
+  }
+  if (!Number.isFinite(riskPct) || riskPct <= 0) {
+    return { content: `Invalid risk_pct: ${input.risk_pct}. Must be a positive number.`, is_error: true }
+  }
+
+  const sizing = await fetchSizingInputs(instrument)
+  if ('error' in sizing) {
+    // Never guess or fabricate a number -- an unsized trade is a prompt to size manually, a
+    // wrongly-sized one is a real account risk.
+    return { content: `Could not calculate position size: ${sizing.error}`, is_error: true }
+  }
+
+  const units = computeUnits(sizing.balance, riskPct / 100, entry, stop, sizing.quoteAccountLoss, defaultMaxUnits())
+  const stopDistancePips = Math.abs(pips(instrument, entry, stop))
+
+  if (units === 0) {
+    return {
+      content:
+        `Cannot size this trade: a ${riskPct}% risk budget on a ${sizing.balance.toFixed(2)} ${sizing.homeCurrency} ` +
+        `balance cannot cover even 1 unit at a ${stopDistancePips} pip stop.`,
+      is_error: true,
+    }
+  }
+
+  const impliedRiskHome = Math.abs(units) * Math.abs(entry - stop) * sizing.quoteAccountLoss
+
+  return {
+    content: JSON.stringify({
+      instrument,
+      direction: units > 0 ? 'LONG' : 'SHORT',
+      suggestedUnits: units,
+      riskPct,
+      impliedRiskHome: Math.round(impliedRiskHome * 100) / 100,
+      homeCurrency: sizing.homeCurrency,
+      accountBalance: sizing.balance,
+      stopDistancePips,
+      tradingEnv: tradingEnv(),
+    }),
   }
 }
 

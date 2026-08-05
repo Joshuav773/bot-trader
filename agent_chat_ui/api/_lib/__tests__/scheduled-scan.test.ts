@@ -61,11 +61,18 @@ const XAU_BREAK_RETEST = {
   confirmation: { type: 'engulfing', pass: true },
 }
 
+// Widened 2026-07-27 (notify-gate suppression): the original [1.105, 1.11] sat exactly ON both
+// R:R floors (risk 50 pips, T1 reward 50 pips -> gross rrT1 = 1.0, T2 reward 100 pips -> gross
+// rrLast = 2.0) and would now FAIL the NET (spread-adjusted) check checkRR also enforces once an
+// instrument is passed (EUR_USD spread 1.0 pip -> net rrT1 = (50-1)/50 = 0.98 < 1.0 floor). New
+// targets clear both gross and net floors comfortably: T1 reward 80 pips -> gross 1.6 / net 1.58;
+// T2 reward 160 pips -> gross 3.2 / net 3.18. The test's intent ("a bosSetupIntraday produces a
+// bos_intraday signal") is unchanged.
 const BOS_INTRADAY = {
   direction: 'LONG' as const,
   entry: 1.1,
   stop: 1.095,
-  targets: [1.105, 1.11] as [number, number],
+  targets: [1.108, 1.116] as [number, number],
   entrySwing: { index: 145, price: 1.095, time: '2026-07-16T16:00:00Z' },
 }
 
@@ -102,6 +109,62 @@ describe('extractSignals — what is journal/notify-worthy', () => {
     expect(signals[0].kind).toBe('bos_intraday')
     expect(signals[0].direction).toBe('LONG')
     expect((signals[0].details as { entry?: number }).entry).toBe(1.1)
+    // The widened fixture clears both the gross and net R:R floors (see the comment above
+    // BOS_INTRADAY) -- it should come back notify-worthy.
+    expect(signals[0].notifyGate?.passes).toBe(true)
+  })
+
+  it('flags the exact 2026-07-27 USD_CAD bos_intraday regression as gate-failing', () => {
+    // Real numbers from the incident: risk 3.75 pips, T1 reward 1.45 pips, T2 reward 4.65 pips ->
+    // rrT1 = 0.387 (floor 1.0), rrLast = 1.240 (floor 2.0). The real gate (validate-bos-intraday.ts)
+    // FAILs this outright -- the whole point of this change is that it must never reach the email.
+    const setup = {
+      direction: 'LONG' as const,
+      entry: 1.410125,
+      stop: 1.40975,
+      targets: [1.41027, 1.41059] as [number, number],
+      entrySwing: { index: 145, price: 1.40975, time: '2026-07-27T10:00:00Z' },
+    }
+    const signals = extractSignals([scanResult({ pair: 'USD_CAD', bosSetupIntraday: setup })], NY_ONLY)
+    expect(signals).toHaveLength(1)
+    expect(signals[0].notifyGate?.passes).toBe(false)
+    expect(signals[0].notifyGate?.rrT1).toBeCloseTo(0.387, 2)
+    expect(signals[0].notifyGate?.rrLast).toBeCloseTo(1.24, 2)
+  })
+
+  it('mirrors the bos T2-exit rescue: a full-target-failing bos setup that clears on T2 alone is notify-worthy', () => {
+    // EUR_USD, spread 1.0 pip, entry 1.1000, stop 1.0990 -> risk 10 pips.
+    // T1 = 1.10095 -> reward 9.5 pips -> gross rrT1 = 0.95 < 1.0 floor -> full [T1,T2] check FAILS
+    // immediately on T1, regardless of T2.
+    // T2 = 1.1025 -> reward 25 pips -> gross rr = 2.5 (clears both the 1.0 and 2.0 floors), net rr
+    // = (25 - 1) / 10 = 2.4 (also clears both net floors) -- T2 alone passes cleanly, so the
+    // T2-exit rescue applies (mirrors validate-bos.ts lines ~111-141).
+    const bos = {
+      direction: 'LONG' as const,
+      entry: 1.1,
+      stop: 1.099,
+      targets: [1.10095, 1.1025] as [number, number],
+      entrySwing: { index: 100, price: 1.099, time: '2026-07-27T09:00:00Z' },
+    }
+    const signals = extractSignals([scanResult({ pair: 'EUR_USD', bosSetup: bos })], NY_ONLY)
+    expect(signals).toHaveLength(1)
+    expect(signals[0].kind).toBe('bos')
+    expect(signals[0].notifyGate?.passes).toBe(true)
+    expect(signals[0].notifyGate?.rescuedViaT2).toBe(true)
+  })
+
+  it('leaves at_zone signals without a notifyGate (unfiltered by design)', () => {
+    const atZone = scanResult({
+      pair: 'GBP_USD',
+      verdict: 'AT_ZONE',
+      direction: 'LONG',
+      zone: { lo: 1.338, hi: 1.3428 },
+      score: 3,
+      rejectionCandle: { pass: true },
+    })
+    const signals = extractSignals([atZone], NY_ONLY)
+    expect(signals).toHaveLength(1)
+    expect(signals[0].notifyGate).toBeUndefined()
   })
 })
 
@@ -323,5 +386,98 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(intraday!.entry).toBe(1.1)
     expect(intraday!.stop).toBe(1.095)
     expect(summary.autoExecuted.some((r) => r.placed)).toBe(true)
+  })
+
+  it('journals but does NOT email the exact 2026-07-27 USD_CAD bos_intraday regression', async () => {
+    const badSetup = {
+      direction: 'LONG' as const,
+      entry: 1.410125,
+      stop: 1.40975,
+      targets: [1.41027, 1.41059] as [number, number],
+      entrySwing: { index: 145, price: 1.40975, time: '2026-07-27T10:00:00Z' },
+    }
+    const { deps, appended } = makeDeps({
+      scanPair: vi.fn(async (pair: string) =>
+        pair === 'USD_CAD' ? scanResult({ pair, bosSetupIntraday: badSetup }) : scanResult({ pair, verdict: 'NO_TRADE' }),
+      ),
+    })
+    const summary = await runScheduledScan(deps)
+    // Journaled regardless of the gate outcome.
+    expect(summary.newSignals).toHaveLength(1)
+    expect(summary.newSignals[0].notifyGate?.passes).toBe(false)
+    expect(appended).toHaveLength(1)
+    expect(appended[0]).toHaveLength(1)
+    // Never emailed.
+    expect(deps.sendEmail).not.toHaveBeenCalled()
+    expect(summary.email).toEqual({ sent: false, reason: 'no notify-worthy signals' })
+    expect(summary.suppressedUnactionable).toBe(1)
+  })
+
+  it('emails a healthy setup exactly as before (no regression)', async () => {
+    const { deps, appended } = makeDeps()
+    const summary = await runScheduledScan(deps)
+    expect(summary.newSignals).toHaveLength(1)
+    expect(summary.newSignals[0].kind).toBe('break_retest')
+    expect(summary.newSignals[0].notifyGate?.passes).toBe(true)
+    expect(summary.newSignals[0].notified).toBe(true)
+    expect(deps.sendEmail).toHaveBeenCalledOnce()
+    expect(summary.email).toEqual({ sent: true })
+    expect(summary.suppressedUnactionable).toBe(0)
+    expect(appended).toHaveLength(1)
+  })
+
+  it('mixed batch: emails only the healthy signal, journals both, and counts the suppression', async () => {
+    const badSetup = {
+      direction: 'LONG' as const,
+      entry: 1.410125,
+      stop: 1.40975,
+      targets: [1.41027, 1.41059] as [number, number],
+      entrySwing: { index: 145, price: 1.40975, time: '2026-07-27T10:00:00Z' },
+    }
+    const { deps, appended } = makeDeps({
+      scanPair: vi.fn(async (pair: string) => {
+        if (pair === 'XAU_USD') return scanResult({ pair, breakRetest: XAU_BREAK_RETEST })
+        if (pair === 'USD_CAD') return scanResult({ pair, bosSetupIntraday: badSetup })
+        return scanResult({ pair, verdict: 'NO_TRADE' })
+      }),
+    })
+    const digestSpy = vi.fn(async (digest: { subject: string; text: string }) => ({ sent: true, ...digest }))
+    const summary = await runScheduledScan({ ...deps, sendEmail: digestSpy })
+    expect(summary.newSignals).toHaveLength(2)
+    expect(summary.suppressedUnactionable).toBe(1)
+    expect(appended[0]).toHaveLength(2) // both journaled
+    // Only the healthy signal was passed to the email formatter — the digest it produced mentions
+    // XAU/USD but not USD_CAD.
+    expect(digestSpy).toHaveBeenCalledOnce()
+    const digest = digestSpy.mock.calls[0][0]
+    expect(digest.subject).toContain('XAU/USD')
+    expect(digest.text).not.toContain('USD_CAD')
+    expect(digest.text).not.toContain('USD/CAD')
+    // The suppressed one is journaled with notified: false.
+    const suppressedRecord = summary.newSignals.find((s) => s.pair === 'USD_CAD')
+    expect(suppressedRecord?.notified).toBe(false)
+    const healthyRecord = summary.newSignals.find((s) => s.pair === 'XAU_USD')
+    expect(healthyRecord?.notified).toBe(true)
+  })
+
+  it('still notifies an at_zone signal (unfiltered by design — it has no notifyGate)', async () => {
+    const atZone = scanResult({
+      pair: 'GBP_USD',
+      verdict: 'AT_ZONE',
+      direction: 'LONG',
+      zone: { lo: 1.338, hi: 1.3428 },
+      score: 3,
+      rejectionCandle: { pass: true },
+    })
+    const { deps } = makeDeps({
+      scanPair: vi.fn(async (pair: string) => (pair === 'GBP_USD' ? atZone : scanResult({ pair, verdict: 'NO_TRADE' }))),
+    })
+    const summary = await runScheduledScan(deps)
+    expect(summary.newSignals).toHaveLength(1)
+    expect(summary.newSignals[0].kind).toBe('at_zone')
+    expect(summary.newSignals[0].notifyGate).toBeUndefined()
+    expect(summary.newSignals[0].notified).toBe(true)
+    expect(deps.sendEmail).toHaveBeenCalledOnce()
+    expect(summary.suppressedUnactionable).toBe(0)
   })
 })

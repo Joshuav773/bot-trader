@@ -97,6 +97,48 @@ describe('checkRejectionCandle', () => {
     expect(result.pass).toBe(false)
     expect(result.reason).toMatch(/not yet complete/)
   })
+
+  // 2026-07-29 doji hole fix (01_FUNDAMENTALS.md:174 "Doji = ignore"). Before the fix, only the
+  // wick check ran -- since body = |close - open|, a near-zero body satisfies "wick >= 1.5x body"
+  // almost trivially, so a marginally-positive-body near-doji passed on essentially any wick. Each
+  // fixture below is deliberately shaped to ALSO satisfy the old wick/close-only conditions, so a
+  // regression back to the old logic would flip these from fail to pass.
+  it('rejects a doji candle even though it would satisfy the old wick-only check (LONG)', () => {
+    // body 0.0001, range 0.004 -> 2.5% of range, well under the 10% doji threshold. lowerWick
+    // 0.0025 >= 1.5*0.0001 (0.00015), close > open, close > prior open -- would have passed pre-fix.
+    const dojiPrior: Candle = { time: 't0', complete: true, volume: 100, open: 1.099, high: 1.1, low: 1.098, close: 1.0995 }
+    const doji: Candle = { time: 't1', complete: true, volume: 100, open: 1.1005, high: 1.102, low: 1.098, close: 1.1006 }
+    const result = checkRejectionCandle(doji, dojiPrior, 'LONG')
+    expect(result.pass).toBe(false)
+    expect(result.reason).toMatch(/doji/i)
+  })
+
+  it('rejects a doji candle even though it would satisfy the old wick-only check (SHORT)', () => {
+    // Mirror of the LONG case: body 0.0001, range 0.004 -> 2.5%, doji. upperWick 0.0014 >=
+    // 1.5*0.0001, close < open, close < prior open -- would have passed pre-fix.
+    const dojiPrior: Candle = { time: 't0', complete: true, volume: 100, open: 1.101, high: 1.1015, low: 1.1, close: 1.1008 }
+    const doji: Candle = { time: 't1', complete: true, volume: 100, open: 1.1006, high: 1.102, low: 1.098, close: 1.1005 }
+    const result = checkRejectionCandle(doji, dojiPrior, 'SHORT')
+    expect(result.pass).toBe(false)
+    expect(result.reason).toMatch(/doji/i)
+  })
+
+  it('still passes a genuine bearish rejection candle with a real body (no regression)', () => {
+    // Bearish mirror of the "genuine bullish rejection candle" fixture above: body 0.001, upper
+    // wick 0.002 (>= 1.5x body), close < open, close < prior open (1.1008, reusing priorCandle).
+    const candle: Candle = { time: 't1', complete: true, volume: 100, open: 1.1015, high: 1.1035, low: 1.1003, close: 1.1005 }
+    expect(checkRejectionCandle(candle, priorCandle, 'SHORT').pass).toBe(true)
+  })
+
+  it('passes a candle just above the doji threshold -- pins the boundary at DOJI_BODY_RATIO (10%)', () => {
+    // body 0.00101, range 0.01 -> exactly 10.1% of range, just over the strict-less-than 10%
+    // cutoff, so isDoji is false and the wick/close checks (which this candle also satisfies)
+    // decide the outcome.
+    const prior: Candle = { time: 't0', complete: true, volume: 100, open: 1.1, high: 1.1005, low: 1.0995, close: 1.1 }
+    const candle: Candle = { time: 't1', complete: true, volume: 100, open: 1.105, high: 1.113, low: 1.103, close: 1.10601 }
+    const result = checkRejectionCandle(candle, prior, 'LONG')
+    expect(result.pass).toBe(true)
+  })
 })
 
 describe('checkStopBeyondZone', () => {
@@ -275,6 +317,71 @@ describe('validateSetup (orchestrator, injected deps)', () => {
     const result = await validateSetup(goldenSetup, deps)
     expect(result.verdict).toBe('PASS')
     expect(result.warnings.some((w) => w.includes('chop-decay check'))).toBe(true)
+  })
+
+  // Phase-3 exhaustion wiring (2026-07-29): checkPhase3Exhaustion (news-phases.ts) was fully built
+  // and tested but never called by anything. It's now surfaced as a warning ONLY (never a
+  // failures[] entry, never able to flip `verdict`) whenever there's a relevant fresh/
+  // continuation-window high-impact event for the pair. This fixture (8 H1 candles) is
+  // deliberately shaped so checkPhase3Exhaustion reads CONFIRMED against the golden setup's tight
+  // zone [1.1, 1.102]: idx6 (low 1.0985, high 1.1020) is the only candle overlapping the zone, has
+  // a bullish rejection shape (lowerWick 0.0023 >= 1.5x body 0.0009, close > open), and is also a
+  // confirmed swing low (lookaround=1) at 1.0985 -- HIGHER than the earlier swing low at idx1
+  // (1.0950) -- so all three of checkPhase3Exhaustion's conditions (zone reached, rejection candle
+  // closed at it, higher-low forming) are met. Verified by hand against findSwingLows's exact
+  // neighbor-comparison algorithm (swings.ts) -- idx2..idx5 are deliberately monotonic enough that
+  // none of them independently qualify as a swing low, so idx1/idx6 stay the ONLY two swings (the
+  // check only reads the LAST two).
+  const phase3ConfirmedH1: Candle[] = [
+    { time: 'p0', complete: true, volume: 100, open: 1.1082, high: 1.109, low: 1.108, close: 1.1086 },
+    { time: 'p1', complete: true, volume: 100, open: 1.0958, high: 1.0965, low: 1.095, close: 1.0955 }, // swing low #1 (1.0950)
+    { time: 'p2', complete: true, volume: 100, open: 1.1072, high: 1.108, low: 1.107, close: 1.1078 },
+    { time: 'p3', complete: true, volume: 100, open: 1.1078, high: 1.1085, low: 1.1075, close: 1.1082 },
+    { time: 'p4', complete: true, volume: 100, open: 1.1068, high: 1.1075, low: 1.1065, close: 1.1072 },
+    { time: 'p5', complete: true, volume: 100, open: 1.1062, high: 1.107, low: 1.106, close: 1.1067 },
+    { time: 'p6', complete: true, volume: 100, open: 1.1008, high: 1.102, low: 1.0985, close: 1.1017 }, // zone touch + rejection + swing low #2 (1.0985 > 1.0950)
+    { time: 'p7', complete: true, volume: 100, open: 1.1042, high: 1.105, low: 1.104, close: 1.1046 },
+  ]
+
+  function depsWithNewsAndFixture(now: Date, events: CalendarEvent[]) {
+    return {
+      now,
+      fetchCandles: async (_instrument: string, granularity: string, options?: { count?: number; from?: string; to?: string }) => {
+        if (granularity === 'H1' && options?.count === 30) return phase3ConfirmedH1 // chop-decay + phase3 fetch
+        if (granularity === 'H1') return h1Candles // narrow rejection-candle window
+        if (granularity === 'H4') return h4Candles
+        return []
+      },
+      fetchCalendar: async () => events,
+      fetchPrice: async () => ({ bid: 1.1014, ask: 1.1016 }),
+    }
+  }
+
+  it('surfaces a confirmed Phase-3 exhaustion read as a warning (never a failure) during the unblocked CONTINUATION_WINDOW phase', async () => {
+    // Event released 5h before `now` -- squarely in CONTINUATION_WINDOW (3h-13h), which
+    // newsPhaseGuard does NOT block (only IMPULSE/CORRECTION are blocked).
+    const events: CalendarEvent[] = [
+      { title: 'Retail Sales', country: 'USD', date: '2026-07-15T04:05:00.000Z', impact: 'high', forecast: '', previous: '' },
+    ]
+    const result = await validateSetup(goldenSetup, depsWithNewsAndFixture(new Date('2026-07-15T09:05:00.000Z'), events))
+    expect(result.verdict).toBe('PASS')
+    expect(result.failures).toHaveLength(0)
+    expect(result.warnings.some((w) => /Phase-3 exhaustion confirmed/.test(w))).toBe(true)
+  })
+
+  it('does NOT let a confirmed Phase-3 exhaustion read override the CORRECTION-phase hard block -- verdict unchanged, warning-only', async () => {
+    // Event released 2h before `now` -- squarely in CORRECTION (90min-3h), which newsPhaseGuard
+    // DOES hard-block regardless of exhaustion. Same confirmed-exhaustion fixture as above: proves
+    // the wiring is informational only and cannot flip a FAIL to a PASS, which was explicitly OUT
+    // OF SCOPE for this change.
+    const events: CalendarEvent[] = [
+      { title: 'CPI y/y', country: 'USD', date: '2026-07-15T07:05:00.000Z', impact: 'high', forecast: '', previous: '' },
+    ]
+    const result = await validateSetup(goldenSetup, depsWithNewsAndFixture(new Date('2026-07-15T09:05:00.000Z'), events))
+    expect(result.verdict).toBe('FAIL')
+    expect(result.failures.some((f) => f.includes('News-phase guard'))).toBe(true)
+    expect(result.failures.some((f) => /Phase-3/i.test(f))).toBe(false)
+    expect(result.warnings.some((w) => /Phase-3 exhaustion confirmed/.test(w))).toBe(true)
   })
 })
 
