@@ -15,11 +15,11 @@
 
 ## ⚠️ PLATFORM LIMITATION — CLOSING GTC ORDERS ON EXISTING LONGS
 
-**Applies to this Alpaca PAPER account.** (The Tradier LIVE account has its own ledger, `LIVE_ACCOUNT_LEDGER.md`, and its own confirmation-gated execution rules — see `EXECUTION_PROTOCOL.md`.)
+**Applies to this Alpaca PAPER account.** (The Robinhood LIVE account has its own ledger, `LIVE_ACCOUNT_LEDGER.md`, and its own confirmation-gated execution rules — see `EXECUTION_PROTOCOL.md`.)
 
 **CRITICAL NOTE:** `alpaca_place_order` with `side: sell` is validated as a new short entry by the tool layer.
 GTC stop/limit closes on existing long stock positions **cannot** be placed programmatically.
-**Workaround:** Use `alpaca_close_position` for immediate market exit (user preference — do NOT ask, just close — this PAPER account only; closing a Tradier LIVE position is also ungated, since closing reduces risk, but see `EXECUTION_PROTOCOL.md` for the LIVE-specific workaround).
+**Workaround:** Use `alpaca_close_position` for immediate market exit (user preference — do NOT ask, just close — this PAPER account only; closing a Robinhood LIVE position is also ungated, since closing reduces risk, but see `EXECUTION_PROTOCOL.md` for the LIVE-specific workaround).
 **STOCK bracket orders at entry ARE supported (stop + take profit OCO) ✅ — always use brackets on new entries.**
 
 ---

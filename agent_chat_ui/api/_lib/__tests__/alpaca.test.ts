@@ -109,8 +109,8 @@ describe('alpaca_place_order — no confirmation friction', () => {
     stubFakeAlpacaCreds()
   })
 
-  // KEY REGRESSION TEST for the dual-broker split. Tradier is the live-money broker
-  // (tradier.ts / live-confirm.ts) and requires a user-typed confirmation code before an order
+  // KEY REGRESSION TEST for the dual-broker split. Robinhood is the live-money broker
+  // (robinhood.ts / live-confirm.ts) and requires a user-typed confirmation code before an order
   // submits. Alpaca is the paper broker and must NEVER inherit that friction -- a valid paper
   // order has to place with no code, no token, no extra round trip, exactly as it always has.
   // If a future change accidentally threads a confirmation requirement through
@@ -297,6 +297,304 @@ describe('alpaca_place_order — existing risk guards (pinned regression coverag
       stop_loss_price: 145,
       take_profit_price: 160,
       rationale: 'over concurrency cap',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/exceeds cap of 2/)
+  })
+})
+
+// ── Trailing-stop order type (additional, alongside bracket) ───────────
+//
+// A trailing-stop order has neither limit_price nor stop_price, so the pre-existing
+// `const entry = limitPrice ?? stopPrice` gate on the geometry/risk-cap/concurrency block would
+// leave `entry` undefined and skip the ENTIRE block -- letting a trailing entry bypass the
+// dollar-risk cap completely. These tests pin the fix: a reference price is resolved instead, a
+// stop distance is derived from the trail amount, and the same caps apply.
+
+describe('alpaca_place_order — trailing_stop (additional order type, bracket stays default)', () => {
+  beforeEach(() => {
+    stubFakeAlpacaCreds()
+  })
+
+  it('emits type "trailing_stop" with the trail field and NO order_class "bracket"', async () => {
+    // Reference quote resolves to ap=100 (see mockAlpacaFetch). trail_percent 5% -> $5 stop
+    // distance, qty 1 -> $5 dollar risk, nowhere near the $25k-$100k tier's 3% ($3,000) cap.
+    const fetchMock = mockAlpacaFetch({ equity: 100000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'trailing_stop',
+      trail_percent: 5,
+      rationale: 'trailing stock entry, no fixed stop_loss_price/take_profit_price supplied',
+    })
+
+    expect(result.is_error).toBeFalsy()
+    expect(result.content).toMatch(/Order submitted \(paper\)/)
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).includes('/v2/orders') && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCall).toBeDefined()
+    const body = JSON.parse((postCall![1] as RequestInit).body as string)
+    expect(body.type).toBe('trailing_stop')
+    expect(body.trail_percent).toBe('5')
+    expect(body.order_class).toBeUndefined()
+    expect(body.take_profit).toBeUndefined()
+    expect(body.stop_loss).toBeUndefined()
+  })
+
+  it('the tiered dollar-risk cap DOES fire on a trailing entry that exceeds it (regression for the entry-undefined hazard)', async () => {
+    // $100,000 equity -> $25k-$100k tier -> 3% cap = $3,000 max risk. trail_price $50 x qty 100 =
+    // $5,000 of derived risk -- over cap. Before the fix, `entry` would be undefined for a
+    // trailing_stop order and this whole gate would never run, letting this straight through.
+    vi.stubGlobal('fetch', mockAlpacaFetch({ equity: 100000 }))
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 100,
+      side: 'buy',
+      type: 'trailing_stop',
+      trail_price: 50,
+      rationale: 'trailing entry over risk cap',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/exceeds the 3% cap/)
+  })
+
+  it('rejects a trailing-stop entry when no reference price can be resolved (fails closed, never places ungated)', async () => {
+    const base = mockAlpacaFetch({ equity: 100000 })
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      // Quote endpoint returns a body with no ap/bp -- fetchReferencePrice() has nothing to read.
+      if (String(url).includes('/quotes/latest')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ quote: {} }) } as unknown as Response
+      }
+      return base(url, init)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'trailing_stop',
+      trail_percent: 5,
+      rationale: 'no reference price available anywhere',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/requires a reference price/)
+
+    // Confirm no order POST was ever attempted -- rejected before reaching the broker.
+    const postCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).includes('/v2/orders') && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCalls).toHaveLength(0)
+  })
+
+  it('rejects trailing_stop on an OCC option symbol (stocks-only order type)', async () => {
+    vi.stubGlobal('fetch', mockAlpacaFetch())
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL241220C00150000',
+      qty: 1,
+      side: 'buy',
+      type: 'trailing_stop',
+      trail_percent: 5,
+      rationale: 'trailing stop attempted on an option',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/stocks-only/)
+  })
+
+  it('rejects trailing_stop with neither trail_percent nor trail_price', async () => {
+    vi.stubGlobal('fetch', mockAlpacaFetch())
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'trailing_stop',
+      rationale: 'forgot the trail amount',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/EXACTLY ONE of trail_percent or trail_price/)
+  })
+
+  it('rejects trailing_stop with BOTH trail_percent and trail_price', async () => {
+    vi.stubGlobal('fetch', mockAlpacaFetch())
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'trailing_stop',
+      trail_percent: 5,
+      trail_price: 3,
+      rationale: 'ambiguous -- supplied both',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/EXACTLY ONE of trail_percent or trail_price/)
+  })
+
+  // PINNED REGRESSION: adding trailing_stop must not change the default bracket path at all.
+  it('a normal (non-trailing) stock entry still emits order_class "bracket" with both exit legs, unchanged', async () => {
+    const fetchMock = mockAlpacaFetch({ equity: 100000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'limit',
+      limit_price: 150,
+      stop_loss_price: 145,
+      take_profit_price: 160,
+      rationale: 'plain bracket entry, unaffected by the trailing-stop addition',
+    })
+
+    expect(result.is_error).toBeFalsy()
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).includes('/v2/orders') && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCall).toBeDefined()
+    const body = JSON.parse((postCall![1] as RequestInit).body as string)
+    expect(body.type).toBe('limit')
+    expect(body.order_class).toBe('bracket')
+    expect(body.take_profit).toEqual({ limit_price: '160' })
+    expect(body.stop_loss).toEqual({ stop_price: '145' })
+  })
+})
+
+// ── Plain market orders are gated via a quote-derived reference price ──
+//
+// A plain "market" order (no limit_price, no stop_price -- the default order type) has no
+// ahead-of-fill price. Before this fix, `entry` stayed undefined for this shape too, and it fell
+// through the SAME hole the trailing_stop fix above closed for its own shape -- except unlike
+// trailing_stop, a market order still carries stop_loss_price/take_profit_price, so the whole
+// direction-geometry check, the tiered dollar-risk cap, AND the concurrency cap all silently
+// never ran. These tests pin the fix: a live quote (mockAlpacaFetch's /quotes/latest stub
+// resolves to ap=100) stands in as the reference price, and the order is gated exactly like a
+// limit entry.
+
+describe('alpaca_place_order — plain market orders are gated (closes the market-order risk hole)', () => {
+  beforeEach(() => {
+    stubFakeAlpacaCreds()
+  })
+
+  it('REGRESSION: rejects a market order whose implied dollar risk (against the quote-derived reference price) exceeds the tier cap', async () => {
+    // $100,000 equity -> $25k-$100k tier -> 3% cap = $3,000 max risk. Reference price resolves to
+    // $100 (mockAlpacaFetch's ap). stop_loss_price $50 -> $50 stop distance, qty 100 -> $5,000 of
+    // risk -- over cap. Before the fix, a plain market order never reached this check at all.
+    const fetchMock = mockAlpacaFetch({ equity: 100000 })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 100,
+      side: 'buy',
+      type: 'market',
+      stop_loss_price: 50,
+      take_profit_price: 300,
+      rationale: 'market order over risk cap',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/exceeds the 3% cap/)
+
+    const postCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).includes('/v2/orders') && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCalls).toHaveLength(0)
+  })
+
+  it('rejects a market order when no reference price can be resolved (fails closed, never places ungated)', async () => {
+    const base = mockAlpacaFetch({ equity: 100000 })
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      // Quote endpoint returns a body with no ap/bp -- fetchReferencePrice() has nothing to read.
+      if (String(url).includes('/quotes/latest')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ quote: {} }) } as unknown as Response
+      }
+      return base(url, init)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'market',
+      stop_loss_price: 90,
+      take_profit_price: 110,
+      rationale: 'no reference price available anywhere',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/dollar-risk cap could not be/)
+
+    const postCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).includes('/v2/orders') && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCalls).toHaveLength(0)
+  })
+
+  it('places a market order within the cap normally, sizing risk off the quote-derived reference price, and still emits a bracket for a stock entry', async () => {
+    // Reference price resolves to $100. stop_loss_price $95 -> $5 stop distance, qty 1 -> $5 of
+    // risk, nowhere near the $25k-$100k tier's 3% ($3,000) cap.
+    const fetchMock = mockAlpacaFetch({ equity: 100000 })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'market',
+      stop_loss_price: 95,
+      take_profit_price: 110,
+      rationale: 'plain market entry within cap',
+    })
+
+    expect(result.is_error).toBeFalsy()
+    expect(result.content).toMatch(/Order submitted \(paper\)/)
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).includes('/v2/orders') && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCall).toBeDefined()
+    const body = JSON.parse((postCall![1] as RequestInit).body as string)
+    expect(body.type).toBe('market')
+    expect(body.order_class).toBe('bracket')
+    expect(body.take_profit).toEqual({ limit_price: '110' })
+    expect(body.stop_loss).toEqual({ stop_price: '95' })
+  })
+
+  it('catches wrong-side stop/target geometry on a market order (previously unreachable with no entry to check against)', async () => {
+    vi.stubGlobal('fetch', mockAlpacaFetch({ equity: 100000 }))
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'market',
+      stop_loss_price: 105, // above the $100 quote-derived reference price -- invalid for a long
+      take_profit_price: 110,
+      rationale: 'bad geometry on a market order',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/must be BELOW reference price/)
+  })
+
+  it('rejects a market order when positions + pending orders already sit at the tier concurrency cap', async () => {
+    // $100,000 equity -> $25k-$100k tier -> maxConcurrent 2. Two open positions already fill the
+    // cap; a third order must be rejected before it ever reaches the broker.
+    vi.stubGlobal(
+      'fetch',
+      mockAlpacaFetch({
+        equity: 100000,
+        positions: [{ symbol: 'MSFT', qty: '10' }, { symbol: 'GOOG', qty: '5' }],
+      }),
+    )
+    const result = await executeAlpacaTool('alpaca_place_order', {
+      symbol: 'AAPL',
+      qty: 1,
+      side: 'buy',
+      type: 'market',
+      stop_loss_price: 95,
+      take_profit_price: 110,
+      rationale: 'market order over concurrency cap',
     })
     expect(result.is_error).toBe(true)
     expect(result.content).toMatch(/exceeds cap of 2/)

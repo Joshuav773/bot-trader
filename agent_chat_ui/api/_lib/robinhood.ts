@@ -1,0 +1,2086 @@
+import type Anthropic from '@anthropic-ai/sdk'
+import { config } from 'dotenv'
+import { resolve } from 'path'
+import { randomUUID } from 'node:crypto'
+import {
+  issueToken,
+  verifyToken,
+  consumeToken,
+  renderTicket,
+  liveStorageReady,
+  type OrderParams,
+} from './live-confirm.js'
+import { createKvStore } from './kv-store.js'
+
+config({ path: resolve(process.cwd(), '.env.local') })
+config({ path: resolve(process.cwd(), '../.env') })
+
+// ── Config / safety guards ──────────────────────────────────────────────
+// Robinhood has NO REST trading API and NO sandbox. The only programmatic surface is an MCP
+// server (https://agent.robinhood.com/mcp/trading), spoken as JSON-RPC 2.0 over HTTP with an
+// OAuth bearer token, against the user's one real account. Because there is no fake-money
+// environment to degrade into the way Tradier degrades to sandbox, tradingEnv() has only two
+// states: 'live' (the exact string, arming real orders) and 'off' (everything else, including
+// unset). A config-loss incident here must fail to a dead integration, not a pretend one.
+export function tradingEnv(): 'off' | 'live' {
+  return process.env.ROBINHOOD_TRADING_ENV === 'live' ? 'live' : 'off'
+}
+
+export function hasRobinhoodCreds(): boolean {
+  return !!process.env.ROBINHOOD_REFRESH_TOKEN
+}
+
+const TOKEN_URL = 'https://api.robinhood.com/oauth2/token/'
+const MCP_URL = 'https://agent.robinhood.com/mcp/trading'
+// Public client (no secret) -- this is the app-level client id Robinhood's own OAuth consent
+// flow issues, not a per-user secret. The refresh token is the actual credential.
+const DEFAULT_CLIENT_ID = 'LtLiNmbs9owbYfWgBlC68Z2VujIPuvGoAiSYr8xW'
+
+// ── Risk parameters (tiered by account equity) ──────────────────────────
+// Carried verbatim from tradier.ts's tierForEquity/RISK_TIERS -- that file is being retired, so
+// this keeps its own copy rather than importing something that may not exist by the time this
+// ships. Same reasoning as the original: small accounts need higher per-trade risk AND more
+// concurrent positions to compound meaningfully; large accounts shrink both to preserve realized
+// gains. Tiers are evaluated against live Robinhood portfolio equity. Set RISK_CAP_PCT_OVERRIDE
+// in env to force a flat percentage.
+const RISK_TIERS: { maxEquity: number; pct: number; maxConcurrent: number }[] = [
+  { maxEquity: 1000, pct: 25, maxConcurrent: 3 },
+  { maxEquity: 5000, pct: 15, maxConcurrent: 3 },
+  { maxEquity: 25000, pct: 8, maxConcurrent: 2 },
+  { maxEquity: 100000, pct: 3, maxConcurrent: 2 },
+  { maxEquity: Infinity, pct: 2, maxConcurrent: 1 },
+]
+
+export function tierForEquity(equity: number): { pct: number; maxConcurrent: number; tierLabel: string } {
+  const override = process.env.RISK_CAP_PCT_OVERRIDE
+  let overridePct: number | undefined
+  if (override) {
+    const n = Number.parseFloat(override)
+    if (Number.isFinite(n) && n > 0 && n <= 100) overridePct = n
+  }
+  for (let i = 0; i < RISK_TIERS.length; i++) {
+    const tier = RISK_TIERS[i]
+    if (equity <= tier.maxEquity) {
+      const lower = i === 0 ? 0 : RISK_TIERS[i - 1].maxEquity
+      const upper = tier.maxEquity === Infinity ? '+' : `$${tier.maxEquity.toLocaleString()}`
+      return {
+        pct: overridePct ?? tier.pct,
+        maxConcurrent: tier.maxConcurrent,
+        tierLabel: overridePct ? `override(${overridePct}%)` : `$${lower.toLocaleString()}–${upper}`,
+      }
+    }
+  }
+  return { pct: overridePct ?? 2, maxConcurrent: 1, tierLabel: 'fallback' }
+}
+
+// There is exactly one Robinhood account, so unlike Tradier's [account] switch there is nothing
+// to select between -- every tool acts on the one account behind the refresh token.
+const GENERIC_LIVE_LABEL = '[🔴 LIVE REAL MONEY — Robinhood]'
+
+function accountLabel(accountId?: string): string {
+  if (!accountId) return GENERIC_LIVE_LABEL
+  const last4 = accountId.length >= 4 ? accountId.slice(-4) : accountId
+  return `[🔴 LIVE REAL MONEY — Robinhood (····${last4})]`
+}
+
+// ── OAuth token cache + MCP transport ────────────────────────────────────
+
+interface CachedAccessToken {
+  accessToken: string
+  expiresAt: number
+}
+
+// Access-token issuance (one request) and every later MCP call (a separate request, possibly a
+// separate cold Lambda) never share process memory on Vercel -- same reason live-confirm.ts's
+// ticket queue needs a durable-or-file store instead of an in-memory variable. Redis when
+// REDIS_URL is set, a /tmp file otherwise (fine for `vercel dev`, lost on a cold start there).
+const tokenStore = createKvStore<CachedAccessToken | null>({
+  redisKey: 'bot-trader:robinhood-token',
+  fileName: 'bot-trader-robinhood-token.json',
+  empty: null,
+  logLabel: 'robinhood-token',
+})
+
+// Refresh tokens ROTATE on every use -- confirmed by direct observation against Robinhood's live
+// OAuth server on 2026-08-06 (the refresh response carried a NEW refresh_token, and the one that
+// was just sent stopped working). This is not documented anywhere; it was learned by running the
+// flow, not by reading about it. Persisted separately from the access-token cache above because
+// it needs to survive far longer -- the access token is good for minutes, but the refresh token
+// IS the credential and must outlive every cold start until the next rotation.
+interface CachedRefreshToken {
+  refreshToken: string
+}
+
+const refreshTokenStore = createKvStore<CachedRefreshToken | null>({
+  redisKey: 'bot-trader:robinhood-refresh-token',
+  fileName: 'bot-trader-robinhood-refresh-token.json',
+  empty: null,
+  logLabel: 'robinhood-refresh-token',
+})
+
+// Resolution order: the durable store is authoritative the moment a rotation has ever been
+// persisted. ROBINHOOD_REFRESH_TOKEN only ever serves as the BOOTSTRAP value -- the token from
+// the very first browser OAuth consent, before this process (or any process before it) has ever
+// refreshed. Preferring the env var over the store would mean every refresh after the first
+// replays a token the server has already invalidated and dead-ends on invalid_grant -- that is
+// the exact defect this module exists to close.
+async function getCurrentRefreshToken(): Promise<string | undefined> {
+  const stored = await refreshTokenStore.load()
+  if (stored?.refreshToken) return stored.refreshToken
+  return process.env.ROBINHOOD_REFRESH_TOKEN || undefined
+}
+
+// createKvStore's file-mode fallback (used whenever REDIS_URL is unset) swallows write failures
+// internally -- it logs and returns normally rather than rejecting (see kv-store.ts's writeFile).
+// That is an acceptable default for most callers, but it is exactly the silent-degradation mode
+// this fix exists to close: by the time this runs, the server has ALREADY invalidated the token
+// that was just sent, so if the rotated replacement does not actually land in durable storage,
+// the account is locked out until a fresh browser OAuth consent -- and nothing would have said
+// so. Read the value back after every save and treat any mismatch as fatal, rather than trusting
+// a call that merely resolved without throwing.
+async function persistRotatedRefreshToken(token: string): Promise<void> {
+  try {
+    await refreshTokenStore.save({ refreshToken: token })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    throw new Error(
+      `FATAL: Robinhood refresh token rotated but the durable-store write threw (${message}). The refresh token ` +
+        'the server just invalidated is dead, and the rotated replacement is NOT safely persisted. Recovery ' +
+        'requires a fresh browser OAuth consent.',
+    )
+  }
+  const verify = await refreshTokenStore.load()
+  if (!verify || verify.refreshToken !== token) {
+    throw new Error(
+      'FATAL: Robinhood refresh token rotated but persistence could not be verified by reading it back. The ' +
+        'refresh token the server just invalidated is dead, and the rotated replacement is NOT confirmed durably ' +
+        'stored. Recovery requires a fresh browser OAuth consent.',
+    )
+  }
+}
+
+// Refresh a little before the token's real expiry so request latency or clock skew never hands
+// an about-to-expire token to the MCP call it was just fetched for.
+const TOKEN_EXPIRY_SLACK_MS = 60_000
+
+// Concurrency note (honest, not solved): two Lambda invocations can both load the same
+// not-yet-rotated refresh token and both call the OAuth endpoint at once. Robinhood will only
+// honor one of them; the loser either overwrites the winner's freshly-persisted rotation with its
+// own (already-stale-by-construction) response, or fails outright with invalid_grant on a token
+// the winner's request just invalidated. createKvStore's save() is a last-write-wins overwrite,
+// not a compare-and-swap, so this module cannot detect or prevent that race -- fixing it would
+// need a distributed lock, which is out of scope here. This is a real, disclosed gap: the
+// read-back check in persistRotatedRefreshToken only confirms A save landed, not that it was the
+// freshest one.
+async function refreshAccessToken(): Promise<string> {
+  // Redis is a hard precondition for the LIVE path -- the same standard liveStorageReady()
+  // already holds live-confirm.ts's ticket issuance/redemption to. This function's write (the
+  // rotated refresh token) and its later use span separate HTTP requests on Vercel, and the /tmp
+  // fallback does not survive a cold start between them. Refusing here is strictly better than
+  // proceeding: a refresh that rotates and then cannot durably persist the replacement burns the
+  // one refresh token a real trading account has.
+  if (tradingEnv() === 'live' && !liveStorageReady()) {
+    throw new Error(
+      'Cannot refresh the Robinhood access token: ROBINHOOD_TRADING_ENV=live but REDIS_URL is not configured. ' +
+        'Robinhood refresh tokens rotate on every use (confirmed live 2026-08-06) -- without durable storage the ' +
+        'rotated token would be lost at the next cold start, permanently locking out live trading until a fresh ' +
+        'browser OAuth consent. Set REDIS_URL before using Robinhood in live mode.',
+    )
+  }
+
+  const refreshToken = await getCurrentRefreshToken()
+  if (!refreshToken) {
+    throw new Error(
+      'No Robinhood refresh token available -- set ROBINHOOD_REFRESH_TOKEN to bootstrap, or complete the OAuth ' +
+        'consent flow.',
+    )
+  }
+  const clientId = process.env.ROBINHOOD_CLIENT_ID || DEFAULT_CLIENT_ID
+  const form = new URLSearchParams()
+  form.set('grant_type', 'refresh_token')
+  form.set('refresh_token', refreshToken)
+  form.set('client_id', clientId)
+
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  })
+  const text = await res.text()
+  if (!res.ok) {
+    throw new Error(`Robinhood OAuth refresh failed (${res.status}): ${text}`)
+  }
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw new Error(`Robinhood OAuth refresh returned non-JSON: ${text.slice(0, 200)}`)
+  }
+  const accessToken = (data as Record<string, unknown>).access_token
+  if (typeof accessToken !== 'string' || !accessToken) {
+    throw new Error(`Robinhood OAuth refresh response had no access_token: ${text.slice(0, 200)}`)
+  }
+
+  // Persist a rotated refresh token BEFORE the access token above is used for anything, including
+  // caching it below. The instant the server issues a new refresh_token, the one just sent is
+  // dead -- direct observation against api.robinhood.com/oauth2/token/, 2026-08-06, not
+  // documented anywhere. If persistRotatedRefreshToken throws, it propagates out of this
+  // function: there is no safe way to "continue anyway" on an in-memory-only token that vanishes
+  // at the next cold start and silently locks the account out on the refresh after this one.
+  const rotatedRefreshToken = (data as Record<string, unknown>).refresh_token
+  if (typeof rotatedRefreshToken === 'string' && rotatedRefreshToken && rotatedRefreshToken !== refreshToken) {
+    await persistRotatedRefreshToken(rotatedRefreshToken)
+  }
+
+  const expiresInSec = Number((data as Record<string, unknown>).expires_in ?? 300)
+  const expiresInMs = (Number.isFinite(expiresInSec) ? expiresInSec : 300) * 1000
+  const cached: CachedAccessToken = { accessToken, expiresAt: Date.now() + Math.max(0, expiresInMs - TOKEN_EXPIRY_SLACK_MS) }
+  await tokenStore.save(cached)
+  return cached.accessToken
+}
+
+async function getAccessToken(forceRefresh = false): Promise<string> {
+  if (!forceRefresh) {
+    const cached = await tokenStore.load()
+    if (cached && cached.expiresAt > Date.now()) return cached.accessToken
+  }
+  return refreshAccessToken()
+}
+
+let mcpRequestId = 0
+
+// Thrown ONLY for a JSON-RPC-level `error` response -- Robinhood's server received this exact
+// request and explicitly said it could not process it (bad account, untradable symbol, whatever).
+// Deliberately a distinct class from the plain Errors thrown for transport failures (non-2xx
+// HTTP, unparseable body, network exception) below, because the order-review gate in placeOrder
+// needs to tell "the broker said no" apart from "we don't know what the broker would have said" --
+// see reviewEntryOrder's comment for why that distinction is load-bearing.
+export class RobinhoodMcpToolError extends Error {}
+
+// Robinhood's MCP server speaks the MCP "Streamable HTTP" transport, confirmed live 2026-08-06
+// against get_accounts/get_portfolio/get_equity_positions/get_option_positions/get_equity_orders/
+// get_option_orders/get_equity_quotes/get_option_chains/get_option_instruments/review_equity_order
+// (the first authenticated calls this integration had ever made beyond tools/list) -- two things
+// that are TRUE of every one of those responses and were previously both wrong:
+//   1. The Accept header must contain BOTH 'application/json' AND 'text/event-stream'. A bare
+//      'application/json' Accept (what this function sent before) gets an HTTP 400 with body
+//      "Accept must contain both 'application/json' and 'text/event-stream'" -- rejected before
+//      the JSON-RPC body is even parsed. This alone meant EVERY real tools/call this integration
+//      ever attempted would have failed outright.
+//   2. Even with that header fixed, the response body is SSE-framed ("event: message\ndata:
+//      <json>\n\n"), not bare JSON -- JSON.parse(text) throws on it. parseSseOrJsonBody below
+//      handles both this and a plain-JSON body (in case a future response comes back unframed).
+async function mcpCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+  const post = (token: string) =>
+    fetch(MCP_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: ++mcpRequestId,
+        method: 'tools/call',
+        params: { name: toolName, arguments: args },
+      }),
+    })
+
+  let token = await getAccessToken()
+  let res = await post(token)
+  if (res.status === 401) {
+    token = await getAccessToken(true)
+    res = await post(token)
+  }
+
+  const text = await res.text()
+  if (!res.ok) {
+    throw new Error(`Robinhood MCP ${toolName} ${res.status}: ${text}`)
+  }
+  const envelope = parseSseOrJsonBody(text)
+  if (envelope === undefined) {
+    throw new Error(`Robinhood MCP ${toolName} returned an unparseable body (neither JSON nor SSE): ${text.slice(0, 200)}`)
+  }
+  const env = envelope as Record<string, unknown>
+  if (env.error) {
+    const err = env.error as Record<string, unknown>
+    throw new RobinhoodMcpToolError(`Robinhood MCP ${toolName} error: ${err.message ?? JSON.stringify(err)}`)
+  }
+  const result = env.result as Record<string, unknown> | undefined
+  // Standard MCP tool-result shape wraps the payload in a `content` array of {type, text}
+  // blocks -- unwrap the first text block, parsing it as JSON if possible, else return it raw.
+  const content = result?.content
+  const textBlock = Array.isArray(content)
+    ? (content as Array<Record<string, unknown>>).find((c) => c.type === 'text' && typeof c.text === 'string')
+    : undefined
+  // Tool-level failure, confirmed live 2026-08-06 (get_option_quotes against a real, active,
+  // tradable option instrument came back exactly this shape): `result.isError: true` with a
+  // PLAIN-TEXT (non-JSON) message in content[0].text -- e.g. "API error 403: ". This is a
+  // DIFFERENT signal from the JSON-RPC-level `env.error` checked above, and was previously
+  // unhandled entirely: the old code would try to JSON.parse that plain string, fail, and return
+  // the raw error text itself as if it were a successful payload -- every extract*/parse* helper
+  // downstream would then silently misread it (e.g. extractPositions would see a string, not an
+  // object, and return [], indistinguishable from "no positions"). Treated as the same
+  // RobinhoodMcpToolError class as a JSON-RPC error since both mean the same thing to callers:
+  // "the server processed this exact request and said no."
+  if (result?.isError === true) {
+    const message = textBlock ? String(textBlock.text) : JSON.stringify(result)
+    throw new RobinhoodMcpToolError(`Robinhood MCP ${toolName} tool error: ${message}`)
+  }
+  if (textBlock) {
+    try {
+      return JSON.parse(textBlock.text as string)
+    } catch {
+      return textBlock.text
+    }
+  }
+  return result ?? {}
+}
+
+// Handles both a plain JSON body and the MCP Streamable HTTP transport's SSE framing
+// ("event: message\ndata: <json>\n\n") -- see mcpCall's comment for the live evidence. Scans from
+// the end since a single tools/call response is exactly one JSON-RPC message, but an earlier frame
+// is tried if the last `data:` line fails to parse.
+function parseSseOrJsonBody(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // fall through to SSE parsing
+  }
+  const dataLines = text
+    .split('\n')
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trim())
+    .filter(Boolean)
+  for (let i = dataLines.length - 1; i >= 0; i--) {
+    try {
+      return JSON.parse(dataLines[i])
+    } catch {
+      // try an earlier frame
+    }
+  }
+  return undefined
+}
+
+// ── Robinhood MCP payload shapes ────────────────────────────────────────
+// The JSON-RPC tools/call envelope above is the documented part of this integration. A real
+// tools/list dump (2026-08-06) confirmed the REQUEST shape (inputSchema) for every tool this file
+// calls; see buildEquityOrderArgs/buildOptionOrderArgs/resolveTradingAccount/resolveOptionInstrument
+// below, each with its own comment citing the dump.
+//
+// RESPONSE shapes were, until 2026-08-06, pure inference from that same outputSchema dump -- never
+// checked against a real call. They now are: a live read-only harness (this session) authenticated
+// against the real MCP server and called get_accounts, get_portfolio, get_equity_positions,
+// get_option_positions, get_equity_orders, get_option_orders, get_equity_quotes, get_option_chains,
+// get_option_instruments, get_option_quotes, and review_equity_order against the owner's real
+// account. Every one of them came back wrapped exactly as outputSchema declared --
+// `{data: {...}, guide: <string>}`, never the bare/flat shape this file's extract*/parse* helpers
+// previously treated as the primary case. That flat-shape assumption was wrong everywhere it
+// appeared, and has been corrected below. Two upstream defects were also found and fixed in
+// mcpCall() itself (see its own comment): the Accept header and the SSE response framing, both of
+// which meant EVERY real tools/call this integration ever attempted before 2026-08-06 would have
+// failed outright, regardless of how the response was parsed downstream. place_equity_order and
+// place_option_order remain genuinely PROVISIONAL for their response shape -- they are real-money
+// mutating calls and were correctly out of bounds for this read-only verification session; their
+// parser (parsePlacedOrder) has been updated to match the {data: {order: {...}}} shape their own
+// outputSchema declares (the same wrapper every OTHER tool in this file turned out to actually use),
+// but that specific shape has not itself been observed on the wire.
+function extractGetAccountsResponse(raw: unknown): Record<string, unknown>[] {
+  const obj = raw as Record<string, unknown> | undefined
+  const nested = (obj?.data as Record<string, unknown> | undefined)?.accounts
+  return Array.isArray(nested) ? (nested as Record<string, unknown>[]) : []
+}
+
+function firstAccount(raw: unknown): Record<string, unknown> {
+  const list = extractGetAccountsResponse(raw)
+  return (list[0] as Record<string, unknown>) ?? {}
+}
+
+let cachedAccount: { id: string; raw: unknown } | undefined
+
+async function resolveAccount(forceRefresh = false): Promise<{ id: string; raw: unknown }> {
+  if (!forceRefresh && cachedAccount) return cachedAccount
+  const raw = await mcpCall('get_accounts', {})
+  const account = firstAccount(raw)
+  const id = account.account_number ?? account.id ?? account.account_id
+  if (id === undefined || id === null || id === '') {
+    throw new Error(`Robinhood get_accounts response had no recognizable account id: ${JSON.stringify(raw)}`)
+  }
+  cachedAccount = { id: String(id), raw }
+  return cachedAccount
+}
+
+// Verified against a live get_accounts response, 2026-08-06: the real shape is
+// `{data: {accounts: [...]}, guide}` -- this function already handled that nested case correctly
+// (it was the ONE helper in this section that did, before the rest were fixed to match). Kept as
+// its own function, distinct from firstAccount's now-shared extractGetAccountsResponse, only
+// because resolveTradingAccount below wants the raw account objects while firstAccount wants just
+// the first one -- both now delegate to the same extraction logic.
+function extractAccountList(raw: unknown): Record<string, unknown>[] {
+  return extractGetAccountsResponse(raw)
+}
+
+// Strict account resolution for real-money order placement (placeOrder / closePosition) -- NOT
+// used by the read-only account/position/order snapshot tools, which keep using the looser
+// resolveAccount()/firstAccount() above unchanged. That split is deliberate: get_accounts' own
+// schema states, verbatim, that account_number "Must come from the user or be clearly implied --
+// never default from get_accounts. Must be agentic_allowed=true" for every review_*/place_*/
+// cancel_* tool, and that agentic_allowed is the "Sole source of truth for eligibility." A wrong
+// guess here places a real order in the wrong account, which is unrecoverable -- a wrong guess on
+// which account's balance to merely DISPLAY is just confusing. So this reads fresh (no caching,
+// unlike resolveAccount's cachedAccount) and rejects outright on zero or multiple agentic-allowed
+// matches instead of silently taking the first account the way firstAccount() does.
+async function resolveTradingAccount(): Promise<string> {
+  const raw = await mcpCall('get_accounts', {})
+  const accounts = extractAccountList(raw)
+  const eligible = accounts.filter((a) => a.agentic_allowed === true)
+
+  if (eligible.length === 0) {
+    throw new Error(
+      'No Robinhood account with agentic_allowed=true was found. This agent is not authorized to trade on any ' +
+        'account behind this refresh token -- refusing to guess or fall back to a non-agentic account.',
+    )
+  }
+  if (eligible.length > 1) {
+    const numbers = eligible.map((a) => String(a.account_number ?? '?')).join(', ')
+    throw new Error(
+      `${eligible.length} agentic-allowed Robinhood accounts were found (${numbers}) -- ambiguous, refusing to ` +
+        'guess which one to trade in. This integration has no account-selection parameter yet.',
+    )
+  }
+  const accountNumber = eligible[0].account_number
+  if (typeof accountNumber !== 'string' || !accountNumber) {
+    throw new Error(`The agentic-allowed Robinhood account had no usable account_number: ${JSON.stringify(eligible[0])}`)
+  }
+  return accountNumber
+}
+
+// Verified against a live get_portfolio response, 2026-08-06: the real shape is
+// `{data: {total_value, equity_value, ..., buying_power: {buying_power, ...}}, guide}` -- flat
+// under `.data` (no nested "portfolio" key), and there is no field literally named "equity",
+// "total_equity", or "market_value" anywhere in it (all three were guesses; none exist).
+// total_value ("Total portfolio value across all asset types. The default 'account value' to show
+// the user" per the tool's own outputSchema) is the correct analog of the "account equity" this
+// function's callers use for tiered risk-cap sizing.
+function equityFromPortfolio(raw: unknown): number {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const equity = Number(data?.total_value)
+  if (!Number.isFinite(equity)) {
+    throw new Error(`Robinhood get_portfolio response had no recognizable total_value field: ${JSON.stringify(raw)}`)
+  }
+  return equity
+}
+
+// Verified against live get_equity_positions/get_option_positions responses, 2026-08-06: the real
+// shape is `{data: {positions: [...]}, guide}` for both.
+function extractPositions(raw: unknown): Record<string, unknown>[] {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const list = data?.positions
+  return Array.isArray(list) ? (list as Record<string, unknown>[]) : []
+}
+
+// Verified against live get_equity_orders/get_option_orders responses, 2026-08-06: the real shape
+// is `{data: {orders: [...]}, guide}` for both. Per-order lifecycle field is `state` (there is no
+// separate `status` field on either order type) -- callers already fall back through
+// `o.status ?? o.state`, which still resolves correctly since state carries the real value.
+function extractOrders(raw: unknown): Record<string, unknown>[] {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const list = data?.orders
+  return Array.isArray(list) ? (list as Record<string, unknown>[]) : []
+}
+
+// Verified against live get_equity_quotes and get_option_quotes responses, 2026-08-06: both wrap
+// as `{data: {results: [{quote: {...}, close: {...}}, ...]}, guide}` -- quotes are nested one level
+// deeper than previously assumed (under `.quote`, not the entry itself), and the two tools key their
+// entries differently: an EQUITY quote carries `symbol`; an OPTION quote carries only
+// `instrument_id` (no symbol field exists on it at all -- confirmed live, get_option_quotes'
+// outputSchema never declares one). match must therefore be told which key to use rather than
+// guessing "symbol" for both, which is what the old flat-shape version silently did (it would have
+// matched nothing for options and fallen through to list[0] instead, an unrelated contract's price).
+// Price field also differs: equities use `last_trade_price`; options use `mark_price` (the "canonical
+// current price for valuation" per the tool's own guide) with `ask_price` as a fallback.
+function extractQuotePrice(raw: unknown, matchValue: string, isOption: boolean): number | undefined {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const results = data?.results
+  const list = Array.isArray(results) ? (results as Record<string, unknown>[]) : []
+  const quotes = list.map((entry) => entry?.quote as Record<string, unknown> | undefined).filter((q): q is Record<string, unknown> => !!q)
+  const matchKey = isOption ? 'instrument_id' : 'symbol'
+  const match = quotes.find((q) => String(q[matchKey] ?? '').toUpperCase() === matchValue.toUpperCase()) ?? quotes[0]
+  const price = isOption ? Number(match?.mark_price ?? match?.ask_price) : Number(match?.last_trade_price)
+  return Number.isFinite(price) ? price : undefined
+}
+
+interface BrokerOrderSpec {
+  symbol: string
+  isOption: boolean
+  quantity: number
+  side: 'buy' | 'sell'
+  orderType: 'market' | 'limit' | 'stop'
+  limitPrice?: number
+  stopPrice?: number
+  // Options only, populated by resolveOptionInstrument() before any of the builders below run.
+  // Robinhood addresses an option exclusively by this instrument UUID -- there is no OCC-symbol
+  // request path anywhere in the real schema.
+  optionId?: string
+  chainSymbol?: string
+  underlyingType?: string
+  // 'open' for an entry, 'close' for an exit -- required per-leg by place_option_order/
+  // review_option_order. Equities have no equivalent field and ignore this.
+  positionEffect?: 'open' | 'close'
+  // Best-known "current price" at the moment a STOP order is being built, used only to enforce the
+  // sell-side stop_market constraint below. Not sent to the broker.
+  currentPriceHint?: number
+}
+
+// This integration only ever submits a stop as a bare-trigger stop-MARKET (never combined with a
+// limit price, i.e. never stop_limit) -- there is no stop_limit code path anywhere in this file, so
+// the mapping from this module's internal 'stop' to the broker's real type is unconditional rather
+// than a parameter. 'market'/'limit' pass through unchanged (both are real place_equity_order /
+// place_option_order type values verbatim).
+function toRealOrderType(orderType: 'market' | 'limit' | 'stop'): string {
+  return orderType === 'stop' ? 'stop_market' : orderType
+}
+
+// Robinhood's own schema states this explicitly for options ("stop_market is sell-to-close only
+// with stop_price below the current ask") and it is a basic invariant of how a protective sell-stop
+// works at any broker -- a stop that already sits at or above the current price would either be
+// rejected outright or fire immediately as a market order, not sit and wait to be triggered. This
+// integration's only sell-side stop_market is the protective stop placed after a LONG entry fills
+// (isOption entries are long-only, so every option stop this file ever builds is sell-side too);
+// the existing pre-fill geometry check (stopLossPrice < entry) guards the INTENDED price, but the
+// entry can fill away from that estimate, so this re-checks against the actual fill price -- the
+// freshest "current price" available at the moment the stop is about to be submitted.
+function assertStopMarketPriceValid(side: 'buy' | 'sell', stopPrice: number, currentPrice: number | undefined): void {
+  if (side !== 'sell' || currentPrice === undefined) return
+  if (stopPrice >= currentPrice) {
+    throw new Error(
+      `Sell-side stop_market stop_price ($${stopPrice}) must sit below the current reference price ` +
+        `($${currentPrice}) -- refusing to submit a stop that would be rejected or fire immediately.`,
+    )
+  }
+}
+
+// Verified against the live tools/list dump (2026-08-06): place_equity_order requires
+// account_number, symbol, side, type -- the prior version sent order_type (not a real field name at
+// all) and never sent account_number, so every real order would have been rejected outright.
+// quantity/limit_price/stop_price are declared as STRINGS in the real inputSchema (e.g. "1", not 1),
+// matching the convention buildEquityReviewArgs below already established for review_equity_order
+// from the same dump -- this was the one place that convention had not yet been carried over.
+// time_in_force is hardcoded to 'gfd' because this integration has no code path that ever wants
+// 'gtc'; the schema separately requires 'gfd' specifically for market orders, which this trivially
+// satisfies.
+function buildEquityOrderArgs(spec: BrokerOrderSpec, accountId: string, refId: string): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    account_number: accountId,
+    symbol: spec.symbol,
+    side: spec.side,
+    type: toRealOrderType(spec.orderType),
+    quantity: String(spec.quantity),
+    time_in_force: 'gfd',
+    ref_id: refId,
+  }
+  // price required for limit/stop_limit, must be omitted for market/stop_market; stop_price
+  // required for stop_limit/stop_market, must be omitted for limit/market -- both enforced simply
+  // by only ever attaching the field the caller's orderType actually uses.
+  if (spec.orderType === 'limit' && spec.limitPrice !== undefined) args.limit_price = String(spec.limitPrice)
+  if (spec.orderType === 'stop' && spec.stopPrice !== undefined) {
+    assertStopMarketPriceValid(spec.side, spec.stopPrice, spec.currentPriceHint)
+    args.stop_price = String(spec.stopPrice)
+  }
+  return args
+}
+
+// Verified against the live tools/list dump (2026-08-06): place_option_order has no option_symbol
+// field at all -- the prior version invented one. Options are addressed exclusively by option_id
+// (an instrument UUID from get_option_instruments, resolved by resolveOptionInstrument() before
+// this function ever runs); there is no OCC-symbol request path anywhere in the real schema.
+// `direction` is deliberately never set: it is required only for 2+ legs and is "derived from that
+// leg's side" (the schema's own words) on a single-leg order, which is the only shape this
+// integration ever builds. quantity/price/stop_price are STRINGS, same basis as
+// buildEquityOrderArgs above.
+function buildOptionOrderArgs(spec: BrokerOrderSpec, accountId: string, refId: string): Record<string, unknown> {
+  if (!spec.optionId) {
+    throw new Error(
+      `Cannot build a Robinhood option order for ${spec.symbol}: no option_id was resolved. This is an internal ` +
+        'defect -- resolveOptionInstrument() must run before submitBrokerOrder for an option leg.',
+    )
+  }
+  const args: Record<string, unknown> = {
+    account_number: accountId,
+    legs: [
+      {
+        option_id: spec.optionId,
+        side: spec.side,
+        position_effect: spec.positionEffect ?? 'open',
+      },
+    ],
+    quantity: String(spec.quantity),
+    type: toRealOrderType(spec.orderType),
+    time_in_force: 'gfd',
+    ref_id: refId,
+  }
+  if (spec.orderType === 'limit' && spec.limitPrice !== undefined) args.price = String(spec.limitPrice)
+  if (spec.orderType === 'stop' && spec.stopPrice !== undefined) {
+    assertStopMarketPriceValid(spec.side, spec.stopPrice, spec.currentPriceHint)
+    args.stop_price = String(spec.stopPrice)
+  }
+  return args
+}
+
+// STILL PROVISIONAL (unlike every other parser in this file) -- place_equity_order/
+// place_option_order are real-money mutating calls and were correctly out of bounds for this
+// session's read-only live verification. Every OTHER tool in this file turned out to wrap its
+// payload in `{data: {...}, guide}`, and these two tools' own outputSchema declares the identical
+// pattern (`{data: {order: {id, ..., state, ...}}, guide}`), so this now matches that documented
+// shape rather than the flat one previously assumed -- but that specific match has not itself been
+// observed on the wire the way every other function in this file's shape now has. Field is `state`
+// (no separate `status` field exists on either order-response schema); the `status` fallback is
+// kept only for defensiveness, not because a real field by that name has been seen.
+function parsePlacedOrder(raw: unknown): { orderId: string; status: string } {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const order = (data?.order as Record<string, unknown> | undefined) ?? {}
+  const id = order.id ?? order.order_id
+  const status = order.status ?? order.state ?? 'unknown'
+  if (id === undefined || id === null || id === '') {
+    throw new Error(`Robinhood order response had no recognizable order id: ${JSON.stringify(raw)}`)
+  }
+  return { orderId: String(id), status: String(status) }
+}
+
+async function submitBrokerOrder(spec: BrokerOrderSpec, accountId: string, refId: string): Promise<{ orderId: string; status: string }> {
+  const toolName = spec.isOption ? 'place_option_order' : 'place_equity_order'
+  const args = spec.isOption ? buildOptionOrderArgs(spec, accountId, refId) : buildEquityOrderArgs(spec, accountId, refId)
+  const raw = await mcpCall(toolName, args)
+  return parsePlacedOrder(raw)
+}
+
+// ── Broker-side pre-trade review (review_equity_order / review_option_order) ────────────────
+// The deleted tradier.ts always did a preview=true POST before every real order, so a broker-side
+// rejection surfaced before anything was placed. This integration had no equivalent -- not by
+// choice, but because review_equity_order/review_option_order were not known to exist when this
+// file was first written. A real captured tools/list dump (2026-08-06) confirmed they do: a
+// read-only simulation that returns the live quote plus pre-trade alerts without placing anything.
+//
+// Built directly from that dump's inputSchema -- account_number is required and numeric fields are
+// STRINGS ("100", not 100). buildEquityOrderArgs/buildOptionOrderArgs above (2026-08-06 fix) now
+// follow the identical convention, verified against the same dump, so this is no longer the odd one
+// out it was when review was first wired in.
+function buildEquityReviewArgs(spec: BrokerOrderSpec, accountId: string): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    account_number: accountId,
+    symbol: spec.symbol,
+    side: spec.side,
+    type: spec.orderType, // 'market' | 'limit' -- both match review_equity_order's type enum verbatim
+    quantity: String(spec.quantity),
+  }
+  if (spec.orderType === 'limit' && spec.limitPrice !== undefined) {
+    args.limit_price = String(spec.limitPrice)
+  }
+  return args
+}
+
+// review_option_order's own inputSchema, same basis as buildEquityReviewArgs above. `direction` is
+// omitted for the same reason buildOptionOrderArgs omits it: this integration only ever builds
+// single-leg orders, and direction is derived server-side from the leg's own side in that case.
+// chain_symbol + underlying_type are supplied whenever known (resolveOptionInstrument always
+// populates both alongside option_id) because the schema says that pair specifically is what
+// unlocks the fee + collateral figures in the response -- worth surfacing to the user, not just the
+// bare order_checks alert this file's review path otherwise reads.
+function buildOptionReviewArgs(spec: BrokerOrderSpec, accountId: string): Record<string, unknown> {
+  if (!spec.optionId) {
+    throw new Error(`Cannot review a Robinhood option order for ${spec.symbol}: no option_id was resolved.`)
+  }
+  const args: Record<string, unknown> = {
+    account_number: accountId,
+    legs: [
+      {
+        option_id: spec.optionId,
+        side: spec.side,
+        position_effect: spec.positionEffect ?? 'open',
+      },
+    ],
+    quantity: String(spec.quantity),
+    type: spec.orderType, // review path is entries only ('market' | 'limit'), matches the type enum verbatim
+  }
+  if (spec.orderType === 'limit' && spec.limitPrice !== undefined) {
+    args.price = String(spec.limitPrice)
+  }
+  if (spec.chainSymbol) args.chain_symbol = spec.chainSymbol
+  if (spec.underlyingType) args.underlying_type = spec.underlyingType
+  return args
+}
+
+// Verified against a live review_equity_order response, 2026-08-06 -- the envelope shape
+// (`{data: {..., order_checks: {...}}, guide}`) matched exactly, AND the hedge below about field
+// naming turned out to matter for real: the live response used `alertType` (camelCase) and
+// `equityNotEnoughBpAlertDetails`, not the `alert_type` snake_case the tool's own outputSchema
+// description implies. order_checks's own documented shape carries no severity field -- empty {} is
+// the only unambiguous state ("no alerts" / option's own doc: "clean and safe to place"). Non-empty
+// is an {alert_type, ..._details}-shaped bag whose alert_type values are explicitly NOT enumerated
+// anywhere ("do not enumerate alert types; new ones ship regularly"), so "non-empty" is read
+// generically as "there is something here" rather than keyed off a specific field name that could
+// differ between the equity and option shapes or change under us -- which is exactly what let this
+// function read the real EQUITY_NOT_ENOUGH_BP alert correctly despite the naming mismatch.
+function extractOrderChecks(raw: unknown): Record<string, unknown> {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const checks = data?.order_checks
+  return checks && typeof checks === 'object' ? (checks as Record<string, unknown>) : {}
+}
+
+type OrderReviewResult =
+  | { status: 'inconclusive'; reason: string }
+  | { status: 'blocked'; reason: string }
+  | { status: 'clean' }
+  | { status: 'warned'; reason: string }
+
+// What counts as a "hard rejection" is NOT clean in this schema. review_equity_order's and
+// review_option_order's own docs disagree with each other about what non-empty order_checks even
+// means: the option tool's field doc says an empty object means the order is "clean and safe to
+// place" (implying non-empty means unsafe), while the equity tool's doc frames order_checks as a
+// plain alert to surface and get confirmation on -- never as a rejection. Neither publishes an
+// alert_type enum to build a severity table from, and the field's own description warns new types
+// "ship regularly." Inventing a taxonomy on top of that would be a guess wearing a rule's clothes.
+//
+// The ONE thing this schema represents unambiguously is a JSON-RPC-level error (RobinhoodMcpToolError,
+// thrown by mcpCall above): the server received this exact order and explicitly said it could not
+// even be simulated. That, and only that, blocks placement here. A non-empty order_checks is
+// surfaced as a warning instead -- disclosed to the caller, never silently dropped, but not treated
+// as grounds to abort a real-money order on a field this codebase cannot honestly interpret.
+//
+// A review call that fails to EXECUTE (network error, timeout, non-JSON body, unexpected shape --
+// anything that isn't a RobinhoodMcpToolError) is a third, different thing: it means we don't know
+// what the broker would have said, not that the broker said no. Blocking a legitimate order because
+// the pre-flight check itself was flaky would make trading strictly less reliable than having no
+// review at all, so this fails OPEN -- loudly disclosed in the result, never silently -- while the
+// one unambiguous case above still fails CLOSED.
+async function reviewEntryOrder(spec: BrokerOrderSpec, accountId: string): Promise<OrderReviewResult> {
+  // Un-skipped 2026-08-06: review_option_order's legs need option_id, a UUID from
+  // get_option_instruments -- resolveOptionInstrument() (see above) now resolves that BEFORE
+  // placeOrder ever calls this function, so the option path below is no longer the "cannot be built
+  // honestly" gap it used to be. spec.optionId being unset here would mean that resolution step was
+  // skipped or failed silently upstream -- an internal defect, not an expected runtime state, so
+  // buildOptionReviewArgs throws on it rather than this function inventing a soft "skipped" status.
+  try {
+    const raw = spec.isOption
+      ? await mcpCall('review_option_order', buildOptionReviewArgs(spec, accountId))
+      : await mcpCall('review_equity_order', buildEquityReviewArgs(spec, accountId))
+    const checks = extractOrderChecks(raw)
+    if (Object.keys(checks).length > 0) {
+      return { status: 'warned', reason: JSON.stringify(checks) }
+    }
+    return { status: 'clean' }
+  } catch (err) {
+    if (err instanceof RobinhoodMcpToolError) {
+      return { status: 'blocked', reason: err.message }
+    }
+    return { status: 'inconclusive', reason: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+// ── Market-hours guard ───────────────────────────────────────────────────
+// Robinhood refuses to ACCEPT new stop-market orders in the 9:30-9:45 AM ET opening-cross
+// window. This integration's whole exit strategy depends on being able to attach a broker-side
+// stop the moment an entry fills (see placeOrder below), so an entry filled inside this window
+// could end up sitting naked with nowhere to put its stop -- block the entry itself instead.
+//
+// This is a fixed US-market fact, not a user-facing display, so it is pinned to America/New_York
+// regardless of who is asking -- the same convention clock.ts documents for its own US-equities
+// helpers. clock.ts's internal hour/minute extractor (zoneParts24) is not exported, so this
+// mirrors its Intl.DateTimeFormat technique locally rather than depending on something that
+// does not exist outside that file.
+function isInStopRestrictedWindow(now: Date = new Date()): boolean {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now)
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0')
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+  const totalMinutes = hour * 60 + minute
+  return totalMinutes >= 570 && totalMinutes < 585 // 9:30–9:45 AM ET
+}
+
+// ── Query helpers ─────────────────────────────────────────────────────────
+// account_number is REQUIRED on every one of get_portfolio / get_equity_positions /
+// get_option_positions / get_equity_orders / get_option_orders / cancel_equity_order /
+// cancel_option_order per their own inputSchema (all `additionalProperties: false`) -- confirmed
+// live 2026-08-06 for every one of these except the two cancel_* tools (out of bounds for a
+// read-only verification session; inferred from the schema dump with high confidence given every
+// sibling account-scoped tool this session COULD call required it). The prior version of every
+// function below called these with `{}` (or, for get_portfolio, the wrong key `account_id`) --
+// every one of these calls would have been rejected by the server outright, which is the other half
+// of why "nobody has ever made an authenticated call to this server beyond tools/list": even past
+// the Accept-header/SSE-framing fixes in mcpCall(), these calls still had no way to succeed.
+
+async function fetchAccountSnapshot(): Promise<{ accountId: string; accountsRaw: unknown; portfolioRaw: unknown }> {
+  const { id, raw } = await resolveAccount()
+  const portfolioRaw = await mcpCall('get_portfolio', { account_number: id })
+  return { accountId: id, accountsRaw: raw, portfolioRaw }
+}
+
+async function fetchAllPositions(): Promise<{ accountId: string; positions: Record<string, unknown>[] }> {
+  const { id } = await resolveAccount()
+  const [equityRaw, optionRaw] = await Promise.all([
+    mcpCall('get_equity_positions', { account_number: id }),
+    mcpCall('get_option_positions', { account_number: id, nonzero: true }),
+  ])
+  const positions = [
+    ...extractPositions(equityRaw).map((p) => ({ ...p, instrument: 'equity' })),
+    ...extractPositions(optionRaw).map((p) => ({ ...p, instrument: 'option' })),
+  ]
+  return { accountId: id, positions }
+}
+
+async function fetchAllOrders(): Promise<{ accountId: string; orders: Record<string, unknown>[] }> {
+  const { id } = await resolveAccount()
+  const [equityRaw, optionRaw] = await Promise.all([
+    mcpCall('get_equity_orders', { account_number: id }),
+    mcpCall('get_option_orders', { account_number: id }),
+  ])
+  const orders = [
+    ...extractOrders(equityRaw).map((o) => ({ ...o, instrument: 'equity' })),
+    ...extractOrders(optionRaw).map((o) => ({ ...o, instrument: 'option' })),
+  ]
+  return { accountId: id, orders }
+}
+
+// Equity order states, per get_equity_orders' own inputSchema (2026-08-06 dump): new, queued,
+// confirmed, unconfirmed, partially_filled, filled, cancelled, rejected, failed, voided, plus (for
+// short sales) locating/locate_failed. Option order states (get_option_orders): queued, confirmed,
+// partially_filled, filled, rejected, cancelled, failed, voided, pending_cancelled. Neither set
+// matches this file's original OPEN/CLOSED sets exactly -- 'new', 'locating', and 'pending_cancelled'
+// (still transitioning, not yet actually cancelled) are open; 'voided' and 'locate_failed' are
+// terminal-without-a-fill. 'partially_filled_rest_cancelled' (equity-only) is a genuinely mixed
+// state -- some quantity filled, the rest then cancelled -- and is deliberately left uncategorized
+// here rather than forced into either bucket; see pollUntilFilled's own comment on the same gap.
+const OPEN_ORDER_STATUSES = new Set(['new', 'queued', 'unconfirmed', 'confirmed', 'partially_filled', 'locating', 'pending_cancelled'])
+const CLOSED_ORDER_STATUSES = new Set(['filled', 'canceled', 'cancelled', 'rejected', 'expired', 'failed', 'voided', 'locate_failed'])
+
+function filterOrdersByStatus(orders: Record<string, unknown>[], statusFilter: string): Record<string, unknown>[] {
+  if (statusFilter === 'all') return orders
+  const set = statusFilter === 'closed' ? CLOSED_ORDER_STATUSES : OPEN_ORDER_STATUSES
+  return orders.filter((o) => set.has(String(o.status ?? o.state ?? '').toLowerCase()))
+}
+
+// Concurrent-position cap: positions already held PLUS orders still working, same as Tradier's
+// "positions.length + pendingEntries.length" -- a stack of pending entries should count against
+// the cap even before any of them fill. Takes accountId as a PARAMETER rather than resolving its
+// own via resolveAccount() (a real bug fixed 2026-08-06): resolveAccount()/firstAccount() return
+// whichever account is FIRST in get_accounts' list -- confirmed live to be the DEFAULT account, not
+// necessarily the agentic_allowed=true one placeOrder actually trades in (the live account behind
+// this integration has exactly that split: a default margin account with agentic_allowed=false, and
+// a separate nicknamed "Agentic" cash account with agentic_allowed=true). Independently
+// re-resolving here meant the cap could silently count positions/orders in the WRONG account. The
+// caller (placeOrder) already resolved accountId via the strict resolveTradingAccount() before
+// calling this -- that is the account being traded into, and now the only one used here too.
+async function fetchConcurrentPositionCount(accountId: string): Promise<number> {
+  const [equityPositionsRaw, optionPositionsRaw, equityOrdersRaw, optionOrdersRaw] = await Promise.all([
+    mcpCall('get_equity_positions', { account_number: accountId }),
+    mcpCall('get_option_positions', { account_number: accountId, nonzero: true }),
+    mcpCall('get_equity_orders', { account_number: accountId }),
+    mcpCall('get_option_orders', { account_number: accountId }),
+  ])
+  const positionCount = extractPositions(equityPositionsRaw).length + extractPositions(optionPositionsRaw).length
+  const pendingCount =
+    extractOrders(equityOrdersRaw).filter((o) => OPEN_ORDER_STATUSES.has(String(o.status ?? o.state ?? '').toLowerCase())).length +
+    extractOrders(optionOrdersRaw).filter((o) => OPEN_ORDER_STATUSES.has(String(o.status ?? o.state ?? '').toLowerCase())).length
+  return positionCount + pendingCount
+}
+
+// get_equity_quotes / get_option_quotes are NOT account-scoped (no account_number in either
+// inputSchema) -- but they are NOT symmetric with each other either, confirmed live 2026-08-06:
+// get_equity_quotes takes `symbols` (tickers), while get_option_quotes takes `instrument_ids`
+// (option instrument UUIDs from get_option_instruments) -- there is no symbol-based lookup for
+// options at all. The prior version sent `{symbols: [symbol]}` to BOTH, which means every option
+// quote request would have been rejected outright (wrong field name entirely, not just a shape
+// mismatch). `matchValue` must be an OCC-resolved option_id for isOption=true, a ticker otherwise --
+// see this function's one caller in placeOrder, which now resolves the option instrument BEFORE
+// fetching a reference price for exactly this reason.
+async function fetchQuotePrice(matchValue: string, isOption: boolean): Promise<number | undefined> {
+  const raw = await mcpCall(
+    isOption ? 'get_option_quotes' : 'get_equity_quotes',
+    isOption ? { instrument_ids: [matchValue] } : { symbols: [matchValue] },
+  )
+  return extractQuotePrice(raw, matchValue, isOption)
+}
+
+async function cancelBrokerOrder(orderId: string, isOption: boolean, accountId: string): Promise<void> {
+  await mcpCall(isOption ? 'cancel_option_order' : 'cancel_equity_order', { account_number: accountId, order_id: orderId })
+}
+
+// ── Gap 2 fix (2026-08-06 code audit) ───────────────────────────────────
+// robinhood_cancel_order used to call cancelBrokerOrder immediately, with no status lookup at all.
+// Because Robinhood has no OTOCO/bracket order (see the "Fill polling" section comment below), the
+// protective stop placed after an entry fills is a completely standalone order -- nothing ties it
+// to the entry the way Tradier's OTOCO parent ties itself to its own legs. Cancelling that stop is
+// therefore not "cancel a working order", it is "remove the one thing standing between a real,
+// funded position and the open market" -- one tool call, no confirmation code (cancel was
+// deliberately left ungated on the premise that cancelling only reduces risk), no warning.
+//
+// The now-deleted tradier.ts had an analogous guard (git show HEAD:agent_chat_ui/api/_lib/
+// tradier.ts, the tradier_cancel_order case) but it answered a different question: whether the
+// order BEING CANCELLED (the OTOCO PARENT, i.e. the entry itself) had already filled, because on
+// Tradier cancelling a filled parent cascades and cancels its own stop/target legs along with it.
+// Robinhood has no parent/leg relationship at all -- the order being cancelled here typically IS
+// the stop, sitting as its own independent working order. The equivalent question is: is this
+// order a stop, and if so, is there a live position it is presumably protecting right now?
+async function checkCancelSafety(orderId: string, isOption: boolean, accountId: string): Promise<{ refuse: boolean; reason?: string }> {
+  let order: Record<string, unknown> | undefined
+  try {
+    const raw = await mcpCall(isOption ? 'get_option_orders' : 'get_equity_orders', { account_number: accountId })
+    order = extractOrders(raw).find((o) => String(o.id ?? o.order_id) === orderId)
+  } catch (err) {
+    // FAIL CLOSED on a lookup failure -- the opposite of tradier_cancel_order's choice, and
+    // deliberately so. Tradier failed OPEN because its check was one narrow question (is THIS
+    // order already filled?) sitting inside an atomic bracket, and the failure mode it was guarding
+    // against was stranding a legitimate cancel of a still-unfilled entry behind a flaky read --
+    // the common case there. Here, a false "allow" on a lookup failure can strip the ONLY
+    // protection a real position has, with no bracket, no atomicity, and nothing else in the system
+    // to notice or recover. Given this arms a real account tomorrow morning, an inconvenienced
+    // retry on a transient failure is the side to be wrong on, not a silently unprotected position.
+    const message = err instanceof Error ? err.message : String(err)
+    return {
+      refuse: true,
+      reason:
+        `Cancel refused: could not look up order ${orderId} to confirm cancelling it is safe (${message}). ` +
+        'Refusing rather than risk stripping a protective stop off a funded position blind -- retry, or check ' +
+        'robinhood_get_orders / robinhood_get_positions manually first.',
+    }
+  }
+
+  if (!order) {
+    // Same fail-closed reasoning as the lookup-failure branch above -- an order this tool cannot
+    // find is one it cannot classify as safe to cancel.
+    return {
+      refuse: true,
+      reason:
+        `Cancel refused: order ${orderId} was not found in the current ${isOption ? 'option' : 'equity'} order ` +
+        'list, so this tool cannot confirm it is not a protective stop on an open position. Retry, or check ' +
+        'robinhood_get_orders / robinhood_get_positions manually first.',
+    }
+  }
+
+  // Robinhood read-back orders carry 'type' ('market'|'limit') and a SEPARATE 'trigger'
+  // ('immediate'|'stop') field -- there is no literal 'stop_market' value on a read-back order the
+  // way there is on the place_*/BrokerOrderSpec request side (confirmed by the 2026-08-06 tools/list
+  // dump's own field docs: "Recover the user-facing order type from type+trigger... market+stop=
+  // stop_market"). stop_price is also checked, defensively, in case trigger is ever omitted -- this
+  // module never builds a stop order without a stop_price, and every stop this file has ever placed
+  // is exactly the kind of order this check exists to protect.
+  const trigger = String(order.trigger ?? '').toLowerCase()
+  const stopPriceRaw = order.stop_price
+  const hasStopPrice = stopPriceRaw !== null && stopPriceRaw !== undefined && String(stopPriceRaw) !== ''
+  const isStopOrder = trigger === 'stop' || hasStopPrice
+  if (!isStopOrder) {
+    // The common, easy, genuinely risk-reducing case this must stay easy for: cancelling a plain
+    // working entry order that has not filled. Nothing is protecting a position yet, so there is
+    // nothing to strip.
+    return { refuse: false }
+  }
+
+  try {
+    if (isOption) {
+      // Option orders carry no OCC-style symbol -- match to a position via option_id (the same
+      // instrument UUID both the order's legs and get_option_positions key on), never via a symbol
+      // string. findOpenPosition's OCC-symbol matching does not apply to this lookup at all.
+      const legs = Array.isArray(order.legs) ? (order.legs as Record<string, unknown>[]) : []
+      const optionId = legs.find((leg) => typeof leg.option_id === 'string')?.option_id as string | undefined
+      if (!optionId) {
+        return {
+          refuse: true,
+          reason:
+            `Cancel refused: order ${orderId} looks like a stop order (trigger=stop / stop_price set) but its ` +
+            'option_id could not be read from the order legs, so this tool cannot confirm whether cancelling it ' +
+            'would leave a position unprotected.',
+        }
+      }
+      const raw = await mcpCall('get_option_positions', { account_number: accountId, nonzero: true })
+      const stillOpen = extractPositions(raw).some((p) => p.option_id === optionId && Number(p.quantity) !== 0)
+      if (stillOpen) {
+        return {
+          refuse: true,
+          reason:
+            `Cancel refused: order ${orderId} is a stop order protecting an OPEN option position ` +
+            `(${order.chain_symbol ?? 'unknown chain'}). Robinhood has no OTOCO -- this stop is the ONLY thing ` +
+            'standing between that position and the open market. Cancelling it would leave a real, funded ' +
+            'position unprotected. Use robinhood_close_position to exit instead; to move the stop, close and ' +
+            're-enter.',
+        }
+      }
+      return { refuse: false }
+    }
+    const symbol = String(order.symbol ?? '')
+    if (!symbol) {
+      return {
+        refuse: true,
+        reason:
+          `Cancel refused: order ${orderId} looks like a stop order (trigger=stop / stop_price set) but had no ` +
+          'symbol, so this tool cannot confirm whether cancelling it would leave a position unprotected.',
+      }
+    }
+    const raw = await mcpCall('get_equity_positions', { account_number: accountId })
+    const stillOpen = extractPositions(raw).some(
+      (p) => String(p.symbol ?? '').toUpperCase() === symbol.toUpperCase() && Number(p.quantity ?? 0) !== 0,
+    )
+    if (stillOpen) {
+      return {
+        refuse: true,
+        reason:
+          `Cancel refused: order ${orderId} is a stop order protecting an OPEN position in ${symbol}. Robinhood ` +
+          'has no OTOCO -- this stop is the ONLY thing standing between that position and the open market. ' +
+          'Cancelling it would leave a real, funded position unprotected. Use robinhood_close_position to exit ' +
+          'instead; to move the stop, close and re-enter.',
+      }
+    }
+    return { refuse: false }
+  } catch (err) {
+    // Same fail-closed reasoning as the top-level lookup failure -- this is a SECOND network call
+    // (the position read), and a failure here leaves the same blind spot.
+    const message = err instanceof Error ? err.message : String(err)
+    return {
+      refuse: true,
+      reason:
+        `Cancel refused: order ${orderId} looks like a stop order, but checking whether it currently protects an ` +
+        `open position failed (${message}). Refusing rather than risk stripping protection off a real position ` +
+        'blind.',
+    }
+  }
+}
+
+// Adjacent finding while implementing the Gap 1 clamp fix below (2026-08-06 code audit):
+// get_equity_positions' real inputSchema (confirmed live 2026-08-06) has NO `nonzero` field and
+// declares `additionalProperties: false` -- only get_option_positions defines `nonzero`. This call
+// used to send `nonzero: true` unconditionally, including on the equity branch, which is exactly
+// the kind of extra field the "Query helpers" section comment above already documents the real
+// server as rejecting (that comment is what the account_number-vs-account_id fix was built from).
+// Left unfixed, this would make robinhood_close_position fail on every real equity position before
+// it ever reached the qty-clamp logic Gap 1 adds below -- so it is fixed here alongside it rather
+// than shipped as a second, silent gap discovered too late to matter.
+async function findOpenPosition(symbol: string, isOption: boolean, accountId: string): Promise<Record<string, unknown> | undefined> {
+  const raw = await mcpCall(
+    isOption ? 'get_option_positions' : 'get_equity_positions',
+    isOption ? { account_number: accountId, nonzero: true } : { account_number: accountId },
+  )
+  const positions = extractPositions(raw)
+  return positions.find((p) => String(p.symbol ?? p.option_symbol ?? '').toUpperCase() === symbol.toUpperCase())
+}
+
+// ── Fill polling ───────────────────────────────────────────────────────────
+// Robinhood has no OTOCO/bracket order class ("Robinhood Financial doesn't currently support
+// bracket orders" -- their own docs), so the entry and its protective stop are two separate
+// broker calls. Polling happens inside the SAME tool call (seconds, not a cron) so the stop can
+// be attached the moment the entry is confirmed filled, rather than leaving a filled position
+// unprotected for an unbounded window between now and some future check-in.
+const FILL_POLL_ATTEMPTS = 6
+const FILL_POLL_DELAY_MS = 500
+const STOP_PLACEMENT_RETRIES = 3
+// 'voided' added 2026-08-06 -- confirmed real terminal-unfilled state for both order types (see
+// OPEN/CLOSED_ORDER_STATUSES' comment above for the full confirmed enum). 'partially_filled_
+// rest_cancelled' (equity-only) is deliberately NOT included here: it means some quantity DID fill
+// before the rest was cancelled, which this function's binary filled/not-filled return shape has no
+// way to represent honestly -- falling through to 'still_pending' after every poll attempt is a
+// disclosed, real gap for that one specific state, not a silent misclassification into either
+// bucket.
+const TERMINAL_UNFILLED_STATUSES = new Set(['rejected', 'canceled', 'cancelled', 'failed', 'expired', 'voided'])
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((res) => setTimeout(res, ms))
+}
+
+async function pollUntilFilled(
+  orderId: string,
+  isOption: boolean,
+  accountId: string,
+): Promise<{ filled: boolean; terminal: boolean; status: string; fillPrice?: number }> {
+  for (let attempt = 0; attempt < FILL_POLL_ATTEMPTS; attempt++) {
+    const raw = await mcpCall(isOption ? 'get_option_orders' : 'get_equity_orders', { account_number: accountId })
+    const orders = extractOrders(raw)
+    const order = orders.find((o) => String(o.id ?? o.order_id) === orderId)
+    const status = String(order?.status ?? order?.state ?? 'unknown').toLowerCase()
+    if (status === 'filled') {
+      const fillPrice = Number(order?.average_price ?? order?.fill_price ?? order?.price)
+      return { filled: true, terminal: true, status, fillPrice: Number.isFinite(fillPrice) ? fillPrice : undefined }
+    }
+    if (TERMINAL_UNFILLED_STATUSES.has(status)) {
+      return { filled: false, terminal: true, status }
+    }
+    if (attempt < FILL_POLL_ATTEMPTS - 1) await sleep(FILL_POLL_DELAY_MS)
+  }
+  return { filled: false, terminal: false, status: 'still_pending' }
+}
+
+// ── Tool schemas (passed to Claude) ─────────────────────────────────────
+
+function ROBINHOOD_TOOLS(): Anthropic.Tool[] {
+  const readOnly: Anthropic.Tool[] = [
+    {
+      name: 'robinhood_get_account',
+      description:
+        'Get the Robinhood account snapshot: equity, cash, buying power, and day P&L. There is exactly one Robinhood ' +
+        'account -- no sandbox, no tiers.',
+      input_schema: { type: 'object' as const, properties: {}, required: [] },
+    },
+    {
+      name: 'robinhood_get_positions',
+      description: 'List all currently open equity and option positions, each tagged with its instrument type.',
+      input_schema: { type: 'object' as const, properties: {}, required: [] },
+    },
+    {
+      name: 'robinhood_get_orders',
+      description:
+        'List recent equity and option orders, each tagged with its instrument type. Use status=open for working ' +
+        'orders, status=closed for filled/canceled/rejected history.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          status: { type: 'string', enum: ['open', 'closed', 'all'], description: 'Order status filter. Defaults to "open".' },
+          limit: { type: 'number', description: 'Max orders to return (default 50).' },
+        },
+        required: [],
+      },
+    },
+  ]
+
+  // Mutating tools only exist in the returned list when ROBINHOOD_TRADING_ENV=live -- there is no
+  // sandbox for them to operate against harmlessly, so "not armed" means they are not offered to
+  // the model at all, not just described differently (contrast with Tradier's mut() helper, which
+  // only changes wording because sandbox is always safe to place into).
+  if (tradingEnv() !== 'live') return readOnly
+
+  const mutating: Anthropic.Tool[] = [
+    {
+      name: 'robinhood_place_order',
+      description:
+        '🔴 REAL MONEY. Open a NEW position (long or short) on the one live Robinhood account. ONLY call this AFTER ' +
+        'the user has explicitly approved the trade -- never on your own initiative. To CLOSE an existing position, ' +
+        'use robinhood_close_position instead.\n\n' +
+        "Robinhood does NOT support bracket/OTOCO orders. Unlike Tradier, the entry and its protective stop are two " +
+        'separate broker calls: this tool submits the entry, polls for the fill in the same call (seconds, not a ' +
+        'cron), and then places a real stop-market order the moment the entry fills. EVERY entry requires ' +
+        'stop_loss_price and take_profit_price. The take-profit is NOT placed at the broker -- Robinhood has no ' +
+        'documented way to rest a second exit order against one position -- and is reported back as a target to ' +
+        'watch and close manually. OPTIONS ARE LONG-ONLY: side="sell" on an OCC symbol is rejected outright. Entries ' +
+        'are blocked 9:30-9:45 AM ET because Robinhood refuses new stop-market orders in that window and a fill then ' +
+        'could not be protected. The tool validates SL/TP direction, checks the tiered dollar-risk cap against live ' +
+        'equity, and checks the concurrent-position cap.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          symbol: { type: 'string', description: 'Ticker for stocks (e.g. "AAPL"), OCC symbol for options (e.g. "AAPL241220C00150000").' },
+          qty: { type: 'number', description: 'Number of shares or contracts.' },
+          side: { type: 'string', enum: ['buy', 'sell'], description: 'buy = open a long position. sell = open a short position (stocks only).' },
+          type: { type: 'string', enum: ['market', 'limit'], description: 'Entry order type. Default "market". Prefer "limit" when spread is wide.' },
+          limit_price: { type: 'number', description: 'Required when type is "limit". The entry price.' },
+          stop_loss_price: {
+            type: 'number',
+            description:
+              'REQUIRED on every entry. Your invalidation level -- placed as a real broker-side stop-market order ' +
+              'once the entry fills. For long entries (buy): must be BELOW entry. For short entries (sell): must be ' +
+              'ABOVE entry. HARD RULE: dollar risk (|entry - stop| x qty x multiplier) must not exceed the tiered ' +
+              'risk cap for current account equity (25% under $1k, 15% to $5k, 8% to $25k, 3% to $100k, 2% above). A ' +
+              'concurrent-position cap also applies. On a market entry, the tool fetches a live quote as a pre-fill ' +
+              'reference price so these checks still run -- the order is rejected outright if no reference price can ' +
+              'be resolved.',
+          },
+          take_profit_price: {
+            type: 'number',
+            description:
+              'REQUIRED on every entry. Your target level. NOT placed at the broker -- reported back for you to ' +
+              'watch and close manually. For long entries: must be ABOVE entry. For short entries: must be BELOW entry.',
+          },
+          rationale: { type: 'string', description: 'One-sentence summary of why this trade was approved.' },
+          confirmation_token: {
+            type: 'string',
+            description:
+              'Leave this out on your first call -- the tool will refuse to place and return a ticket plus a ' +
+              'confirmation code (e.g. LIVE-7F3K9Q). Show that ticket and code to the user verbatim, stop your turn, ' +
+              'and wait. Once the USER types the code back, call this tool again with identical parameters and the ' +
+              'code here. The code is checked against the text the user actually typed -- reading it from your own ' +
+              'tool result or the conversation history will NOT work. Single-use, expires in 10 minutes, and bound ' +
+              'to the exact parameters it was issued for.',
+          },
+        },
+        required: ['symbol', 'qty', 'side', 'stop_loss_price', 'take_profit_price', 'rationale'],
+      },
+    },
+    {
+      name: 'robinhood_cancel_order',
+      description:
+        '🔴 REAL MONEY. Cancel a working (not yet filled) equity or option order by its Robinhood order ID. Refuses ' +
+        'to cancel a stop order that is currently protecting an open position -- Robinhood has no OTOCO, so that ' +
+        'stop is the only thing standing between the position and the open market. Use robinhood_close_position to ' +
+        'exit instead.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          order_id: { type: 'string', description: 'Robinhood order ID.' },
+          instrument: { type: 'string', enum: ['equity', 'option'], description: 'Which order book the order lives in.' },
+        },
+        required: ['order_id', 'instrument'],
+      },
+    },
+    {
+      name: 'robinhood_close_position',
+      description:
+        '🔴 REAL MONEY. Market-close an open position by symbol (or OCC option symbol). Looks up the position to ' +
+        'determine long/short and closes in the correct direction.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          symbol: { type: 'string', description: 'Ticker or OCC option symbol.' },
+          qty: {
+            type: 'number',
+            description:
+              'Optional partial close size. Defaults to the full position. Clamped to the quantity actually held ' +
+              '-- a value larger than the position would otherwise close it and open a new position in the ' +
+              'opposite direction with no stop; the result text says so if this happens.',
+          },
+        },
+        required: ['symbol'],
+      },
+    },
+  ]
+
+  return [...readOnly, ...mutating]
+}
+
+// ── Tool execution ──────────────────────────────────────────────────────
+
+export interface ToolResult {
+  content: string
+  is_error?: boolean
+}
+
+export const ROBINHOOD_TOOL_NAMES: readonly string[] = [
+  'robinhood_get_account',
+  'robinhood_get_positions',
+  'robinhood_get_orders',
+  'robinhood_place_order',
+  'robinhood_cancel_order',
+  'robinhood_close_position',
+]
+
+// Capturing groups added on top of the original validate-only pattern so OCC parsing (below) reuses
+// this single source of truth instead of a second regex -- .test() elsewhere in this file is
+// unaffected by the added groups.
+const OCC_PATTERN = /^([A-Z]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/
+
+interface ParsedOccSymbol {
+  underlying: string
+  expirationDate: string // YYYY-MM-DD
+  optionType: 'call' | 'put'
+  strikePrice: string // e.g. '150.0000' -- get_option_instruments' strike_price is an exact-match string
+}
+
+// OCC strikes are always encoded as a 2-digit century assumption: the 8-digit expiry/strike fields
+// have no century of their own, and every contract this integration could plausibly be asked to
+// resolve expires in the 2000s, so "20" + the 2-digit year is unambiguous for the life of this code.
+function parseOccSymbol(symbol: string): ParsedOccSymbol | undefined {
+  const match = OCC_PATTERN.exec(symbol)
+  if (!match) return undefined
+  const [, underlying, yy, mm, dd, cp, strikeDigits] = match
+  // OCC strike encoding is the strike price x 1000 as an 8-digit integer (e.g. 00150000 -> 150.000,
+  // 00150500 -> 150.500) -- get_option_instruments' own example ('150.0000') uses 4 decimal places.
+  const strikePrice = (Number(strikeDigits) / 1000).toFixed(4)
+  return {
+    underlying,
+    expirationDate: `20${yy}-${mm}-${dd}`,
+    optionType: cp === 'C' ? 'call' : 'put',
+    strikePrice,
+  }
+}
+
+// Verified against a live get_option_instruments response, 2026-08-06 (chain_symbol=AAPL,
+// expiration_dates=2026-09-18, type=call, state=active, tradability=tradable -> 93 real contracts
+// came back): the real shape is `{data: {instruments: [...]}, guide}`, matching the item fields
+// (id, chain_id, chain_symbol, strike_price, trade_value_multiplier, min_ticks, ...) this file's
+// resolveOptionInstrument already assumed. Same wrapper as every other tool in this file.
+function extractOptionInstruments(raw: unknown): Record<string, unknown>[] {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const list = data?.instruments
+  return Array.isArray(list) ? (list as Record<string, unknown>[]) : []
+}
+
+interface ResolvedOptionInstrument {
+  optionId: string
+  underlyingType: string
+  chainSymbol: string
+}
+
+// OCC -> option_id resolution. The integration carries a bare OCC symbol end to end (it is the only
+// representation available for an option at all in the tool inputs this app defines), but
+// place_option_order/review_option_order address a contract exclusively by this instrument UUID --
+// there is no OCC-symbol path anywhere in the real schema. Zero or multiple matches both REJECT
+// rather than guess: placing into the wrong contract is a real-money mistake this integration would
+// have no way to detect after the fact.
+//
+// `cache` is deliberately per-call (created fresh by each caller, e.g. once per placeOrder()
+// invocation), never module-level: an option instrument UUID is stable, but caching it beyond a
+// single logical order buys nothing (the resolution is one cheap read call) and risks a stale UUID
+// silently surviving into an unrelated later order if Robinhood ever reissues/retires an instrument
+// -- an extra lookup is a far cheaper failure mode than a wrong-contract fill.
+async function resolveOptionInstrument(occSymbol: string, cache: Map<string, ResolvedOptionInstrument>): Promise<ResolvedOptionInstrument> {
+  const cached = cache.get(occSymbol)
+  if (cached) return cached
+
+  const parsed = parseOccSymbol(occSymbol)
+  if (!parsed) {
+    throw new Error(`"${occSymbol}" is not a recognizable OCC option symbol (expected e.g. AAPL241220C00150000).`)
+  }
+
+  const raw = await mcpCall('get_option_instruments', {
+    chain_symbol: parsed.underlying,
+    expiration_dates: parsed.expirationDate,
+    strike_price: parsed.strikePrice,
+    type: parsed.optionType,
+    tradability: 'tradable',
+  })
+  const instruments = extractOptionInstruments(raw)
+
+  if (instruments.length === 0) {
+    throw new Error(
+      `No tradable Robinhood option instrument matches ${occSymbol} (chain_symbol=${parsed.underlying}, ` +
+        `expiration=${parsed.expirationDate}, strike=${parsed.strikePrice}, type=${parsed.optionType}) -- refusing ` +
+        'to guess. The order was not placed.',
+    )
+  }
+  if (instruments.length > 1) {
+    throw new Error(
+      `${instruments.length} tradable Robinhood option instruments matched ${occSymbol} -- ambiguous, refusing to ` +
+        'guess which contract to trade. The order was not placed.',
+    )
+  }
+
+  const match = instruments[0]
+  const id = match.id
+  if (typeof id !== 'string' || !id) {
+    throw new Error(`Matched Robinhood option instrument for ${occSymbol} had no usable id: ${JSON.stringify(match)}`)
+  }
+  const resolved: ResolvedOptionInstrument = {
+    optionId: id,
+    underlyingType: typeof match.underlying_type === 'string' ? match.underlying_type : 'equity',
+    chainSymbol: parsed.underlying,
+  }
+  cache.set(occSymbol, resolved)
+  return resolved
+}
+
+export async function executeRobinhoodTool(
+  name: string,
+  input: Record<string, unknown>,
+  // The raw text the human typed this turn -- required by the live-money confirmation gate (see
+  // live-confirm.ts). Optional so callers that genuinely have no user message on hand still
+  // compile; the gate itself fails closed when it is absent.
+  ctx?: { userMessage?: string },
+): Promise<ToolResult> {
+  try {
+    switch (name) {
+      case 'robinhood_get_account': {
+        const { accountId, accountsRaw, portfolioRaw } = await fetchAccountSnapshot()
+        return { content: `${accountLabel(accountId)}\n${JSON.stringify({ account: accountsRaw, portfolio: portfolioRaw }, null, 2)}` }
+      }
+      case 'robinhood_get_positions': {
+        const { accountId, positions } = await fetchAllPositions()
+        return { content: `${accountLabel(accountId)}\n${JSON.stringify(positions, null, 2)}` }
+      }
+      case 'robinhood_get_orders': {
+        const statusFilter = (input.status as string) ?? 'open'
+        const limit = (input.limit as number) ?? 50
+        const { accountId, orders } = await fetchAllOrders()
+        const filtered = filterOrdersByStatus(orders, statusFilter)
+        return { content: `${accountLabel(accountId)}\n${JSON.stringify(filtered.slice(0, limit), null, 2)}` }
+      }
+      case 'robinhood_place_order':
+        return await placeOrder(input, ctx)
+      case 'robinhood_cancel_order': {
+        if (tradingEnv() !== 'live') {
+          return { content: `${accountLabel()}\nRobinhood trading is not enabled (ROBINHOOD_TRADING_ENV is not "live").`, is_error: true }
+        }
+        const orderId = String(input.order_id ?? '')
+        const instrument = String(input.instrument ?? '')
+        if (!orderId) {
+          return { content: `${accountLabel()}\norder_id is required.`, is_error: true }
+        }
+        if (instrument !== 'equity' && instrument !== 'option') {
+          return { content: `${accountLabel()}\nInvalid instrument: "${instrument}". Must be "equity" or "option".`, is_error: true }
+        }
+        // cancel_equity_order/cancel_option_order require account_number (2026-08-06 dump) and
+        // reject a mismatch against the order's owning account -- resolveTradingAccount() (not the
+        // looser resolveAccount()) since this is the same agentic_allowed=true-only path every
+        // other mutating call in this file uses.
+        let cancelAccountId: string
+        try {
+          cancelAccountId = await resolveTradingAccount()
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          return { content: `${accountLabel()}\nCould not cancel ${orderId}: could not resolve the Robinhood trading account: ${message}`, is_error: true }
+        }
+        const guard = await checkCancelSafety(orderId, instrument === 'option', cancelAccountId)
+        if (guard.refuse) {
+          return { content: `${accountLabel(cancelAccountId)}\n${guard.reason}`, is_error: true }
+        }
+        await cancelBrokerOrder(orderId, instrument === 'option', cancelAccountId)
+        return { content: `${accountLabel(cancelAccountId)}\nCanceled order ${orderId}.` }
+      }
+      case 'robinhood_close_position':
+        return await closePosition(input)
+      default:
+        return { content: `Unknown Robinhood tool: ${name}`, is_error: true }
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { content: `${accountLabel()} Robinhood error: ${message}`, is_error: true }
+  }
+}
+
+// ── Order placement (with safety checks) ────────────────────────────────
+
+async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: string }): Promise<ToolResult> {
+  let knownAccountId: string | undefined
+  const respond = (content: string, isError: boolean): ToolResult => ({
+    content: `${accountLabel(knownAccountId)}\n${content}`,
+    is_error: isError,
+  })
+
+  // Robinhood has no sandbox: this is the entire "is trading armed" gate. It is defense in
+  // depth against a stale/cached tool definition reaching this function directly -- the tool
+  // itself is already omitted from ROBINHOOD_TOOLS() whenever this would be true.
+  if (tradingEnv() !== 'live') {
+    return respond(
+      'Robinhood trading is not enabled. Set ROBINHOOD_TRADING_ENV=live (the exact string -- unset, wrong case, or a ' +
+        'typo all stay off) before placing orders.',
+      true,
+    )
+  }
+
+  const symbol = String(input.symbol ?? '').toUpperCase()
+  const qty = Number(input.qty)
+  const side = String(input.side)
+  const type = ((input.type as string) ?? 'market') as string
+  const limitPrice = input.limit_price !== undefined ? Number(input.limit_price) : undefined
+  const stopLossPrice = input.stop_loss_price !== undefined ? Number(input.stop_loss_price) : undefined
+  const takeProfitPrice = input.take_profit_price !== undefined ? Number(input.take_profit_price) : undefined
+  const rationale = (input.rationale as string) ?? 'no rationale'
+
+  // 1. Input validation.
+  if (!symbol) {
+    return respond('symbol is required.', true)
+  }
+  if (!Number.isFinite(qty) || qty <= 0) {
+    return respond(`Invalid qty: ${input.qty}`, true)
+  }
+  if (side !== 'buy' && side !== 'sell') {
+    return respond(`Invalid side: ${side}. Must be "buy" or "sell".`, true)
+  }
+  if (type !== 'market' && type !== 'limit') {
+    return respond(`Invalid type: ${type}. Entries must be "market" or "limit".`, true)
+  }
+  if (type === 'limit' && limitPrice === undefined) {
+    return respond('limit_price is required when type is "limit".', true)
+  }
+
+  const isOption = OCC_PATTERN.test(symbol)
+  const isLong = side === 'buy'
+  const directionLabel = isLong ? 'long' : 'short'
+
+  // Options are long-only: a resting stop-loss on the broker is not a guarantee, and naked short
+  // premium's max loss is unbounded if price gaps through it -- the dollar-risk cap below does
+  // not (and cannot) account for that. Same reasoning as Tradier's identical guard.
+  if (isOption && !isLong) {
+    return respond(
+      `Trade rejected: selling to open a single-leg option (${symbol}) is undefined-risk -- max loss is unbounded if ` +
+        'price gaps through the stop, which the dollar-risk cap below does not account for. This integration only ' +
+        'supports long options (buy) plus long/short stock.',
+      true,
+    )
+  }
+
+  // 2. Stop and target both required on every entry.
+  if (stopLossPrice === undefined) {
+    return respond('Trade rejected: stop_loss_price is required on every entry. Define your invalidation before placing.', true)
+  }
+  if (takeProfitPrice === undefined) {
+    return respond('Trade rejected: take_profit_price is required on every entry. Define your target before placing.', true)
+  }
+
+  // 3. Opening-cross stop-order blackout. Cheap and deterministic -- checked before any network
+  // call, since there is no reason to spend a quote/equity fetch on an order that could not be
+  // protected regardless of how it prices out.
+  if (isInStopRestrictedWindow()) {
+    return respond(
+      'Trade rejected: entries are blocked between 9:30 and 9:45 AM ET. Robinhood refuses new stop-market orders in ' +
+        'this window, and this integration has no way to protect a fill with a stop until one is accepted. Retry ' +
+        'after 9:45 AM ET.',
+      true,
+    )
+  }
+
+  // OCC symbol -> option_id resolution (options only). Resolved once, up front -- BEFORE the
+  // reference-price fetch below, not after -- because get_option_quotes addresses a contract
+  // exclusively by this instrument UUID (confirmed live 2026-08-06: it has no symbol-based lookup
+  // at all, unlike get_equity_quotes), so a market option entry cannot get a reference price without
+  // this resolution happening first. Reused for the pre-trade review AND every broker call this
+  // order flow makes (entry, protective stop, emergency close) via optionIdCache -- Robinhood
+  // addresses options exclusively by this instrument UUID, never by the OCC symbol string this
+  // integration otherwise carries end to end. Also done before the confirmation gate further down
+  // so an unresolvable/ambiguous contract rejects outright without ever issuing a code for an order
+  // that could never be built, matching this function's existing rule that no code is issued for an
+  // order already known to fail.
+  const optionIdCache = new Map<string, ResolvedOptionInstrument>()
+  let optionId: string | undefined
+  let chainSymbol: string | undefined
+  let underlyingType: string | undefined
+  if (isOption) {
+    try {
+      const resolved = await resolveOptionInstrument(symbol, optionIdCache)
+      optionId = resolved.optionId
+      chainSymbol = resolved.chainSymbol
+      underlyingType = resolved.underlyingType
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return respond(`Trade rejected: ${message}`, true)
+    }
+  }
+
+  // 4. Reference-price resolution. A limit entry supplies this directly; a market entry has no
+  // ahead-of-fill price, so a live quote stands in. If no usable price comes back, fail safe
+  // (reject) rather than size/gate the order on a guess -- the same fix Tradier's market-order
+  // path needed after its risk gating was found to be skippable entirely on a market order.
+  let entry: number | undefined
+  const isQuoteReference = limitPrice === undefined
+  if (!isQuoteReference) {
+    entry = limitPrice
+  } else {
+    try {
+      entry = await fetchQuotePrice(isOption ? optionId! : symbol, isOption)
+    } catch {
+      // entry stays undefined -- the fail-safe check right below rejects the order
+    }
+  }
+  if (entry === undefined || !Number.isFinite(entry)) {
+    return respond(
+      `Trade rejected: this is a market entry with no supplied limit_price, and the dollar-risk cap could not be ` +
+        `evaluated without a reference price -- the live quote fetch for ${symbol} failed or returned no usable ` +
+        'price. Retry, or supply a limit_price so the order can be gated on a known price.',
+      true,
+    )
+  }
+  const referenceLabel = isQuoteReference ? 'reference price (quote-derived, not the guaranteed fill)' : 'entry'
+
+  // 5. Direction-aware geometry: long wants SL < entry < TP, short wants TP < entry < SL.
+  if (isLong) {
+    if (stopLossPrice >= entry) {
+      return respond(`Trade rejected: stop_loss_price ($${stopLossPrice}) must be BELOW ${referenceLabel} ($${entry}) for a long.`, true)
+    }
+    if (takeProfitPrice <= entry) {
+      return respond(`Trade rejected: take_profit_price ($${takeProfitPrice}) must be ABOVE ${referenceLabel} ($${entry}) for a long.`, true)
+    }
+  } else {
+    if (stopLossPrice <= entry) {
+      return respond(`Trade rejected: stop_loss_price ($${stopLossPrice}) must be ABOVE ${referenceLabel} ($${entry}) for a short.`, true)
+    }
+    if (takeProfitPrice >= entry) {
+      return respond(`Trade rejected: take_profit_price ($${takeProfitPrice}) must be BELOW ${referenceLabel} ($${entry}) for a short.`, true)
+    }
+  }
+
+  let accountId: string
+  try {
+    accountId = await resolveTradingAccount()
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return respond(`Trade rejected: could not resolve the Robinhood trading account: ${message}`, true)
+  }
+  knownAccountId = accountId
+
+  // 6. Tiered dollar-risk cap, measured against CURRENT live equity. Unlike Tradier's balances
+  // lookup -- which fails OPEN because Tradier's own order-preview call is still a backstop --
+  // Robinhood's MCP surface has no documented equivalent server-side check to fall back on, so a
+  // failed equity read fails CLOSED here.
+  let equity: number
+  try {
+    const portfolioRaw = await mcpCall('get_portfolio', { account_number: accountId })
+    equity = equityFromPortfolio(portfolioRaw)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return respond(`Trade rejected: could not resolve account equity to evaluate the risk cap: ${message}`, true)
+  }
+
+  const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
+  const stopMultiplier = isOption ? 100 : 1
+  const stopDistance = Math.abs(entry - stopLossPrice)
+  const dollarRisk = stopDistance * qty * stopMultiplier
+  const maxRisk = equity * (riskPct / 100)
+  if (dollarRisk > maxRisk) {
+    return respond(
+      `Trade rejected: dollar risk on this ${directionLabel} ${isOption ? 'option' : 'stock'} entry is ` +
+        `$${dollarRisk.toFixed(2)} (${((dollarRisk / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), ` +
+        `exceeds the ${riskPct}% cap for tier ${tierLabel}. Lower qty or tighten the stop. Suggested max qty at this ` +
+        `stop = ${Math.floor(maxRisk / Math.max(0.01, stopDistance * stopMultiplier))}.`,
+      true,
+    )
+  }
+
+  // 7. Concurrent-position cap. Falls through on a lookup failure -- same convention as
+  // Tradier's: the risk cap above is the primary gate, and a positions/orders read failing
+  // should not block an otherwise-valid, already-risk-gated order.
+  let concurrentNow = 0
+  try {
+    concurrentNow = await fetchConcurrentPositionCount(accountId)
+  } catch {
+    // fall through
+  }
+  if (concurrentNow + 1 > maxConcurrent) {
+    return respond(
+      `Trade rejected: would create ${concurrentNow + 1} concurrent positions, exceeds cap of ${maxConcurrent} for ` +
+        `tier ${tierLabel} ($${equity.toFixed(2)} equity). Close an existing position before opening a new one, or ` +
+        'wait for a pending entry to fill or cancel.',
+      true,
+    )
+  }
+
+  // ── 8. Live-money confirmation gate ────────────────────────────────────
+  // Every call that reaches this point is real money -- Robinhood has no sandbox to skip this
+  // for. Placed after every risk/geometry/concurrency check above and before the broker call
+  // below, same ordering rationale as Tradier's: no code is ever issued for an order that would
+  // have been rejected anyway, and the caps above re-run fresh on redemption.
+  const orderParams: OrderParams = {
+    account: accountId,
+    symbol,
+    qty,
+    side,
+    type,
+    limit_price: limitPrice,
+    stop_loss_price: stopLossPrice,
+    take_profit_price: takeProfitPrice,
+  }
+
+  if (!liveStorageReady()) {
+    return respond(
+      'Trade rejected: live confirmation requires durable storage, and REDIS_URL is not configured. Confirmation ' +
+        'codes are issued in one request and redeemed in the next, so without Redis the code would be lost between ' +
+        'them and this order could never complete. Set REDIS_URL before enabling ROBINHOOD_TRADING_ENV=live.',
+      true,
+    )
+  }
+
+  const ticketArgs = {
+    account: `Robinhood LIVE (····${accountId.slice(-4)})`,
+    symbol,
+    side,
+    type,
+    qty,
+    limitPrice,
+    entryPriceEstimate: isQuoteReference ? entry : undefined,
+    stopLossPrice,
+    takeProfitPrice,
+    dollarRisk,
+    riskPctOfEquity: (dollarRisk / equity) * 100,
+    riskTierCapPct: riskPct,
+    estimatedCost: entry * qty * (isOption ? 100 : 1),
+  }
+
+  const suppliedToken = input.confirmation_token === undefined ? undefined : String(input.confirmation_token)
+
+  if (!suppliedToken) {
+    const issued = await issueToken({ params: orderParams, ticketText: renderTicket({ ...ticketArgs, token: 'PENDING' }) })
+    return respond(renderTicket({ ...ticketArgs, token: issued.token }), true)
+  }
+
+  const verdict = await verifyToken({ token: suppliedToken, params: orderParams, userMessage: ctx?.userMessage })
+  if (!verdict.ok) {
+    // Every failure path re-issues a fresh code for the CURRENT parameters, so the user always
+    // has something valid to type rather than having to restart the flow. The dead code is
+    // referred to, never printed -- printing it would put a dead code earlier in the response
+    // than the live one, so anything scanning for the first LIVE-XXXXXX would find the stale one.
+    const reissued = await issueToken({ params: orderParams, ticketText: renderTicket({ ...ticketArgs, token: 'PENDING' }) })
+    const explanation: Record<string, string> = {
+      unknown: 'The previous code was not one this server issued.',
+      expired: 'The previous code had expired -- codes last 10 minutes.',
+      consumed: 'The previous code was already used. Each code places exactly one order.',
+      param_mismatch:
+        'The previous code was issued for a DIFFERENT ticket. A code is bound to the exact parameters it was shown ' +
+        'for and cannot be reused for a different quantity, symbol, or price. The ticket above reflects what you ' +
+        'just asked for -- check it is what you meant.',
+      not_in_user_message:
+        "The previous code was valid, but the user's most recent message does not contain it. A confirmation code " +
+        'only counts when the USER types it. Reading it out of a tool result, your own earlier message, or the ' +
+        'conversation history does not count and never will.',
+    }
+    return respond(
+      `${renderTicket({ ...ticketArgs, token: reissued.token })}\n\n── why the previous attempt did not place ──\n` +
+        `${explanation[verdict.reason]}\nAny earlier code is now dead. Show the user the code at the top of this message.`,
+      true,
+    )
+  }
+
+  // Consume BEFORE the broker call -- never after. If the process dies mid-flight the code is
+  // already dead, so a retry cannot replay it into a second real order.
+  await consumeToken(suppliedToken)
+
+  // ── 9. Broker-side pre-trade review ─────────────────────────────────────
+  // Placed AFTER consumeToken, not just after verifyToken, for the same reason token consumption
+  // sits before submitBrokerOrder below: this is itself a network round-trip to the broker, and a
+  // process dying mid-review should not leave a still-valid code lying around to be replayed. The
+  // trade-off is explicit and intentional: a review that blocks here has already burned the code
+  // the user typed -- the same way a stop-placement failure further down doesn't get to "un-burn"
+  // one either. See reviewEntryOrder's own comment for what counts as a block vs. a warning here.
+  const entrySpec: BrokerOrderSpec = {
+    symbol,
+    isOption,
+    quantity: qty,
+    side: side as 'buy' | 'sell',
+    orderType: type as 'market' | 'limit',
+    limitPrice,
+    optionId,
+    chainSymbol,
+    underlyingType,
+    positionEffect: 'open',
+  }
+  const review = await reviewEntryOrder(entrySpec, accountId)
+  if (review.status === 'blocked') {
+    return respond(
+      `Trade rejected by Robinhood's own pre-trade review (${isOption ? 'review_option_order' : 'review_equity_order'}): ` +
+        `${review.reason}\n\nThis ran after your confirmation code was verified and consumed, so that code is now ` +
+        'burned -- fix the issue and ask for a fresh ticket to retry. No order was placed.',
+      true,
+    )
+  }
+  const reviewNote =
+    review.status === 'warned'
+      ? `\n\n⚠️ Robinhood's pre-trade review flagged this order: ${review.reason}`
+      : review.status === 'inconclusive'
+        ? `\n\n⚠️ Robinhood's pre-trade review could not be completed (${review.reason}) -- proceeding without it. A ` +
+          'review that fails to run is not the same as the broker rejecting the order, so this is not treated as a block.'
+        : ''
+
+  // ── 10. Placement + exit strategy ───────────────────────────────────────
+  // Robinhood has no bracket/OTOCO order class ("Robinhood Financial doesn't currently support
+  // bracket orders" -- their own docs), so the entry and its protective stop are two separate
+  // broker calls, submitted back-to-back inside this same request. Each logical order (entry, then
+  // separately the stop) gets its own fresh ref_id -- generated once and, for the stop, reused
+  // across every retry of THAT SAME order below -- per place_equity_order/place_option_order's own
+  // idempotency guidance: "generate once per logical order and re-send on retry."
+  const entryRefId = randomUUID()
+  const entryResult = await submitBrokerOrder(entrySpec, accountId, entryRefId)
+
+  const fillResult = await pollUntilFilled(entryResult.orderId, isOption, accountId)
+
+  if (!fillResult.filled) {
+    if (fillResult.terminal) {
+      return respond(
+        `Entry order ${entryResult.orderId} ended as "${fillResult.status}" -- not filled. Nothing to protect; the ` +
+          `trade did not execute.${reviewNote}`,
+        true,
+      )
+    }
+    // Not filled, but not dead either -- there is no naked exposure to protect yet. This
+    // integration does not run a background worker to attach a stop automatically if the order
+    // fills after this call returns, which is a real, disclosed limitation (unlike Tradier's
+    // atomic OTOCO, nothing here watches an order across requests).
+    return respond(
+      `Entry order ${entryResult.orderId} submitted, still "${fillResult.status}" after ${FILL_POLL_ATTEMPTS} checks -- ` +
+        'not yet filled. No protective stop is needed until it fills. Re-check with robinhood_get_orders and attach ' +
+        `a stop by hand if it fills later. Take-profit target $${takeProfitPrice} is informational only.${reviewNote}`,
+      false,
+    )
+  }
+
+  const exitSide: 'buy' | 'sell' = isLong ? 'sell' : 'buy'
+  // Best-known "current price" at the moment the stop is about to be submitted, used only to
+  // enforce the sell-side stop_market-below-current-price constraint inside the builders -- the
+  // actual fill price is fresher than the pre-fill entry estimate the earlier geometry check used.
+  const currentPriceHint = fillResult.fillPrice ?? entry
+  // ONE ref_id for this logical order, reused across every retry below -- a retry after an
+  // ambiguous timeout must re-send the same key, not mint a new "logical order" that could place a
+  // second real stop.
+  const stopRefId = randomUUID()
+  let stopOrderId: string | undefined
+  let lastStopError = 'unknown error'
+  for (let attempt = 1; attempt <= STOP_PLACEMENT_RETRIES; attempt++) {
+    try {
+      const stopResult = await submitBrokerOrder(
+        {
+          symbol,
+          isOption,
+          quantity: qty,
+          side: exitSide,
+          orderType: 'stop',
+          stopPrice: stopLossPrice,
+          optionId,
+          chainSymbol,
+          underlyingType,
+          positionEffect: 'close',
+          currentPriceHint,
+        },
+        accountId,
+        stopRefId,
+      )
+      stopOrderId = stopResult.orderId
+      break
+    } catch (err) {
+      lastStopError = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  if (!stopOrderId) {
+    // Robinhood has no atomic bracket, and the entry is ALREADY filled by this point -- "reject"
+    // is no longer an available move the way it is earlier in this function. The only safe
+    // response to a stop that will not attach is to flatten the position immediately rather than
+    // leave a real, filled position with no invalidation level resting anywhere. This is the
+    // successor to Tradier's reject-without-both-exits rule, adapted for a broker where the
+    // entry cannot be undone after the fact.
+    try {
+      await submitBrokerOrder(
+        { symbol, isOption, quantity: qty, side: exitSide, orderType: 'market', optionId, chainSymbol, underlyingType, positionEffect: 'close' },
+        accountId,
+        randomUUID(),
+      )
+      return respond(
+        `STOP PLACEMENT FAILED after ${STOP_PLACEMENT_RETRIES} attempts (${lastStopError}). Entry ${entryResult.orderId} ` +
+          `FILLED ${directionLabel} ${qty}x ${symbol} with NO protective stop, so the position was immediately closed ` +
+          'at market instead of being left naked. This trade did not execute as intended -- check the fill and close ' +
+          'prices.',
+        true,
+      )
+    } catch (closeErr) {
+      const closeMessage = closeErr instanceof Error ? closeErr.message : String(closeErr)
+      return respond(
+        `MANUAL INTERVENTION REQUIRED. Entry ${entryResult.orderId} FILLED ${directionLabel} ${qty}x ${symbol} with NO ` +
+          `stop (${STOP_PLACEMENT_RETRIES} attempts failed, last error: ${lastStopError}), and the emergency ` +
+          `market-close ALSO failed (${closeMessage}). The position is open and UNPROTECTED. Close it manually in ` +
+          'the Robinhood app right now.',
+        true,
+      )
+    }
+  }
+
+  return respond(
+    `Entry filled: ${directionLabel} ${qty}x ${symbol} (order ${entryResult.orderId}` +
+      `${fillResult.fillPrice !== undefined ? `, fill ~$${fillResult.fillPrice}` : ''}). Protective stop placed at ` +
+      `$${stopLossPrice} (order ${stopOrderId}). Take-profit target $${takeProfitPrice} is NOT resting at the broker ` +
+      '-- Robinhood has no documented way to attach a second exit order -- watch price action and close manually ' +
+      `(robinhood_close_position) if it reaches target. Rationale: ${rationale}${reviewNote}`,
+    false,
+  )
+}
+
+async function closePosition(input: Record<string, unknown>): Promise<ToolResult> {
+  if (tradingEnv() !== 'live') {
+    return { content: `${accountLabel()}\nRobinhood trading is not enabled (ROBINHOOD_TRADING_ENV is not "live").`, is_error: true }
+  }
+  const symbol = String(input.symbol ?? '').toUpperCase()
+  if (!symbol) {
+    return { content: `${accountLabel()}\nsymbol is required.`, is_error: true }
+  }
+  const isOption = OCC_PATTERN.test(symbol)
+
+  // Unlike the old resolveAccount()-based lookup this replaced -- which failed soft (label only)
+  // because accountId was previously used for display alone -- account_number is now a REQUIRED
+  // field on the real place_equity_order/place_option_order payload, so a resolution failure here
+  // must reject the close outright rather than proceed with an unknown account.
+  let accountId: string
+  try {
+    accountId = await resolveTradingAccount()
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { content: `${accountLabel()}\nCould not close ${symbol}: could not resolve the Robinhood trading account: ${message}`, is_error: true }
+  }
+
+  const position = await findOpenPosition(symbol, isOption, accountId)
+  if (!position) {
+    return { content: `${accountLabel(accountId)}\nNo open position found for ${symbol}.`, is_error: true }
+  }
+
+  const positionQty = Number(position.quantity ?? position.quantity_available ?? 0)
+  // 'type' (confirmed live on get_equity_positions/get_option_positions, 2026-08-06) is checked
+  // ahead of the sign of quantity: equity positions document negative quantity for a short, but
+  // option positions' own outputSchema only documents quantity as "net contracts held" with no
+  // stated sign convention for a short -- 'type' ('long'/'short' on both) is the one field both
+  // schemas define unambiguously, so it is the primary signal here rather than an assumption this
+  // session had no live short position to verify either way.
+  const isShort = position.type === 'short' || positionQty < 0
+  const heldQty = Math.abs(positionQty)
+  if (!Number.isFinite(heldQty) || heldQty <= 0) {
+    return { content: `${accountLabel(accountId)}\nNo open position found for ${symbol} (recorded quantity is zero).`, is_error: true }
+  }
+
+  // ── Gap 1 fix (2026-08-06 code audit) ───────────────────────────────────
+  // A caller-supplied qty larger than the position actually held used to be sent to the broker raw
+  // (`input.qty ?? Math.abs(positionQty)`). "Close" only reduces risk if the quantity sold (or
+  // bought-to-cover) is capped at what is actually held: selling 100 shares against a 10-share long
+  // does not close 10 and stop there, it closes the 10 and OPENS A NEW 90-SHARE SHORT -- with no
+  // confirmation code (this tool is deliberately ungated on the premise that closing only reduces
+  // risk) and no protective stop (nothing downstream of this function ever attaches one to a close
+  // order). That premise is false the instant qty exceeds the held size.
+  //
+  // Chose CLAMP over REJECT: the caller's intent here is unambiguous -- "get me out of this
+  // position" -- even when the number itself is wrong (a stale UI value, a fat-fingered qty, a
+  // miscomputed partial-close size). Rejecting outright would turn every one of those honest
+  // mistakes into a retry loop for someone who is, in every case that matters, trying to reduce
+  // risk -- exactly the class of request this tool exists to make easy. But the mismatch is never
+  // swallowed silently: requestedQty is preserved and surfaced loudly in the result text below (see
+  // clampNote), so both the caller and the audit trail see that a smaller, safe number was actually
+  // submitted than what was asked for.
+  let requestedQty: number | undefined
+  if (input.qty !== undefined) {
+    const parsed = Number(input.qty)
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return { content: `${accountLabel(accountId)}\nInvalid qty: ${input.qty}. Must be a positive number.`, is_error: true }
+    }
+    requestedQty = parsed
+  }
+  const closeQty = requestedQty === undefined ? heldQty : Math.min(requestedQty, heldQty)
+  const wasClamped = requestedQty !== undefined && requestedQty > heldQty
+  const side: 'buy' | 'sell' = isShort ? 'buy' : 'sell'
+
+  // Fresh, call-scoped cache -- see resolveOptionInstrument's own comment on why this is never
+  // persisted beyond a single logical order.
+  let optionId: string | undefined
+  let chainSymbol: string | undefined
+  let underlyingType: string | undefined
+  if (isOption) {
+    try {
+      const resolved = await resolveOptionInstrument(symbol, new Map<string, ResolvedOptionInstrument>())
+      optionId = resolved.optionId
+      chainSymbol = resolved.chainSymbol
+      underlyingType = resolved.underlyingType
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { content: `${accountLabel(accountId)}\nCould not close ${symbol}: ${message}`, is_error: true }
+    }
+  }
+
+  // Confirmed (part of the Gap 1 audit): the option path cannot sidestep the clamp above via a
+  // different quantity field. submitBrokerOrder passes this SAME closeQty as `spec.quantity` for
+  // both branches, and buildOptionOrderArgs's payload has exactly one quantity-shaped field
+  // (`quantity: String(spec.quantity)`) -- there is no separate contracts/shares/amount field an
+  // option close order could use instead.
+  const { orderId } = await submitBrokerOrder(
+    { symbol, isOption, quantity: closeQty, side, orderType: 'market', optionId, chainSymbol, underlyingType, positionEffect: 'close' },
+    accountId,
+    randomUUID(),
+  )
+  const clampNote = wasClamped
+    ? `\n⚠️ Requested qty ${requestedQty} exceeded the ${heldQty} actually held -- clamped to ${closeQty}. Selling/buying ` +
+      'more than the position size would have closed the position and opened a NEW one in the opposite direction ' +
+      'with no stop. (2026-08-06 audit finding.)'
+    : ''
+  return { content: `${accountLabel(accountId)}\nClosing ${closeQty}x ${symbol} (${side}) at market. Order ${orderId}.${clampNote}` }
+}
+
+// ── Per-agent tool gating ──────────────────────────────────────────────
+
+const ROBINHOOD_AGENTS = new Set(['options-trader'])
+
+export function getRobinhoodTools(agentId: string): Anthropic.Tool[] | undefined {
+  if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
+  if (!hasRobinhoodCreds()) return undefined
+  return ROBINHOOD_TOOLS()
+}
+
+// ── MCP connector market data (read-only research surface) ──────────────────────────────────
+// Robinhood has no REST API of its own -- its ENTIRE surface, including market data, is the MCP
+// server at MCP_URL. Removing Tradier cost the options-trader a Greeks-bearing option chain and
+// an expirations lookup with no replacement; rather than hand-writing wrapper tools for another
+// broker's read surface, Anthropic's MCP connector can expose a subset of Robinhood's own MCP
+// tools directly to the model, with no wrapper code, via `mcp_servers` + a `mcp_toolset` entry.
+//
+// The allowlist below is the safety-critical part, and it is an ALLOWLIST, never a denylist:
+// `default_config.enabled: false` turns every tool on this server off by default, and `configs`
+// turns back on only the ones named here. The reason this has to be an allowlist and not a
+// heuristic ("anything not named place_/cancel_/create_*") is `exercise_option`: exercising a long
+// option converts it into a stock position, can demand real capital (buying 100 shares at strike),
+// and is irrevocable once its state moves past `queued` -- and its name matches none of the
+// mutating-tool naming patterns a denylist would key off. A denylist built by pattern would let it
+// through silently; an allowlist forces every tool's inclusion to be a deliberate decision. See the
+// ROBINHOOD_MCP_ALLOWLIST regression test for the pinned assertion that it never sneaks back in.
+//
+// Verified against a live `tools/list` dump captured 2026-08-06 (53 tools total). Excluded,
+// deliberately, beyond the 16 mutating tools + exercise_option (17 total):
+//   - Account/position/order reads (get_accounts, get_portfolio, get_equity_positions,
+//     get_option_positions, get_equity_orders, get_option_orders, get_realized_pnl,
+//     get_pnl_trade_history, get_equity_tax_lots) -- robinhood_get_account/get_positions/get_orders
+//     above already cover this ground with the live-money result prefix; duplicating it through the
+//     connector would give the model two ways to ask the same question with different labeling.
+//   - Watchlist reads (get_watchlists, get_watchlist_items, get_popular_watchlists,
+//     get_option_watchlist) -- not needed for analysis, and sit adjacent to their mutating siblings
+//     (add/remove/create/follow/unfollow_watchlist).
+//   - review_equity_order / review_option_order -- used internally by placeOrder's pre-trade
+//     review (see reviewEntryOrder above), never exposed to the model directly.
+//   - get_option_level_upgrade_info -- NOT called out in the original brief for this integration;
+//     found while auditing the dump. It returns an account-upgrade URL (options-level enrollment),
+//     not market data, so it is excluded on the same "account/config, not research" basis as the
+//     account reads above. Flagged here as a discovered discrepancy against the brief, not a
+//     silent addition or omission.
+export const ROBINHOOD_MCP_ALLOWLIST = [
+  'get_equity_quotes',
+  'get_equity_historicals',
+  'get_equity_fundamentals',
+  'get_equity_price_book',
+  'get_equity_technical_indicators',
+  'get_equity_tradability',
+  'get_financials',
+  'get_earnings_calendar',
+  'get_earnings_results',
+  'get_index_quotes',
+  'get_index_historicals',
+  'get_indexes',
+  'get_option_chains',
+  'get_option_quotes',
+  'get_option_historicals',
+  'get_option_instruments',
+  'get_scans',
+  'get_scanner_filter_specs',
+  'run_scan',
+  'search',
+] as const
+
+export const ROBINHOOD_MCP_SERVER_NAME = 'robinhood'
+
+// Same gating as getRobinhoodTools above (options-trader + a refresh token present) -- this is a
+// read-only research surface, so unlike the wrapper's mutating tools it does NOT additionally
+// require ROBINHOOD_TRADING_ENV=live. Sync: building the toolset config needs no network call, only
+// the live access token (fetched separately by getRobinhoodMcpServer below) does.
+export function getRobinhoodMcpToolset(agentId: string): Anthropic.Beta.BetaMCPToolset | undefined {
+  if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
+  if (!hasRobinhoodCreds()) return undefined
+  const configs: Record<string, { enabled: boolean }> = {}
+  for (const name of ROBINHOOD_MCP_ALLOWLIST) configs[name] = { enabled: true }
+  return {
+    type: 'mcp_toolset',
+    mcp_server_name: ROBINHOOD_MCP_SERVER_NAME,
+    default_config: { enabled: false },
+    configs,
+  }
+}
+
+// The MCP connector authenticates with a bearer token on the server definition itself (unlike
+// native tool calls, which this file authenticates per-request via mcpCall's own retry-on-401
+// logic) -- so building this requires actually fetching a live access token, which is why this
+// function is async and its only caller (runAgentLoop in claude.ts) must be too.
+//
+// Fails soft (undefined) on any provisioning problem -- no creds, wrong agent, or the OAuth fetch
+// itself failing -- rather than throwing. This is read-only market data, not a trading action: the
+// wrapper tools (robinhood_get_account etc.) degrade the same way when creds are absent, and a
+// bad token here should silently drop the market-data toolset for this request, not break the
+// entire chat turn (the beta call still has the GitHub MCP server and every native tool to run
+// without it).
+export async function getRobinhoodMcpServer(agentId: string): Promise<Anthropic.Beta.BetaRequestMCPServerURLDefinition | undefined> {
+  if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
+  if (!hasRobinhoodCreds()) return undefined
+  let token: string
+  try {
+    token = await getAccessToken()
+  } catch {
+    return undefined
+  }
+  return {
+    type: 'url',
+    url: MCP_URL,
+    name: ROBINHOOD_MCP_SERVER_NAME,
+    authorization_token: token,
+  }
+}

@@ -217,10 +217,18 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
       'Never call on your own initiative — propose the trade in plain text first and wait for confirmation. ' +
       'To CLOSE an existing position, use alpaca_close_position instead.\n\n' +
       'EVERY entry requires a stop_loss_price and a take_profit_price — regardless of instrument (stock, option) or direction ' +
-      '(buy = long, sell = short). The same vocabulary applies to all: "stop loss" is your invalidation, "take profit" is your target.\n\n' +
+      '(buy = long, sell = short). The same vocabulary applies to all: "stop loss" is your invalidation, "take profit" is your target. ' +
+      'The one exception is type "trailing_stop" (see below), which is its own stop and has no fixed target.\n\n' +
       'STOCKS: the tool submits a single bracket order (entry + stop loss + take profit). When either exit fires, the other auto-cancels (OCO).\n' +
       'OPTIONS (OCC symbol): Alpaca does not support bracket orders on options. The stop_loss_price and take_profit_price are still REQUIRED — ' +
-      'they are recorded in the order rationale and tracked in conversation. Manage exits via alpaca_close_position or follow-up orders.',
+      'they are recorded in the order rationale and tracked in conversation. Manage exits via alpaca_close_position or follow-up orders.\n\n' +
+      'TRAILING STOP (stocks only, an ADDITIONAL type alongside bracket — bracket stays the default): set type "trailing_stop" plus exactly ' +
+      'one of trail_percent / trail_price. There is no fixed stop_loss_price or take_profit_price — the trail itself is the stop, and it has no ' +
+      'target by construction. Dollar risk is still gated: the tool derives an effective stop distance from the trail amount against a live ' +
+      'reference price and applies the same tiered risk cap and concurrent-position cap as every other entry. Not available for options.\n\n' +
+      'MARKET orders (no limit_price, no stop_price) have no ahead-of-fill price either: the tool fetches a live quote as a pre-fill reference ' +
+      'price so the same geometry check, tiered risk cap, and concurrent-position cap still run — the order is rejected outright if no usable ' +
+      'reference price can be resolved, rather than placed ungated.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -234,8 +242,11 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         },
         type: {
           type: 'string',
-          enum: ['market', 'limit', 'stop', 'stop_limit'],
-          description: 'Order type. Default "market". Prefer "limit" when spread is wide.',
+          enum: ['market', 'limit', 'stop', 'stop_limit', 'trailing_stop'],
+          description:
+            'Order type. Default "market". Prefer "limit" when spread is wide. "trailing_stop" (stocks only) is an ADDITIONAL type ' +
+            'alongside the bracket order — it trails a moving stop behind the high-water mark instead of a fixed stop/target pair; ' +
+            'set exactly one of trail_percent / trail_price when using it.',
         },
         time_in_force: {
           type: 'string',
@@ -244,19 +255,34 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
         },
         limit_price: { type: 'number', description: 'Required for limit / stop_limit orders.' },
         stop_price: { type: 'number', description: 'Required for stop / stop_limit orders.' },
+        trail_percent: {
+          type: 'number',
+          description:
+            'For type "trailing_stop" ONLY (stocks only, not options). Trail distance as a percent of price — e.g. 5 means the stop trails ' +
+            '5% behind the high-water mark for a long (or low-water mark for a short). Set EXACTLY ONE of trail_percent / trail_price, never both.',
+        },
+        trail_price: {
+          type: 'number',
+          description:
+            'For type "trailing_stop" ONLY (stocks only, not options). Trail distance as a fixed dollar amount — e.g. 2.50. ' +
+            'Set EXACTLY ONE of trail_percent / trail_price, never both.',
+        },
         stop_loss_price: {
           type: 'number',
           description:
-            'REQUIRED on every entry. Your invalidation level. ' +
+            'REQUIRED on every entry EXCEPT type "trailing_stop" — a trailing stop IS the stop, so no separate fixed invalidation level ' +
+            'is set here. Your invalidation level. ' +
             'For long entries (buy): must be BELOW entry. For short entries (sell): must be ABOVE entry. ' +
             'HARD RULE: dollar risk — |entry − stop| × qty × multiplier — must not exceed the tiered risk cap for the current account equity ' +
             '(25% under $1k, 15% to $5k, 8% to $25k, 3% to $100k, 2% above). Smaller accounts compound aggressively; larger accounts preserve. ' +
-            'A concurrent-position cap also applies (3 under $5k, 2 to $100k, 1 above) — higher tiers consolidate; the tool rejects entries that exceed it.',
+            'A concurrent-position cap also applies (3 under $5k, 2 to $100k, 1 above) — higher tiers consolidate; the tool rejects entries that exceed it. ' +
+            'For "trailing_stop", this same dollar-risk cap is derived from trail_percent/trail_price against a live reference price instead.',
         },
         take_profit_price: {
           type: 'number',
           description:
-            'REQUIRED on every entry. Your target level. ' +
+            'REQUIRED on every entry EXCEPT type "trailing_stop" — a trailing stop has no fixed target by construction; the trail defines the exit. ' +
+            'Your target level. ' +
             'For long entries (buy): must be ABOVE entry. For short entries (sell): must be BELOW entry. ' +
             'TARGET (not enforced): aim for ~+20% from entry.',
         },
@@ -374,6 +400,24 @@ export async function executeAlpacaTool(
 
 const OCC_PATTERN = /^[A-Z]+\d{6}[CP]\d{8}$/
 
+// Best-effort last-quote fetch. Shared by two callers: the trailing-stop risk gate below (needs a
+// reference price to turn a trail_percent/trail_price into a stop distance it can size against)
+// and the notional readout near the end of placeOrder (cosmetic — a failure there just means the
+// estimated-notional line reads $0.00). Returns undefined on any failure; callers decide whether
+// that's fatal.
+async function fetchReferencePrice(symbol: string, isOption: boolean): Promise<number | undefined> {
+  try {
+    const quoteEndpoint = isOption
+      ? `/v1beta1/options/snapshots/${encodeURIComponent(symbol.slice(0, symbol.search(/\d/)))}`
+      : `/v2/stocks/${encodeURIComponent(symbol)}/quotes/latest`
+    const quote = (await alpacaFetch(DATA_BASE, quoteEndpoint)) as Record<string, unknown>
+    const q = (quote.quote as Record<string, unknown>) ?? {}
+    return (q.ap as number) ?? (q.bp as number) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function placeOrder(input: Record<string, unknown>, account: AccountId = 'advanced'): Promise<ToolResult> {
   const symbol = String(input.symbol).toUpperCase()
   const qty = Number(input.qty)
@@ -384,6 +428,8 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
   const stopPrice = input.stop_price !== undefined ? Number(input.stop_price) : undefined
   const stopLossPrice = input.stop_loss_price !== undefined ? Number(input.stop_loss_price) : undefined
   const takeProfitPrice = input.take_profit_price !== undefined ? Number(input.take_profit_price) : undefined
+  const trailPercent = input.trail_percent !== undefined ? Number(input.trail_percent) : undefined
+  const trailPrice = input.trail_price !== undefined ? Number(input.trail_price) : undefined
   const rationale = (input.rationale as string) ?? 'no rationale'
 
   if (!Number.isFinite(qty) || qty <= 0) {
@@ -396,34 +442,128 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
   const isOption = OCC_PATTERN.test(symbol)
   const isLong = side === 'buy'   // every place_order is an entry: buy = open long, sell = open short
   const directionLabel = isLong ? 'long' : 'short'
+  const isTrailingStop = type === 'trailing_stop'
 
-  // Universal risk-management: every entry requires SL + TP, validated for direction, capped at 2% account risk.
-  if (stopLossPrice === undefined) {
+  // Trailing stop is a stock-only order type on Alpaca, and there's no bracket-style exit concept
+  // to fall back to for options anyway (Alpaca doesn't support brackets on options either). Reject
+  // up front instead of letting it fail opaquely at the broker.
+  if (isTrailingStop && isOption) {
+    return {
+      content:
+        `Trade rejected: type "trailing_stop" is stocks-only. ${symbol} is an option (OCC symbol) — ` +
+        `use a bracket entry (the default) or manage exits manually via alpaca_close_position.`,
+      is_error: true,
+    }
+  }
+  if (isTrailingStop) {
+    const hasTrailPercent = trailPercent !== undefined
+    const hasTrailPrice = trailPrice !== undefined
+    if (hasTrailPercent === hasTrailPrice) {
+      return {
+        content:
+          `Trade rejected: type "trailing_stop" requires EXACTLY ONE of trail_percent or trail_price ` +
+          `(got ${hasTrailPercent && hasTrailPrice ? 'both' : 'neither'}).`,
+        is_error: true,
+      }
+    }
+  }
+
+  // Universal risk-management: every entry requires SL + TP, validated for direction, capped at
+  // the tiered account risk — EXCEPT type "trailing_stop", which IS its own stop (no separate
+  // fixed invalidation level to also require) and has no fixed target by construction (the trail
+  // defines the exit). Every other order type is unaffected by this exception.
+  if (!isTrailingStop && stopLossPrice === undefined) {
     return { content: 'Trade rejected: stop_loss_price is required on every entry. Define your invalidation before placing.', is_error: true }
   }
-  if (takeProfitPrice === undefined) {
+  if (!isTrailingStop && takeProfitPrice === undefined) {
     return { content: 'Trade rejected: take_profit_price is required on every entry. Define your target before placing.', is_error: true }
   }
 
-  const entry = limitPrice ?? stopPrice
-  if (entry !== undefined) {
+  let entry = limitPrice ?? stopPrice
+
+  // Reference price + stop distance for the risk-cap/concurrency-cap block just below. A
+  // limit/stop entry derives both from the caller-supplied entry price and stop_loss_price
+  // (distance = |entry - stop_loss_price|). Two order shapes supply neither price up front and
+  // used to leave `entry` undefined here, which silently skipped the ENTIRE geometry + risk-cap
+  // + concurrency block below:
+  //   - "trailing_stop" — no limit_price/stop_price and no stop_loss_price, by design (the trail
+  //     itself is the stop). Fixed earlier by deriving a stop distance from the trail amount
+  //     against a live reference price.
+  //   - a plain "market" order (no limit_price, no stop_price — the default order type) — this
+  //     one placed COMPLETELY UNGATED: no dollar-risk cap, no concurrency cap, not even the
+  //     direction geometry check on stop_loss_price/take_profit_price, since there was no entry
+  //     to check them against. Left unfixed deliberately back when Alpaca was "just the paper
+  //     broker" next to a separate live one. That reasoning no longer holds: Alpaca is now the
+  //     ONLY paper environment, it is the sole proving ground for the track record that gates
+  //     live trading (evaluation.ts's hasPositiveTrackRecord), and auto-execute.ts places market
+  //     orders here unattended. Closed the same way Tradier/Robinhood's identical market-order
+  //     gap was closed: resolve a live quote as a pre-fill reference price, and if none comes
+  //     back, fail closed (reject) rather than place ungated.
+  let riskReferencePrice: number | undefined
+  let riskStopDistance: number | undefined
+  let fetchedReferencePrice: number | undefined
+  let isQuoteReference = false
+
+  if (isTrailingStop) {
+    fetchedReferencePrice = await fetchReferencePrice(symbol, isOption)
+    if (fetchedReferencePrice === undefined) {
+      return {
+        content:
+          `Trade rejected: type "trailing_stop" requires a reference price to gate dollar risk, and the live quote fetch for ${symbol} ` +
+          `failed or returned no usable price. Retry, or place a bracket entry with an explicit stop_loss_price instead.`,
+        is_error: true,
+      }
+    }
+    riskReferencePrice = fetchedReferencePrice
+    if (trailPrice !== undefined) {
+      riskStopDistance = trailPrice
+    } else if (trailPercent !== undefined) {
+      riskStopDistance = riskReferencePrice * (trailPercent / 100)
+    }
+    // No further `else`: the exactly-one-of check above already guarantees one of the two branches set it.
+  } else {
+    if (entry === undefined) {
+      isQuoteReference = true
+      fetchedReferencePrice = await fetchReferencePrice(symbol, isOption)
+      if (fetchedReferencePrice === undefined) {
+        return {
+          content:
+            `Trade rejected: this is a market entry with no supplied limit_price/stop_price, and the dollar-risk cap could not be ` +
+            `evaluated without a reference price — the live quote fetch for ${symbol} failed or returned no usable price. ` +
+            `Retry, or supply a limit_price so the order can be gated on a known price.`,
+          is_error: true,
+        }
+      }
+      entry = fetchedReferencePrice
+    }
+
+    if (stopLossPrice === undefined || takeProfitPrice === undefined) {
+      // Unreachable in practice — the required checks above already rejected a non-trailing entry
+      // missing either field — but keeps this block's types honest instead of asserting.
+      return { content: 'Trade rejected: stop_loss_price and take_profit_price are required.', is_error: true }
+    }
+    const referenceLabel = isQuoteReference ? 'reference price (quote-derived, not the guaranteed fill)' : 'entry'
     // Direction-aware geometry: long wants SL < entry < TP, short wants TP < entry < SL.
     if (isLong) {
       if (stopLossPrice >= entry) {
-        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be BELOW entry ($${entry}) for a long.`, is_error: true }
+        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be BELOW ${referenceLabel} ($${entry}) for a long.`, is_error: true }
       }
       if (takeProfitPrice <= entry) {
-        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be ABOVE entry ($${entry}) for a long.`, is_error: true }
+        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be ABOVE ${referenceLabel} ($${entry}) for a long.`, is_error: true }
       }
     } else {
       if (stopLossPrice <= entry) {
-        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be ABOVE entry ($${entry}) for a short.`, is_error: true }
+        return { content: `Trade rejected: stop_loss_price ($${stopLossPrice}) must be ABOVE ${referenceLabel} ($${entry}) for a short.`, is_error: true }
       }
       if (takeProfitPrice >= entry) {
-        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be BELOW entry ($${entry}) for a short.`, is_error: true }
+        return { content: `Trade rejected: take_profit_price ($${takeProfitPrice}) must be BELOW ${referenceLabel} ($${entry}) for a short.`, is_error: true }
       }
     }
+    riskReferencePrice = entry
+    riskStopDistance = Math.abs(entry - stopLossPrice)
+  }
 
+  if (riskReferencePrice !== undefined && riskStopDistance !== undefined) {
     // Hard rule: tiered dollar-risk cap measured against CURRENT live equity. Refetched on
     // every order placement so the cap reflects the account at the exact moment of execution.
     try {
@@ -433,8 +573,7 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
       if (Number.isFinite(equity) && equity > 0) {
         const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
         const stopMultiplier = isOption ? 100 : 1
-        const stopDistance = Math.abs(entry - stopLossPrice)
-        const dollarRisk = stopDistance * qty * stopMultiplier
+        const dollarRisk = riskStopDistance * qty * stopMultiplier
         const maxRisk = equity * (riskPct / 100)
         if (dollarRisk > maxRisk) {
           return {
@@ -442,8 +581,8 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
               `Trade rejected: dollar risk on this ${directionLabel} ${isOption ? 'option' : 'stock'} entry is $${dollarRisk.toFixed(2)} ` +
               `(${((dollarRisk / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), ` +
               `exceeds the ${riskPct}% cap for tier ${tierLabel}. ` +
-              `Lower qty or tighten the stop. Suggested max qty at this stop = ` +
-              `${Math.floor(maxRisk / Math.max(0.01, stopDistance * stopMultiplier))}.`,
+              `Lower qty or tighten the stop${isTrailingStop ? ' (trail_percent / trail_price)' : ''}. Suggested max qty at this stop = ` +
+              `${Math.floor(maxRisk / Math.max(0.01, riskStopDistance * stopMultiplier))}.`,
             is_error: true,
           }
         }
@@ -481,19 +620,11 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
     }
   }
 
-  // Best-effort notional readout
-  let estimatedPrice = limitPrice ?? stopPrice
+  // Best-effort notional readout. Reuses the quote already fetched above for a trailing-stop's or
+  // a market order's risk gate instead of hitting the endpoint a second time.
+  let estimatedPrice = limitPrice ?? stopPrice ?? fetchedReferencePrice
   if (estimatedPrice === undefined) {
-    try {
-      const quoteEndpoint = isOption
-        ? `/v1beta1/options/snapshots/${encodeURIComponent(symbol.slice(0, symbol.search(/\d/)))}`
-        : `/v2/stocks/${encodeURIComponent(symbol)}/quotes/latest`
-      const quote = (await alpacaFetch(DATA_BASE, quoteEndpoint)) as Record<string, unknown>
-      const q = (quote.quote as Record<string, unknown>) ?? {}
-      estimatedPrice = (q.ap as number) ?? (q.bp as number) ?? undefined
-    } catch {
-      // Best-effort
-    }
+    estimatedPrice = await fetchReferencePrice(symbol, isOption)
   }
 
   const multiplier = isOption ? 100 : 1
@@ -510,10 +641,15 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
   }
   if (limitPrice !== undefined) body.limit_price = String(limitPrice)
   if (stopPrice !== undefined) body.stop_price = String(stopPrice)
-  // Single bracket order: entry + stop loss + take profit. When either exit fires, the other auto-cancels (OCO).
-  // Alpaca supports brackets for both long and short stock entries, so we attach them whenever the symbol is stock.
-  // Options don't support brackets on Alpaca — for options we submit the entry only and surface the SL/TP in the response.
-  if (!isOption) {
+  if (isTrailingStop) {
+    // Alpaca will not accept a trailing_stop parent with bracket stop_loss/take_profit child legs
+    // attached — the trail itself IS the exit, there's nothing to bracket.
+    if (trailPrice !== undefined) body.trail_price = String(trailPrice)
+    else if (trailPercent !== undefined) body.trail_percent = String(trailPercent)
+  } else if (!isOption) {
+    // Single bracket order: entry + stop loss + take profit. When either exit fires, the other auto-cancels (OCO).
+    // Alpaca supports brackets for both long and short stock entries, so we attach them whenever the symbol is stock.
+    // Options don't support brackets on Alpaca — for options we submit the entry only and surface the SL/TP in the response.
     body.order_class = 'bracket'
     body.take_profit = { limit_price: String(takeProfitPrice) }
     body.stop_loss = { stop_price: String(stopLossPrice) }
@@ -522,10 +658,13 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
   const data = await alpacaFetch(tradingBase(), '/v2/orders', { method: 'POST', body }, account)
 
   const exitNote =
-    isOption && (stopLossPrice !== undefined || takeProfitPrice !== undefined)
-      ? `\n\nNote: Alpaca does not support bracket orders on options. Track these exits in conversation:\n` +
-        `  Stop loss:   ${stopLossPrice ?? 'n/a'}\n  Take profit: ${takeProfitPrice ?? 'n/a'}`
-      : ''
+    isTrailingStop
+      ? `\n\nTrailing stop: ${trailPrice !== undefined ? `$${trailPrice} trail` : `${trailPercent}% trail`} from reference price ` +
+        `$${riskReferencePrice?.toFixed(2) ?? 'n/a'}. No fixed take-profit — the trail defines the exit.`
+      : isOption && (stopLossPrice !== undefined || takeProfitPrice !== undefined)
+        ? `\n\nNote: Alpaca does not support bracket orders on options. Track these exits in conversation:\n` +
+          `  Stop loss:   ${stopLossPrice ?? 'n/a'}\n  Take profit: ${takeProfitPrice ?? 'n/a'}`
+        : ''
 
   return {
     content: `Order submitted (paper). Estimated notional $${notional.toFixed(2)}.${exitNote}\n\n${JSON.stringify(data, null, 2)}`,

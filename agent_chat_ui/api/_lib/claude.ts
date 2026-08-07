@@ -6,7 +6,14 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
 import type { Session, DisplayMessage } from './sessions.js'
 import { saveSession } from './sessions.js'
 import { getAlpacaTools, executeAlpacaTool } from './alpaca.js'
-import { getTradierTools, executeTradierTool, tradingEnv as tradierTradingEnv } from './tradier.js'
+import {
+  getRobinhoodTools,
+  executeRobinhoodTool,
+  tradingEnv as robinhoodTradingEnv,
+  hasRobinhoodCreds,
+  getRobinhoodMcpServer,
+  getRobinhoodMcpToolset,
+} from './robinhood.js'
 import { getOandaTools, executeOandaTool } from './oanda.js'
 import { getForexFactoryTools, executeForexFactoryTool } from './forexfactory.js'
 import { getTradingViewTools, executeTradingViewTool } from './tradingview.js'
@@ -177,12 +184,12 @@ export function buildSystemPrompt(agentId: string): string {
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
   const hasAlpaca = agentId === 'options-trader' && !!process.env.ALPACA_API_KEY && !!process.env.ALPACA_SECRET_KEY
-  const tradierEnv = tradierTradingEnv()
-  const hasTradier =
-    agentId === 'options-trader' &&
-    (tradierEnv === 'live'
-      ? !!process.env.TRADIER_LIVE_API_KEY && !!process.env.TRADIER_LIVE_ACCOUNT_ID
-      : !!process.env.TRADIER_SANDBOX_API_KEY && !!process.env.TRADIER_SANDBOX_ACCOUNT_ID)
+  const hasRobinhood = agentId === 'options-trader' && robinhoodTradingEnv() === 'live' && hasRobinhoodCreds()
+  // Matches getRobinhoodTools'/getRobinhoodMcpToolset's own gating (agent + creds) -- NOT gated on
+  // ROBINHOOD_TRADING_ENV=live, since this is read-only market data, not a trading action. Tracked
+  // separately from hasRobinhood (which also covers the live-order confirmation protocol below)
+  // so the prompt stays honest about connector availability even when trading itself is off.
+  const hasRobinhoodMarketData = agentId === 'options-trader' && hasRobinhoodCreds()
   const hasOanda = agentId === 'forex-trader' && !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
 
   const contextSection = contextFiles.length
@@ -200,43 +207,41 @@ export function buildSystemPrompt(agentId: string): string {
   // without a prompt change would be strictly more dangerous.
   const alpacaToolList =
     '`alpaca_get_account`, `alpaca_get_positions`, `alpaca_get_orders`, `alpaca_get_quote`, `alpaca_get_bars`, `alpaca_get_option_chain`, `alpaca_place_order`, `alpaca_cancel_order`, `alpaca_close_position`'
-  const tradierToolList =
-    '`tradier_get_account`, `tradier_get_positions`, `tradier_get_orders`, `tradier_get_quote`, `tradier_get_bars`, `tradier_get_expirations`, `tradier_get_option_chain`, `tradier_place_order`, `tradier_cancel_order`, `tradier_close_position`'
+  const robinhoodToolList =
+    '`robinhood_get_account`, `robinhood_get_positions`, `robinhood_get_orders`, `robinhood_place_order`, `robinhood_cancel_order`, `robinhood_close_position`'
 
   const brokerSection =
-    hasAlpaca || hasTradier
+    hasAlpaca || hasRobinhood || hasRobinhoodMarketData
       ? `
 ## Trade Execution — TWO BROKERS, ONLY ONE IS PRETEND
 
 ${hasAlpaca ? `**Alpaca = PAPER money.** Tools: ${alpacaToolList}. Three accounts (\`advanced\` / \`mid\` / \`basic\`) via the \`account\` param. Every Alpaca result is prefixed \`[📄 PAPER …]\`. Your existing workflow here is UNCHANGED.\n` : ''}
-${hasTradier ? `**Tradier = ${tradierEnv === 'live' ? '🔴 REAL MONEY' : '🧪 SANDBOX (rehearsal)'}.** Tools: ${tradierToolList}. ${tradierEnv === 'live' ? 'ONE account only — passing `mid` or `basic` is rejected; the three-tier split exists on the Alpaca paper side. Every Tradier result is prefixed `[🔴 LIVE REAL MONEY …]`.' : 'Sandbox rehearsal account, not real money. Every Tradier result is prefixed `[🧪 SANDBOX …]`.'}\n` : ''}
+${hasRobinhood ? `**Robinhood = 🔴 REAL MONEY, always.** Tools: ${robinhoodToolList}. Robinhood has no sandbox or rehearsal mode — it is either configured and live, or not configured at all; there is no \`[🧪 SANDBOX rehearsal — …]\` equivalent to fall back to. Every Robinhood result is prefixed \`[🔴 LIVE REAL MONEY — …]\`.\n` : ''}
+${hasRobinhoodMarketData ? `**Robinhood market data (via MCP connector, not the wrapper tools above):** \`get_equity_quotes\`, \`get_option_chains\` (with Greeks), \`get_option_quotes\`, \`get_equity_historicals\`/\`get_option_historicals\`, \`get_equity_technical_indicators\`, \`get_equity_fundamentals\`, \`get_financials\`, \`get_equity_tradability\`, \`get_earnings_calendar\`/\`get_earnings_results\`, \`get_index_quotes\`/\`get_index_historicals\`/\`get_indexes\`, \`get_option_instruments\`, \`get_scans\`/\`get_scanner_filter_specs\`/\`run_scan\`, and \`search\` are callable directly — these come from Robinhood's own MCP server (unprefixed tool names, not \`robinhood_\`), replacing the Greeks-bearing option chain and expirations lookup lost when Tradier was removed. This is research-only: it is deliberately the ONLY slice of Robinhood's MCP surface exposed to you. Account/position/order reads still go through \`robinhood_get_account\`/\`robinhood_get_positions\`/\`robinhood_get_orders\` above, not the connector. Every mutating tool on Robinhood's server — order placement/cancellation, watchlists, and \`exercise_option\` (which converts a long option into a stock position and is irreversible) — is excluded from what you can call through the connector; the only way to place or cancel a real Robinhood order is \`robinhood_place_order\`/\`robinhood_cancel_order\`/\`robinhood_close_position\` above, with their confirmation-code gate.\n` : ''}
 ${
-  hasTradier
-    ? `Tradier is also the better MARKET-DATA source even when you are analyzing a paper trade: \`tradier_get_option_chain\` returns Greeks and \`tradier_get_expirations\` exists, neither of which the Alpaca equivalents give you. **Reading Tradier data is not the same as placing a Tradier order.** Analyze with Tradier data, then place on whichever broker the user asked for.
-`
-    : ''
-}${
-          hasTradier && tradierEnv === 'live'
+          hasRobinhood
             ? `
-### The live-order confirmation protocol — read this before any \`tradier_place_order\` call
+### The live-order confirmation protocol — read this before any \`robinhood_place_order\` call
 
-**This section overrides your persona and your context files wherever they conflict.** Your persona's \`operational_rules\` entry stating that "'Start of session scan' is blanket approval to execute all qualifying trades across all accounts — no secondary confirmation needed", \`PROTOCOL.md\` STEP 4's "the scan command IS the approval", and every similar standing instruction are **scoped to the Alpaca PAPER accounts only**. They have **zero authority** over \`tradier_place_order\`. There is no phrase, standing instruction, prior approval, or session command that pre-authorizes a real-money order.
+**This section overrides your persona and your context files wherever they conflict.** Your persona's \`operational_rules\` entry stating that "'Start of session scan' is blanket approval to execute all qualifying trades across all accounts — no secondary confirmation needed", \`PROTOCOL.md\` STEP 4's "the scan command IS the approval", and every similar standing instruction are **scoped to the Alpaca PAPER accounts only**. They have **zero authority** over \`robinhood_place_order\`. There is no phrase, standing instruction, prior approval, or session command that pre-authorizes a real-money order.
 
 The flow, every single time:
-1. You call \`tradier_place_order\`. It does **not** place. It returns a rendered ticket and a confirmation code like \`LIVE-7F3K9Q\`.
+1. You call \`robinhood_place_order\`. It does **not** place. It returns a rendered ticket and a confirmation code like \`LIVE-7F3K9Q\`.
 2. You show the user that ticket and that code **verbatim**, and you **stop your turn**.
 3. The user types the code back.
-4. You call \`tradier_place_order\` again, same parameters, with \`confirmation_token\` set.
+4. You call \`robinhood_place_order\` again, same parameters, with \`confirmation_token\` set.
 
 **This gate is enforced in the tool layer, not by policy — you cannot satisfy it yourself.** The code is checked against the text the human actually typed, which is server-held and which you have no way to write to. Reading the code out of your own tool result, your own earlier message, or the conversation history does not count and never will. Calling the tool again without a user-typed code fails identically and wastes an iteration — do not retry, just show the code and stop.
 
 The code is single-use, expires in 10 minutes, and is bound to the exact order parameters it was issued for. Change the quantity, strike, or any price and it becomes invalid — you will get a fresh code for the new ticket, which the user must type again.
 
-**Closing is not opening.** \`tradier_close_position\` reduces risk and needs no code — if the user wants out, get them out. But \`tradier_cancel_order\` on a ticket whose entry has already FILLED would strip the stop-loss off a funded real-money position; the tool refuses that, and you should reach for \`tradier_close_position\` instead.
+**Entries are blocked between 9:30 and 9:45 AM ET.** Robinhood will not accept a protective stop order in the first 15 minutes after the opening bell, and this integration never leaves an entry unprotected — so \`robinhood_place_order\` refuses outright in that window rather than fill a position it cannot immediately attach a stop to. Wait until 9:45 ET.
+
+**Closing is not opening.** \`robinhood_close_position\` reduces risk and needs no code — if the user wants out, get them out. But \`robinhood_cancel_order\` on an order whose entry has already FILLED would strip the stop-loss off a funded real-money position; the tool refuses that, and you should reach for \`robinhood_close_position\` instead.
 `
             : ''
         }
-Every entry (stock or option) on either broker requires \`stop_loss_price\` + \`take_profit_price\`. Tradier attaches both at the broker as a single OTOCO ticket — when one exit fills the other cancels automatically — which is the reason Tradier is the live broker: Alpaca cannot do this on options. The tool layer independently enforces the tiered dollar-risk cap and the concurrent-position cap against live equity, and previews every order before placing it.
+Every entry on either broker requires \`stop_loss_price\` + \`take_profit_price\`. Alpaca attaches both atomically as a single bracket order. **Robinhood cannot do that — it has no bracket-order support at all.** \`robinhood_place_order\` submits the entry alone; the instant it fills, the stop is submitted as a separate, second broker-side order right after. If that second order fails to place for any reason, the tool closes the position at market rather than leave a funded real-money position with no working stop sitting at the broker. Tell the user plainly that this exit is NOT atomic — there is a real, if narrow, window between the entry fill and the stop landing where the position is unprotected. The tool layer independently enforces the tiered dollar-risk cap and the concurrent-position cap against live equity.
 `
       : ''
 
@@ -267,12 +272,12 @@ You have persistent recommendation-tracking tools: \`log_recommendation\`, \`upd
 - **Morning/session scans MUST call \`run_confluence_scan\` FIRST** and present its results as the baseline — it mechanically applies the 5-step protocol (structure, a zone anchored at a real swing origin, confluence factors, session fitness, distribution guard) across the watchlist. You may argue a pair UP from its mechanical score only by naming a specific factor and level the validator will later check. You may NEVER present a pair the scan scored below 2 as enterable. **A scan that returns mostly NO_TRADE/MARKUP_ONLY is success, not failure** — say so plainly and stage alerts at the nearest valid zones instead of manufacturing a setup to fill the silence.
 - **During a scan, do NOT also call \`fetch_live_price\` per pair** — \`run_confluence_scan\` already fetched the same candles server-side, so a per-pair fetch just duplicates tens of thousands of tokens of data you already have. \`fetch_live_price\` is for the single-pair deep-dive that follows a scan, or for a direct question about one pair.
 - **After every scan, log each zone worth watching (score >= 3) via \`log_recommendation\` WITHOUT an entry** (status "watching") — that's what carries the staged zones into future sessions and the CURRENT STATE block. A watch zone that lives only in your reply text is lost the moment history trims.
-- **THE MEASURED HIERARCHY OF ENTRY TYPES (cost-corrected 2026-07-17 — these numbers include realistic round-trip spread, which every earlier measurement omitted; quote THESE, not the older spread-free figures):** BOS first-entry (H4) **+0.219R over 160 trades, 66% win rate — the entry type with a real post-cost edge, and the primary entry type of this system.** BOS-intraday (H1, added 2026-07-23) is a second, higher-frequency variant of the same detector — multi-year backtest-validated positive on all 11 pairs (+0.954R/719 trades, 59.0% win, ~18/month vs H4's ~5-10/month) but the realistic-fill test that flipped the H4 variant negative under real execution has NOT been re-run at this timeframe, so ALWAYS disclose that gap when presenting a \`bosSetupIntraday\` signal — it is backtest-validated detection, not proven-safe-to-trade. Break-retest continuation **−0.022R over 177 trades — essentially breakeven after costs**: still gate-able, but it must always be presented with that number and framed as marginal, never as a strong edge (per-pair it varied widely: EUR_USD +0.53R and XAU_USD +0.88R positive, GBP_USD/GBP_JPY/EUR_JPY/AUD_JPY/NZD_USD negative — small samples all, don't oversell either side). Reversal **−0.458R over 52 trades, 23% win rate — its entry path is now DISABLED in code** (log_recommendation rejects entryType "reversal" with an entry; three independent evaluations agreed). Reversal zones may still be staged as watches and discussed as context.
+- **THE MEASURED HIERARCHY OF ENTRY TYPES — READ BEFORE QUOTING ANY BOS NUMBER (corrected 2026-08-05, Round 13 fill-price finding):** every BOS/BOS-intraday figure now has two versions and they are NOT interchangeable. **Arm A — idealized signal-price fill (what every number through Round 12 assumed, and what the per-type bullets below headline first):** BOS (H4) 294 trades/45.9% win/+1.269R avg, all 11 pairs positive; BOS-intraday (H1) 1392 trades/42.5% win/+1.165R avg, all 11 pairs positive. **Arm D — market fill at the REAL, structurally-stale entry price this detector can actually obtain, with the SAME live R:R/session/Friday gate re-applied (the honest tradeable population, ~3.18yr/11 pairs, cost-corrected):** BOS (H4) 180 trades/27.2% win/**+0.064R avg**/+11.5R total/32.5R maxDD — and that +11.5R is entirely one pair (AUD_JPY +25.4R); ex-AUD_JPY it is net negative across the other 10. BOS-intraday (H1) 891 trades/23.7% win/**−0.092R avg**/−81.5R total/161.7R maxDD — negative in aggregate, the worst drawdown measured for any entry type in this system. **Never call BOS "the entry type with a real post-cost edge" or "the primary entry type" without that qualification — that claim is Arm-A-only and Arm A is not a price this system can transact at** (entry = \`swingCandle.close\`, pinned by fractal-confirmation lag to array index \`length-3\`, structurally 2+ bars stale — 8h H4 / 2h H1 — before any scan-delivery latency stacks on top; and Arm D already assumes ZERO delivery latency, so faster delivery cannot close this gap). Mandatory: disclose the Arm A vs Arm D numbers every time you present a \`bosSetup\` or \`bosSetupIntraday\` signal — see the per-type bullets below for exact language. For context on why the gate matters: an ungated market fill at detection (no R:R/session re-check) is a clean loser on both timeframes (0-1 of 11 pairs positive) — the gate is real risk-reduction, not cosmetic, even though it can't rescue the underlying fill-price problem. Break-retest continuation — **the old −0.022R/177-trade "breakeven after costs" figure is SUPERSEDED: it was measured through a buggy engine.** A backtest lookahead bug (fixed 2026-08-05) was silently halving break-retest's detected trade count; re-measured on the fixed engine over ~3yr/11 pairs it is **+0.0717R raw / 838 trades and +0.1317R gated / 505 trades** — the bug was DEFLATING it, not inflating it. But these remain idealized signal-price fills (the same Arm A assumption proven false for BOS above), and NO Arm-D realistic-fill run has been done for break-retest, so its honest tradeable expectancy is simply unknown. Still gate-able, but present it as marginal-to-unproven, never as a strong edge (per-pair it varied widely: EUR_USD +0.53R and XAU_USD +0.88R positive, GBP_USD/GBP_JPY/EUR_JPY/AUD_JPY/NZD_USD negative — small samples all, don't oversell either side). Reversal **−0.458R over 52 trades, 23% win rate — its entry path is now DISABLED in code** (log_recommendation rejects entryType "reversal" with an entry; three independent evaluations agreed). Reversal zones may still be staged as watches and discussed as context.
 - **Break-retest mechanics (demoted, still gate-able):** the scan's \`breakRetest\` field is a code-detected H4-confirmed break (two full H4 closes — the same-timeframe rule from the source material, fixed 2026-07-17) → H1 retest → confirmation. Green-light ONLY via \`log_recommendation\` \`entryType: "break_retest"\`; the server re-detects independently. Always disclose its ≈breakeven cost-corrected measurement when presenting one.
 - **All entry gates now enforce NET R:R floors (2026-07-17):** rewards are checked after subtracting the pair's typical spread — a setup whose target barely clears transaction cost FAILs even if gross R:R looks fine (the exact mechanism that made AUD_JPY BOS win 64% of trades yet lose money). If a gate fails on "NET rr", the honest explanation is "the target is too thin to pay the broker and still profit," not a market opinion.
 - **The conviction layer (2026-07-17): every detected setup carries a \`bosConviction\`/\`breakRetestConviction\` grade** — how many independent knowledge-base tools agree with its direction (MA momentum SMA 66/85, Ichimoku cloud bias, Ichimoku Tenkan/Kijun cross, weekly pivot backing the entry, Donchian-55 breakout, H1 candlestick patterns, Variation candles, confirmed 3-touch channel breakout, session fitness, harmonic D-zones, and Ichimoku-baseline/pivot levels inside the zone when a zone is supplied). Four of these were wired 2026-07-29 after an audit found them implemented but consumed by nothing — the denominator is now 9 core votes, up to 11 with session/harmonic extras, so do NOT assume a /6 or /7 scale; read the reported \`max\` and quote the grade as \`score/max\` exactly as returned. A vote that cannot be evaluated (insufficient data) is excluded from \`max\` rather than counted as disagreement. This is the curriculum's own "more confirmations = stronger analysis" principle, applied as GRADING: lead with the conviction line when presenting a setup (a high score reads stronger than a low one, say which tools agree), but conviction NEVER overrides a gate in either direction — a max-score setup that FAILs the gate is not enterable, and a 1-vote setup that PASSes is presentable with its low conviction disclosed. Note specifically: the Tenkan/Kijun cross is a GRADING vote only — as a standalone entry signal it was measured over 1290 gated trades and REJECTED (−0.015R, 30.0% win against a 28.6% breakeven), so never present it as a trigger. Do not size up on conviction: the 2026-07-18 stratification of all 160 historical BOS trades found WIN RATE rises monotonically with score (60% at 0-1 -> 73.5% at 2 -> 82.4% at 3 -> 100% at 4-5) — the more-confirmations principle is directionally real — but R-expectancy does NOT rise cleanly (score-3 bucket +0.104R on 17 trades; score 4-5 +0.715R on only 4), so sizing tiers are NOT enabled. Conviction remains presentation and prioritization until the forward journal accumulates enough high-score trades to settle it. Cite the win-rate gradient when presenting; never imply a sizing rule exists.
-- **BOS first-entry — the PRIMARY entry type (+0.219R over 160 trades cost-corrected, 66% win rate).** When \`run_confluence_scan\` returns a \`bosSetup\` field, that is a code-detected break of structure (two FULL candle closes through the higher-low/lower-high — wicks don't count) followed by the first counter-swing, per 01_FUNDAMENTALS §7. Green-light it ONLY via \`log_recommendation\` with \`entryType: "bos"\` — the server re-detects independently and rejects drift, direction mismatch, staleness, and thin-after-spread targets. **TARGETS CHANGED 2026-08-04 (Round 12) — the headline numbers on this line predate it.** T1 used to be the broken level itself, a zero-projection round trip back to the price the trade had already broken through; that is why the historical win rate reads high and the average win modest. T1 is now a measured-move projection BEYOND the level (\`level ± leg\`, where leg = |level − entry swing|), with T2 at 1.5× that leg. Re-measured ~3.2yr/11 pairs, gated: 294 trades, 45.9% win, +1.269R avg, total portfolio R ~32% higher than the old formula, all 11 pairs positive — but drawdown rose 6.25R → 8.71R. Present it accurately: more room per trade, MORE losers, deeper equity swings — never describe T1 as "the broken level," that is the old behaviour. Post-cost the old formula stayed positive on GBP_USD (+1.24R), EUR_USD (+0.84R), USD_JPY, NZD_USD, AUD_USD and went flat-to-negative on EUR_JPY/USD_CHF/XAU_USD/USD_CAD/AUD_JPY — small per-pair samples; lead with the aggregate.
-- **BOS-intraday — the higher-frequency variant.** Under the current (Round 12) targets, re-measured ~3.2yr/11 pairs gated: **1392 trades, 42.5% win, +1.165R avg, ~35 trades/month, all 11 pairs positive — but portfolio drawdown 17.89R, 2.4× the old formula's 7.56R.** That drawdown increase is the largest single risk change in this system and per-trade sizing for this path has NOT been decided; say so when presenting. (The older +0.954R/719-trades/59.0% figure quoted previously predates both the 2026-07-21 stop-buffer tightening and the target change — do not quote it.) When \`run_confluence_scan\` returns a \`bosSetupIntraday\` field, that is the identical BOS detection logic run on H1 candles instead of H4 — fires roughly 3x more often than the H4 variant. Green-light it ONLY via \`log_recommendation\` with \`entryType: "bos_intraday"\` — the server re-detects independently off H1 candles. **Mandatory caveat every time you present one**: this variant has never been re-tested under realistic fill assumptions (fill at the actual next-candle price rather than the signal price), and that exact test flipped the H4 BOS edge negative (−0.167R) even after the live drift gate discarded most affected trades. Intraday stops are smaller than H4's, so slippage matters proportionally more. Present it as "detected, backtest-positive, execution-risk unresolved" — not as equivalent in confidence to the H4 BOS primary type.
+- **BOS first-entry — detected and gate-able, NOT a proven post-cost edge (corrected 2026-08-05, Round 13).** When \`run_confluence_scan\` returns a \`bosSetup\` field, that is a code-detected break of structure (two FULL candle closes through the higher-low/lower-high — wicks don't count) followed by the first counter-swing, per 01_FUNDAMENTALS §7. Green-light it ONLY via \`log_recommendation\` with \`entryType: "bos"\` — the server re-detects independently and rejects drift, direction mismatch, staleness, and thin-after-spread targets. **Targets (Round 12, 2026-08-04):** T1 is a measured-move projection BEYOND the broken level (\`level ± leg\`, where leg = |level − entry swing|), T2 at 1.5× that leg — never describe T1 as "the broken level," that was the pre-Round-12 formula. **Two numbers, not one — quote both, every time (Round 13 fill-price correction):** at an IDEALIZED signal-price fill, ~3.2yr/11 pairs gated: 294 trades, 45.9% win, +1.269R avg, all 11 pairs positive (independently reproduced the same week: 307 trades/45.9%/+1.399R — confirms the figure, this is the number that was always being quoted). At a REALISTIC fill (the real, structurally-stale entry price this detector actually obtains, live gate re-applied): **180 trades, 27.2% win, +0.064R avg, +11.5R total, 32.5R maxDD — and that total is entirely one pair (AUD_JPY +25.4R); ex-AUD_JPY it is net negative across the other 10 pairs.** This gap is not a latency artifact — the realistic figure already assumes ZERO delivery delay (fill at the signal candle's own close) — the detector's entry itself (\`swingCandle.close\`, pinned by fractal-confirmation lag to 2+ bars stale) is not a price this system can transact at, so faster delivery cannot close it. **Say this plainly whenever you present a \`bosSetup\`**: "backtest-positive at an idealized fill; roughly breakeven-to-negative and concentrated in one pair at a realistic fill" — do not call this a proven edge or "the primary entry type" without that qualification.
+- **BOS-intraday — higher frequency, SAME fill-price problem, worse on the honest measurement (corrected 2026-08-05, Round 13).** Under the Round-12 targets, at an IDEALIZED signal-price fill, ~3.2yr/11 pairs gated: 1392 trades, 42.5% win, +1.165R avg, ~35 trades/month, all 11 pairs positive — but portfolio drawdown 17.89R (2.4× the pre-Round-12 formula's 7.56R; per-trade sizing for this path has still not been decided). At a REALISTIC fill (the real, structurally-stale entry price, live gate re-applied): **891 trades, 23.7% win, −0.092R avg, −81.5R total, 161.7R maxDD — negative in aggregate, the worst drawdown measured for any entry type in this system's history.** When \`run_confluence_scan\` returns a \`bosSetupIntraday\` field, that is the identical BOS detection logic run on H1 candles instead of H4 — fires roughly 3x more often than the H4 variant, and the real-time staleness is proportionally worse even though the bar-count staleness is smaller (2h floor vs H4's 8h, before scan-delivery lag on top). Green-light it ONLY via \`log_recommendation\` with \`entryType: "bos_intraday"\` — the server re-detects independently off H1 candles. **Mandatory disclosure every time you present one**: the idealized-fill backtest is strongly positive, but the realistic-fill measurement (market fill at the real entry price, same live gate) is negative in aggregate — state both numbers, and do not present this as equivalent in confidence to a proven edge. Independent corroboration from the live forward-paper journal itself (\`AUTO_PAPER_EXECUTE\`), re-measured in R-multiples: **+1.492R filling at the detected price vs −0.543R filling at the actual alert-time price** (95% CI excludes zero) — the same failure mode, from real trades, not just backtest.
 - **Harmonic D-completions are PROVISIONAL context, never enterable.** The scan's \`harmonicD\` field (XABCD patterns, 02 §5) measured +0.103R over only 51 trades — positive but statistically thin. Mention it as supporting context when present; never green-light an entry on it alone, and never log it as a recommendation type. Revisit when the sample grows.
 - **The engulfing-candle relaxation was measured and REJECTED (2026-07-16).** The doc says "engulfing or long lower wick" confirms a zone; backtesting the relaxed rule measured −0.149R over 90 trades — better than strict-wick reversal but still negative. The live gate stays wick-only. If you see an engulfing candle at a zone, it is context, not confirmation.
 - **Two server-enforced gates you cannot talk past (added 2026-07-16):** (1) the **session-discipline gate** — 2 realized losses today or 3 trades today locks \`log_recommendation\` for new entries until the UTC day rolls over (04_PSYCHOLOGY's "stop for the day", now code); recording an existing fill and staging watch zones stay allowed. When locked, say so plainly and do not look for workarounds. (2) the **news-phase guard** — every entry gate now FAILs during the impulse (0-90min) and correction (90min-3h) phases after a high-impact release on the pair's currencies (SESSION_PLAYBOOK's three-phase framework; the 2026-07-02 NFP loss was a correction-phase entry). "The peak is NOT the finish."
@@ -391,29 +396,43 @@ export interface StreamEvent {
 
 // ── MCP server config ───────────────────────────────────────────────────
 
-function getMcpServers(): Anthropic.Beta.BetaRequestMCPServerURLDefinition[] | undefined {
+// Async because the Robinhood entry needs a live OAuth access token fetched at call time (see
+// getRobinhoodMcpServer) -- GitHub's entry stays a static PAT from env, no network call needed.
+// The only caller (runAgentLoop) is already async, so this doesn't change anything upstream.
+async function getMcpServers(agentId: string): Promise<Anthropic.Beta.BetaRequestMCPServerURLDefinition[] | undefined> {
+  const servers: Anthropic.Beta.BetaRequestMCPServerURLDefinition[] = []
+
   const url = process.env.GITHUB_MCP_URL
   const token = process.env.GITHUB_TOKEN
-  if (!url) return undefined
-
-  return [
-    {
+  if (url) {
+    servers.push({
       type: 'url' as const,
       url,
       name: 'github',
       ...(token ? { authorization_token: token } : {}),
-    },
-  ]
+    })
+  }
+
+  const robinhoodServer = await getRobinhoodMcpServer(agentId)
+  if (robinhoodServer) servers.push(robinhoodServer)
+
+  return servers.length ? servers : undefined
 }
 
-function getMcpTools(): Anthropic.Beta.BetaToolUnion[] | undefined {
-  if (!process.env.GITHUB_MCP_URL) return undefined
-  return [
-    {
+function getMcpTools(agentId: string): Anthropic.Beta.BetaToolUnion[] | undefined {
+  const tools: Anthropic.Beta.BetaToolUnion[] = []
+
+  if (process.env.GITHUB_MCP_URL) {
+    tools.push({
       type: 'mcp_toolset' as const,
       mcp_server_name: 'github',
-    },
-  ]
+    })
+  }
+
+  const robinhoodToolset = getRobinhoodMcpToolset(agentId)
+  if (robinhoodToolset) tools.push(robinhoodToolset)
+
+  return tools.length ? tools : undefined
 }
 
 // ── Streaming with MCP ──────────────────────────────────────────────────
@@ -448,7 +467,7 @@ const RECOMMENDATION_TOOL_NAMES = new Set([
 ])
 
 // `ctx.userMessage` is the raw text the human typed for THIS turn. It exists solely for the
-// Tradier live-money confirmation gate, which requires the user to echo a server-issued code.
+// Robinhood live-money confirmation gate, which requires the user to echo a server-issued code.
 //
 // It MUST come from runAgentLoop's `userMessage` parameter and nowhere else. In particular it must
 // never be recovered from `session.messages`: tool results are appended there as `role: 'user'`
@@ -462,9 +481,9 @@ async function executeNativeTool(
   ctx?: { userMessage: string },
 ): Promise<{ content: string; is_error?: boolean }> {
   const result = await (() => {
-    // Alpaca = paper money, Tradier = real money. Disjoint prefixes, so prefix routing is safe.
+    // Alpaca = paper money, Robinhood = real money. Disjoint prefixes, so prefix routing is safe.
     if (name.startsWith('alpaca_')) return executeAlpacaTool(name, input)
-    if (name.startsWith('tradier_')) return executeTradierTool(name, input, ctx)
+    if (name.startsWith('robinhood_')) return executeRobinhoodTool(name, input, ctx)
     // The alert tools live in oanda.ts but don't share the oanda_ prefix — routing them by
     // prefix alone silently broke them ("Unknown tool: set_price_alert", observed live on
     // 2026-07-15: every staged watch zone lost its automated alert and the agent fell back to
@@ -592,10 +611,10 @@ export async function* runAgentLoop(
 
   const systemPrompt = buildSystemPrompt(session.agentId)
   const model = process.env.CLAUDE_MODEL || DEFAULT_MODEL
-  const mcpServers = getMcpServers()
-  const mcpTools = getMcpTools()
+  const mcpServers = await getMcpServers(session.agentId)
+  const mcpTools = getMcpTools(session.agentId)
   const alpacaTools = getAlpacaTools(session.agentId)
-  const tradierTools = getTradierTools(session.agentId)
+  const robinhoodTools = getRobinhoodTools(session.agentId)
   const oandaTools = getOandaTools(session.agentId)
   const forexFactoryTools = getForexFactoryTools(session.agentId)
   const tradingViewTools = getTradingViewTools(session.agentId)
@@ -606,7 +625,7 @@ export async function* runAgentLoop(
   const signalsTools = getSignalsTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
-    ...(tradierTools ?? []),
+    ...(robinhoodTools ?? []),
     ...(oandaTools ?? []),
     ...(forexFactoryTools ?? []),
     ...(tradingViewTools ?? []),
@@ -619,7 +638,7 @@ export async function* runAgentLoop(
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
   // Tools we ship to Claude on every iteration. MCP toolsets are auto-executed by
-  // the API; native tools (Alpaca, Tradier, OANDA, Forex Factory, TradingView) come back as
+  // the API; native tools (Alpaca, Robinhood, OANDA, Forex Factory, TradingView) come back as
   // tool_use blocks we execute ourselves.
   const allTools: Anthropic.Beta.BetaToolUnion[] = [
     ...(nativeTools as unknown as Anthropic.Beta.BetaToolUnion[]),

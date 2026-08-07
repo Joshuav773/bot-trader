@@ -312,7 +312,7 @@ export function OANDA_TRADING_TOOLS(): Anthropic.Tool[] {
       description:
         `Get the OANDA account snapshot: balance, NAV, unrealized P&L, margin used/available. Targets the ` +
         `${envLabel} account (set by OANDA_TRADING_ENV). Call this to check capital before sizing a trade, same role ` +
-        'as tradier_get_account on the options side.',
+        'as robinhood_get_account on the options side.',
       input_schema: { type: 'object' as const, properties: {}, required: [] },
     },
     {
