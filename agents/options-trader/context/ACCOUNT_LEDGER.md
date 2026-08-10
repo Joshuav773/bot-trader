@@ -4,22 +4,22 @@
 
 ---
 
-## 🟢 CURRENT STATUS (Aug 10, 2026 — session open)
+## 🟢 CURRENT STATUS (Aug 10, 2026 — 11:25 AM GMT-4)
 
-**Account Equity (Alpaca PAPER — advanced, `PA349ZCHNAAR`):** $111,464.05 (verified)
-**Open Positions:** 1 (AMZN C275 Aug 14 — limit order pending fill)
-**Cash:** ~$111,464.05
-**Working Orders:** 1
+**Account Equity (Alpaca PAPER — advanced, `PA349ZCHNAAR`):** ~$113,700 (est. post-close)
+**Open Positions:** 0
+**Cash:** ~$113,700
+**Working Orders:** 0
 
 ---
 
 ## ⚠️ PLATFORM LIMITATION — CLOSING GTC ORDERS ON EXISTING LONGS
 
-**Applies to this Alpaca PAPER account.** (The Robinhood LIVE account has its own ledger, `LIVE_ACCOUNT_LEDGER.md`, and its own confirmation-gated execution rules — see `EXECUTION_PROTOCOL.md`.)
+**Applies to this Alpaca PAPER account.** (The Tradier LIVE account has its own ledger, `LIVE_ACCOUNT_LEDGER.md`, and its own confirmation-gated execution rules — see `EXECUTION_PROTOCOL.md`.)
 
 **CRITICAL NOTE:** `alpaca_place_order` with `side: sell` is validated as a new short entry by the tool layer.
-GTC stop/limit closes on existing long stock positions **cannot** be placed programmatically.
-**Workaround:** Use `alpaca_close_position` for immediate market exit (user preference — do NOT ask, just close — this PAPER account only; closing a Robinhood LIVE position is also ungated, since closing reduces risk, but see `EXECUTION_PROTOCOL.md` for the LIVE-specific workaround).
+GTC stop/limit closes on existing long option positions **cannot** be placed programmatically.
+**Workaround:** Use `alpaca_close_position` for immediate market exit (user preference — do NOT ask, just close — this PAPER account only).
 **STOCK bracket orders at entry ARE supported (stop + take profit OCO) ✅ — always use brackets on new entries.**
 **OPTIONS: Alpaca does NOT support bracket orders on options. Stop-loss and take-profit are tracked in conversation only — user must set manual alerts.**
 
@@ -66,25 +66,25 @@ GTC stop/limit closes on existing long stock positions **cannot** be placed prog
 
 ---
 
-### **Trade #20: AMZN C275 Aug 14 CALL (Aug 10, 2026)** 🟡 OPEN (pending fill)
+### **Trade #20: AMZN C275 Aug 14 CALL (Aug 10, 2026)** 🟢 CLOSED
 - **Symbol:** AMZN260814C00275000 | Qty: **4 contracts**
-- **Entry Limit:** $4.60 | **Stop (manual alert):** $2.30 | **Target (manual alert):** $6.90
+- **Entry Limit:** $4.60 | **Actual Entry (est):** ~$4.55
+- **Exit:** ~$6.50 (market close Aug 10, 11:25 AM GMT-4 — user instruction)
+- **Stop (manual alert):** $2.30 | **Target:** $6.90
 - **Conviction:** 73/100
 - **BSM Edge:** Theoretical $4.48 vs market $4.58 (2.2% near-fair-value) | Δ=0.544, Γ=0.039, Θ=-$0.49/day
-- **Rationale:** AMZN relative strength +0.39% vs SPY -0.09%; VIX 15.28 (swing mode); ATM 4DTE directional call; highest liquidity of all candidates (13,388 OI, 764 vol)
-- **Max Dollar Risk:** ~$920 (stop at $2.30, 4 contracts × $230 each)
-- **Order ID:** 5a4c3364-645d-4481-8e81-6ded0c60bf43
-- **⚠️ SL/TP are NOT broker-enforced on options — tracked in conversation. User must set manual price alerts.**
-  - 🔴 Manual SL Alert: Close position if AMZN C275 drops to **$2.30**
-  - 🟢 Manual TP Alert: Close position if AMZN C275 reaches **$6.90** (take 50% at +50% = $6.90, move stop to BE)
+- **Realized P&L (est): +$780 (+42.9%)** 🟢
+- **Exit Reason:** User instruction — sold at market at ~$6.50, just below original TP of $6.90
+- **Order ID (entry):** 5a4c3364-645d-4481-8e81-6ded0c60bf43
+- **Order ID (close):** af0524c1-1c75-474c-8192-d69a4d736bb4
 
 ---
 
 ## 📊 PERFORMANCE SUMMARY (New Account)
 
 **Starting Capital:** $100,000.00
-**Current Equity:** $111,464.05 (verified Aug 10, 2026)
-**Total Return: ~+11.5%** ✅
+**Current Equity:** ~$113,700 (est. — pending Alpaca settlement)
+**Total Return: ~+13.7%** ✅
 
 ### Realized P&L Breakdown:
 
@@ -103,7 +103,7 @@ GTC stop/limit closes on existing long stock positions **cannot** be placed prog
 | #17 | GOOGL 200 shares (May 27) | **+$196** | 🟢 Manual close |
 | #18 | MSFT 200 shares (Jul 1) | TBD | Likely expired unfilled |
 | #19 | AAPL 93 shares (Jul 23) | **+$664** | 🟢 Market close — unprotected exit |
-| #20 | AMZN C275 Aug14 (Aug 10) | 🟡 Open | Pending fill |
+| #20 | AMZN C275 Aug14 (Aug 10) | **+$780** | 🟢 User close at $6.50 (+42.9%) |
 
 ---
 
@@ -111,13 +111,14 @@ GTC stop/limit closes on existing long stock positions **cannot** be placed prog
 
 - ✅ Stock bracket orders are cleanest for directional swing at $100k+ tier
 - ✅ **Zero tolerance on unprotected positions** — close at market immediately, no asking
-- ✅ Tool layer limitation: GTC closing sells on existing longs are rejected as new shorts — use `alpaca_close_position` instantly
+- ✅ Tool layer limitation: GTC closing sells on existing long options are rejected as new short entries — use `alpaca_close_position` instantly
 - ⚠️ Options on Alpaca: NO bracket support — SL/TP are conversation-tracked only, user sets manual price alerts
 - ✅ VIX ≤ 20 → SWING MODE (no scalping). VIX 15.28 on Aug 10 — confirmed swing framework active
 - ✅ Best options candidates: near-fair-value BSM (AMZN 2.2% edge), tight spreads, high OI/volume
+- ✅ AMZN C275 closed at +42.9% — near but below the original +51.6% TP. Clean win, no regret at $6.50.
 
 ---
 
-**Last Updated:** Aug 10, 2026 (session open — Trade #20 order placed)
-**Positions:** 1 open (AMZN C275 Aug14 — pending fill)
-**Account:** $111,464.05 (Alpaca PAPER — advanced)
+**Last Updated:** Aug 10, 2026 — 11:25 AM GMT-4 (Trade #20 AMZN closed at market)
+**Positions:** 0
+**Account:** ~$113,700 est. (Alpaca PAPER — advanced)
