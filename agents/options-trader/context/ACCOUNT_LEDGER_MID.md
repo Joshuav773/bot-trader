@@ -10,12 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | $25,408.37 (verified Aug 3, 2026) |
+| Approximate equity | ~$25,600 (est. post-AMZN close, Aug 10, 2026) |
 | Tier | Transition (growth → preservation) |
 | Risk per trade | 3% of equity (crossed the $25,000 tier boundary — was 8% below $25k, code now enforces 3%) |
 | Max concurrent positions | 2 |
 | Permitted instruments | Options preferred; stocks permitted |
-| Daily loss limit | −5% of equity (~$1,270) |
+| Daily loss limit | −5% of equity (~$1,280) |
 
 ---
 
@@ -31,6 +31,8 @@
 | 6 | Jul 1, 2026 | MSFT260701C00375000 | BUY call | 5 | $3.84 | $1.92 | $5.76 | 72 | 🔴 Expired | Jul 1, 2026 | ~$0.00 | **−$1,920 (est)** | MSFT C375 0DTE ATM call. Expired worthless — MSFT did not push through $380. |
 | 7 | Jul 1, 2026 | MSFT stock | BUY stock | 83 | ~$393.94 | — | — | — | 🔴 Closed | Jul 23, 2026 | ~$382.00 | **~−$965** | MSFT stock long. No hard stop placed. Closed manually on Jul 23 amid broad tech selloff. Lesson: always set bracket on stock entries. |
 | 8 | Jul 23, 2026 | AAPL stock | BUY stock | 101 | ~$312.74 | — | — | — | 🟢 Closed | Jul 23, 2026 | ~$319.89 | **+$722 (+2.3%)** | AAPL long — unprotected position detected. Closed at market immediately per zero-tolerance rule. Lesson: always bracket at entry. |
+| 9 | Aug 10, 2026 | AMZN260814C00275000 | BUY call | 1 | ~$4.55 | $2.28 | $6.90 | 73 | 🟢 Closed | Aug 10, 2026 | ~$6.50 | **+$195 (+42.9%)** | AMZN C275 Aug14. User instruction to sell at market. Closed 11:25 AM GMT-4. Near original TP of $6.90. |
+| 10 | Aug 10, 2026 | META260814C00600000 | BUY call | 1 | ~$10.50 | $5.25 | $15.75 | TBD | 🟡 OPEN | — | — | — | META C600 Aug14. Held per user instruction. SL $5.25 (manual alert), TP $15.75. Current ~$9.75 (−7.1%). Monitor closely — 4DTE remaining. |
 
 ---
 
@@ -38,11 +40,11 @@
 
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
-| Directional Swing (options) | 6 | 1 | 5 | 17% | −$1,809 |
+| Directional Swing (options) | 7 | 2 | 5 | 29% | −$1,614 |
 | Stock long | 3 | 2 | 1 | 67% | +$120 |
 
-**Combined Total P&L: −$1,689 (from starting equity)**
-**Starting equity: $20,000 → Current: $25,408.37 (verified Aug 3, 2026; includes prior gains)**
+**Combined Total P&L: −$1,494 (from starting equity)**
+**Starting equity: $20,000 → Current: ~$25,600 est. (includes prior gains)**
 
 ---
 
@@ -57,6 +59,17 @@
 | Jul 1, 2026 | ~$24,207 | ~$25,612 | TBD | −$1,210 | No |
 | Jul 23, 2026 | ~$25,612 | ~$24,647 | ~−$965 (MSFT) | −$1,281 | No |
 | Jul 23, 2026 | ~$24,647 | ~$25,369 | +$722 (AAPL) | −$1,232 | No |
+| Aug 10, 2026 | ~$25,369 | ~$25,564 | +$195 (AMZN) | −$1,268 | No |
+
+---
+
+## 🚨 OPEN POSITION — META C600 Aug14 (as of Aug 10, 2026)
+
+- **Symbol:** META260814C00600000 | Qty: 1 contract
+- **Entry:** ~$10.50 | **Current:** ~$9.75 | **Unrealized P&L:** −$75 (−7.1%)
+- 🔴 **Manual SL Alert:** Close if META C600 drops to **$5.25**
+- 🟢 **Manual TP Alert:** Close if META C600 reaches **$15.75** (+50% from entry)
+- **Expiration:** Aug 14, 2026 (4DTE) — must exit by Aug 14 EOD
 
 ---
 
@@ -66,5 +79,6 @@
 - **0DTE theta is brutal on slow movers** — MSFT C375 expired worthless; MSFT never pushed through $380.
 - **Always set broker bracket on stock entries** — MSFT stock had no hard stop. Closed manually at −$965. A bracket would have enforced the exit earlier.
 - **Zero tolerance on unprotected positions** — AAPL detected with no protection, closed at market immediately. Rule: act first, explain after.
-- **Tool layer limitation** — GTC closing sells on existing longs are rejected as new short entries. Use `alpaca_close_position` for immediate exit. User places GTC stops manually in Alpaca dashboard if needed.
+- **Tool layer limitation** — GTC closing sells on existing longs are rejected as new short entries. Use `alpaca_close_position` for immediate exit.
 - **Don't place GTC if tool rejects** — user preference: close at market immediately rather than manual dashboard steps.
+- **AMZN C275 Aug10** — closed at +42.9% on user instruction. Original TP was $6.90 (+51.6%). Taking gains near target is always correct.
