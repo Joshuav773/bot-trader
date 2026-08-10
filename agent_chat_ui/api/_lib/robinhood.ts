@@ -73,13 +73,34 @@ export function tierForEquity(equity: number): { pct: number; maxConcurrent: num
   return { pct: overridePct ?? 2, maxConcurrent: 1, tierLabel: 'fallback' }
 }
 
-// There is exactly one Robinhood account, so unlike Tradier's [account] switch there is nothing
-// to select between -- every tool acts on the one account behind the refresh token.
+// The login behind this integration is NOT limited to one account -- confirmed live 2026-08-06/10:
+// it has exactly two (a default margin account and a separate nicknamed "Agentic" cash account),
+// so unlike Tradier's [account] switch there genuinely is something to select between, and the
+// label below exists specifically to make that selection visible rather than silent.
 const GENERIC_LIVE_LABEL = '[🔴 LIVE REAL MONEY — Robinhood]'
 
-function accountLabel(accountId?: string): string {
+// meta carries the read-path's account-selection OUTCOME (see resolveAccount()'s 2026-08-10
+// comment below) so every read-tool result states, in the label itself, whether the account being
+// shown is the one this agent can actually trade -- not just its masked number. Before this fix the
+// label was honest about WHICH account (masked last 4) but silent on whether it was tradeable at
+// all; a human skimming a transcript, or the model itself, had no way to tell "this is the $200
+// tradeable account" from "this is the $0.47 account you cannot trade" without cross-referencing
+// agentic_allowed by hand -- which is exactly how the 2026-08-10 incident happened. Callers that
+// already know they resolved the strict, always-tradeable account (resolveTradingAccount(), used by
+// order placement/cancel/close) pass no meta and get the plain masked-number label, unchanged from
+// before this fix.
+function accountLabel(accountId?: string, meta?: { tradeable?: boolean; agenticCount?: number }): string {
   if (!accountId) return GENERIC_LIVE_LABEL
   const last4 = accountId.length >= 4 ? accountId.slice(-4) : accountId
+  if (meta?.tradeable === false) {
+    return `[🔴 LIVE REAL MONEY — Robinhood (····${last4}) — NOT TRADEABLE: no agentic_allowed account was found, showing the default account instead]`
+  }
+  if (meta?.tradeable === true && meta.agenticCount !== undefined && meta.agenticCount > 1) {
+    return `[🔴 LIVE REAL MONEY — Robinhood (····${last4}, agentic-allowed — 1 of ${meta.agenticCount} such accounts, first by list order)]`
+  }
+  if (meta?.tradeable === true) {
+    return `[🔴 LIVE REAL MONEY — Robinhood (····${last4}, agentic-allowed)]`
+  }
   return `[🔴 LIVE REAL MONEY — Robinhood (····${last4})]`
 }
 
@@ -397,17 +418,71 @@ function firstAccount(raw: unknown): Record<string, unknown> {
   return (list[0] as Record<string, unknown>) ?? {}
 }
 
-let cachedAccount: { id: string; raw: unknown } | undefined
+// ── Read-account resolution (fixed 2026-08-10 -- real production bug) ──────────────────────────
+// Until this fix, resolveAccount() called firstAccount(), which returns get_accounts' list[0] with
+// NO agentic_allowed filter at all. Confirmed live, the owner's real Robinhood login has exactly
+// two accounts, in this order: (1) ····9959 -- margin, agentic_allowed=false, ~$0.47, and (2)
+// ····3480 -- cash, nicknamed "Agentic", agentic_allowed=true, $200, the ONLY account this agent
+// may trade (the same account resolveTradingAccount() below resolves for every order). Found in
+// production 2026-08-10: the agent called robinhood_get_account, was told the balance was $0.47
+// with no positions and no open orders, and reasoned from those numbers -- silently reading an
+// account it could never trade, while the real $200 tradeable account went unreported.
+//
+// The 2026-08-06 fix on fetchConcurrentPositionCount (below) already closed this exact class of bug
+// for the concurrency cap, by having it take accountId as a parameter from a caller that had
+// already resolved it strictly. The three READ tools have no such caller to inherit a correct id
+// from -- they are the entry point -- so the fix belongs here, in resolveAccount() itself.
+//
+// A prior version of this file's comments argued "a wrong guess on which account to DISPLAY is just
+// confusing, while a wrong guess on which to TRADE is unrecoverable," and left this resolver
+// unfixed on that basis. The first half of that judgment was wrong: a trading agent reasons off the
+// balance and positions it is shown, so a wrong display is not cosmetic -- it silently misinforms
+// every downstream decision, which is exactly what the 2026-08-10 incident above demonstrates.
+// Reads now resolve to the same agentic_allowed account the trading path trades in whenever one
+// exists, so what the agent reads and what it can trade are always the same account.
+//
+// This stays a SEPARATE function from resolveTradingAccount(), not a shared helper, because the two
+// deliberately answer "which account?" with different failure philosophies:
+//   - Zero agentic_allowed accounts: falls back to the first account in the list (the old
+//     firstAccount() behavior), labeled explicitly as not tradeable (see accountLabel() above),
+//     rather than throwing the way resolveTradingAccount() does. A read tool that errors here hands
+//     the agent nothing to work with -- no balance, no positions, no orders -- while a clearly
+//     labeled non-tradeable account is honest AND still useful context (e.g. "$0.47 sitting in an
+//     account you cannot trade" is a real, informative answer). Nothing a read tool returns can
+//     place an order, so there is no unrecoverable-mistake stake to justify refusing outright.
+//   - Multiple agentic_allowed accounts: uses the first one by list order, labeled with the
+//     ambiguity count, rather than refusing the way resolveTradingAccount() does. Again, a read has
+//     no wrong-account-trades-real-money stake -- showing one real, tradeable account's real numbers
+//     beats showing nothing, and the label makes the ambiguity visible instead of silent.
+export interface ResolvedReadAccount {
+  id: string
+  raw: unknown
+  // Whether `id` is an agentic_allowed=true account, i.e. the same account order placement would
+  // trade into -- false only in the zero-eligible-accounts fallback case above.
+  tradeable: boolean
+  // How many agentic_allowed=true accounts existed in this get_accounts response. 0 in the fallback
+  // case; >1 flags the "picked first by list order" ambiguity that accountLabel() surfaces.
+  agenticCount: number
+}
 
-async function resolveAccount(forceRefresh = false): Promise<{ id: string; raw: unknown }> {
+let cachedAccount: ResolvedReadAccount | undefined
+
+async function resolveAccount(forceRefresh = false): Promise<ResolvedReadAccount> {
   if (!forceRefresh && cachedAccount) return cachedAccount
   const raw = await mcpCall('get_accounts', {})
-  const account = firstAccount(raw)
-  const id = account.account_number ?? account.id ?? account.account_id
+  const accounts = extractAccountList(raw)
+  const eligible = accounts.filter((a) => a.agentic_allowed === true)
+  // Prefer the agentic-allowed account (first by list order if more than one); only fall back to
+  // the unfiltered first-in-list account when NO account is agentic_allowed=true.
+  const chosen = eligible.length > 0 ? eligible[0] : firstAccount(raw)
+  const id = chosen.account_number ?? chosen.id ?? chosen.account_id
   if (id === undefined || id === null || id === '') {
     throw new Error(`Robinhood get_accounts response had no recognizable account id: ${JSON.stringify(raw)}`)
   }
-  cachedAccount = { id: String(id), raw }
+  // Computed and assigned together so a cached value can never carry an id from one resolution
+  // paired with tradeable/agenticCount from another -- the whole outcome is one atomic snapshot of
+  // a single get_accounts response, cached (or not) as a unit.
+  cachedAccount = { id: String(id), raw, tradeable: eligible.length > 0, agenticCount: eligible.length }
   return cachedAccount
 }
 
@@ -415,22 +490,32 @@ async function resolveAccount(forceRefresh = false): Promise<{ id: string; raw: 
 // `{data: {accounts: [...]}, guide}` -- this function already handled that nested case correctly
 // (it was the ONE helper in this section that did, before the rest were fixed to match). Kept as
 // its own function, distinct from firstAccount's now-shared extractGetAccountsResponse, only
-// because resolveTradingAccount below wants the raw account objects while firstAccount wants just
-// the first one -- both now delegate to the same extraction logic.
+// because resolveAccount() above and resolveTradingAccount() below both want the raw account
+// objects while firstAccount wants just the first one -- all three now delegate to the same
+// extraction logic.
 function extractAccountList(raw: unknown): Record<string, unknown>[] {
   return extractGetAccountsResponse(raw)
 }
 
-// Strict account resolution for real-money order placement (placeOrder / closePosition) -- NOT
-// used by the read-only account/position/order snapshot tools, which keep using the looser
-// resolveAccount()/firstAccount() above unchanged. That split is deliberate: get_accounts' own
-// schema states, verbatim, that account_number "Must come from the user or be clearly implied --
-// never default from get_accounts. Must be agentic_allowed=true" for every review_*/place_*/
-// cancel_* tool, and that agentic_allowed is the "Sole source of truth for eligibility." A wrong
-// guess here places a real order in the wrong account, which is unrecoverable -- a wrong guess on
-// which account's balance to merely DISPLAY is just confusing. So this reads fresh (no caching,
-// unlike resolveAccount's cachedAccount) and rejects outright on zero or multiple agentic-allowed
-// matches instead of silently taking the first account the way firstAccount() does.
+// Strict account resolution for real-money order placement (placeOrder / closePosition) -- still a
+// SEPARATE function from resolveAccount() above (used by the read-only account/position/order
+// snapshot tools), but the REASON for the split changed 2026-08-10. This function's own comment
+// used to argue "a wrong guess on which account's balance to merely DISPLAY is just confusing,"
+// unlike an order placed in the wrong account, which is unrecoverable -- and used that to justify
+// leaving the read path on a plain first-in-list lookup with no agentic_allowed filter at all. That
+// reasoning was correct about the ORDER path but wrong to use as an excuse not to fix the READ path
+// -- see resolveAccount()'s own comment above for the 2026-08-10 production incident that disproved
+// it (an agent reasoned off a $0.47 balance from the wrong account and concluded, wrongly, that it
+// had no tradeable capital). resolveAccount() now targets the same agentic_allowed account this
+// function does whenever exactly one exists; the two differ only in what happens when that account
+// is AMBIGUOUS or ABSENT. Here, that must still mean refusing outright: get_accounts' own schema
+// states, verbatim, that account_number "Must come from the user or be clearly implied -- never
+// default from get_accounts. Must be agentic_allowed=true" for every review_*/place_*/cancel_*
+// tool, and that agentic_allowed is the "Sole source of truth for eligibility" -- a wrong guess
+// here places a real order in the wrong, unrecoverable account. resolveAccount() instead falls back
+// to a clearly labeled best-effort account, because a read has no such one-way door. So this
+// function still reads fresh (no caching, unlike resolveAccount's cachedAccount) and still rejects
+// outright on zero or multiple agentic-allowed matches -- resolveAccount() never rejects.
 async function resolveTradingAccount(): Promise<string> {
   const raw = await mcpCall('get_accounts', {})
   const accounts = extractAccountList(raw)
@@ -814,14 +899,28 @@ function isInStopRestrictedWindow(now: Date = new Date()): boolean {
 // of why "nobody has ever made an authenticated call to this server beyond tools/list": even past
 // the Accept-header/SSE-framing fixes in mcpCall(), these calls still had no way to succeed.
 
-async function fetchAccountSnapshot(): Promise<{ accountId: string; accountsRaw: unknown; portfolioRaw: unknown }> {
-  const { id, raw } = await resolveAccount()
+// tradeable/agenticCount pass straight through from resolveAccount()'s resolution so the caller
+// (executeRobinhoodTool's read-tool cases) can hand them to accountLabel() -- see resolveAccount()'s
+// 2026-08-10 comment for why the read path now needs to carry this instead of just an id.
+async function fetchAccountSnapshot(): Promise<{
+  accountId: string
+  accountsRaw: unknown
+  portfolioRaw: unknown
+  tradeable: boolean
+  agenticCount: number
+}> {
+  const { id, raw, tradeable, agenticCount } = await resolveAccount()
   const portfolioRaw = await mcpCall('get_portfolio', { account_number: id })
-  return { accountId: id, accountsRaw: raw, portfolioRaw }
+  return { accountId: id, accountsRaw: raw, portfolioRaw, tradeable, agenticCount }
 }
 
-async function fetchAllPositions(): Promise<{ accountId: string; positions: Record<string, unknown>[] }> {
-  const { id } = await resolveAccount()
+async function fetchAllPositions(): Promise<{
+  accountId: string
+  positions: Record<string, unknown>[]
+  tradeable: boolean
+  agenticCount: number
+}> {
+  const { id, tradeable, agenticCount } = await resolveAccount()
   const [equityRaw, optionRaw] = await Promise.all([
     mcpCall('get_equity_positions', { account_number: id }),
     mcpCall('get_option_positions', { account_number: id, nonzero: true }),
@@ -830,11 +929,16 @@ async function fetchAllPositions(): Promise<{ accountId: string; positions: Reco
     ...extractPositions(equityRaw).map((p) => ({ ...p, instrument: 'equity' })),
     ...extractPositions(optionRaw).map((p) => ({ ...p, instrument: 'option' })),
   ]
-  return { accountId: id, positions }
+  return { accountId: id, positions, tradeable, agenticCount }
 }
 
-async function fetchAllOrders(): Promise<{ accountId: string; orders: Record<string, unknown>[] }> {
-  const { id } = await resolveAccount()
+async function fetchAllOrders(): Promise<{
+  accountId: string
+  orders: Record<string, unknown>[]
+  tradeable: boolean
+  agenticCount: number
+}> {
+  const { id, tradeable, agenticCount } = await resolveAccount()
   const [equityRaw, optionRaw] = await Promise.all([
     mcpCall('get_equity_orders', { account_number: id }),
     mcpCall('get_option_orders', { account_number: id }),
@@ -843,7 +947,7 @@ async function fetchAllOrders(): Promise<{ accountId: string; orders: Record<str
     ...extractOrders(equityRaw).map((o) => ({ ...o, instrument: 'equity' })),
     ...extractOrders(optionRaw).map((o) => ({ ...o, instrument: 'option' })),
   ]
-  return { accountId: id, orders }
+  return { accountId: id, orders, tradeable, agenticCount }
 }
 
 // Equity order states, per get_equity_orders' own inputSchema (2026-08-06 dump): new, queued,
@@ -867,12 +971,16 @@ function filterOrdersByStatus(orders: Record<string, unknown>[], statusFilter: s
 // Concurrent-position cap: positions already held PLUS orders still working, same as Tradier's
 // "positions.length + pendingEntries.length" -- a stack of pending entries should count against
 // the cap even before any of them fill. Takes accountId as a PARAMETER rather than resolving its
-// own via resolveAccount() (a real bug fixed 2026-08-06): resolveAccount()/firstAccount() return
-// whichever account is FIRST in get_accounts' list -- confirmed live to be the DEFAULT account, not
-// necessarily the agentic_allowed=true one placeOrder actually trades in (the live account behind
-// this integration has exactly that split: a default margin account with agentic_allowed=false, and
-// a separate nicknamed "Agentic" cash account with agentic_allowed=true). Independently
-// re-resolving here meant the cap could silently count positions/orders in the WRONG account. The
+// own via resolveAccount() (a real bug fixed 2026-08-06): at the time, resolveAccount()/firstAccount()
+// returned whichever account is FIRST in get_accounts' list, unfiltered -- confirmed live to be the
+// DEFAULT account, not necessarily the agentic_allowed=true one placeOrder actually trades in (the
+// live account behind this integration has exactly that split: a default margin account with
+// agentic_allowed=false, and a separate nicknamed "Agentic" cash account with agentic_allowed=true).
+// Independently re-resolving here meant the cap could silently count positions/orders in the WRONG
+// account. (resolveAccount() itself was later fixed too, 2026-08-10, to prefer the agentic account --
+// but this function still takes accountId as a parameter rather than depending on that, since its
+// caller already resolved the strict, always-correct trading account and there is no reason for two
+// independent resolutions to exist for one order's concurrency check.) The
 // caller (placeOrder) already resolved accountId via the strict resolveTradingAccount() before
 // calling this -- that is the account being traded into, and now the only one used here too.
 async function fetchConcurrentPositionCount(accountId: string): Promise<number> {
@@ -1118,20 +1226,24 @@ function ROBINHOOD_TOOLS(): Anthropic.Tool[] {
     {
       name: 'robinhood_get_account',
       description:
-        'Get the Robinhood account snapshot: equity, cash, buying power, and day P&L. There is exactly one Robinhood ' +
-        'account -- no sandbox, no tiers.',
+        'Get the Robinhood account snapshot: equity, cash, buying power, and day P&L. The login behind this ' +
+        'integration may have more than one Robinhood account -- this always targets the same agentic-allowed ' +
+        'account order placement trades into; the result label states which account and whether it is tradeable.',
       input_schema: { type: 'object' as const, properties: {}, required: [] },
     },
     {
       name: 'robinhood_get_positions',
-      description: 'List all currently open equity and option positions, each tagged with its instrument type.',
+      description:
+        'List all currently open equity and option positions, each tagged with its instrument type, for the same ' +
+        'agentic-allowed account order placement trades into.',
       input_schema: { type: 'object' as const, properties: {}, required: [] },
     },
     {
       name: 'robinhood_get_orders',
       description:
-        'List recent equity and option orders, each tagged with its instrument type. Use status=open for working ' +
-        'orders, status=closed for filled/canceled/rejected history.',
+        'List recent equity and option orders, each tagged with its instrument type, for the same agentic-allowed ' +
+        'account order placement trades into. Use status=open for working orders, status=closed for ' +
+        'filled/canceled/rejected history.',
       input_schema: {
         type: 'object' as const,
         properties: {
@@ -1378,19 +1490,21 @@ export async function executeRobinhoodTool(
   try {
     switch (name) {
       case 'robinhood_get_account': {
-        const { accountId, accountsRaw, portfolioRaw } = await fetchAccountSnapshot()
-        return { content: `${accountLabel(accountId)}\n${JSON.stringify({ account: accountsRaw, portfolio: portfolioRaw }, null, 2)}` }
+        const { accountId, accountsRaw, portfolioRaw, tradeable, agenticCount } = await fetchAccountSnapshot()
+        return {
+          content: `${accountLabel(accountId, { tradeable, agenticCount })}\n${JSON.stringify({ account: accountsRaw, portfolio: portfolioRaw }, null, 2)}`,
+        }
       }
       case 'robinhood_get_positions': {
-        const { accountId, positions } = await fetchAllPositions()
-        return { content: `${accountLabel(accountId)}\n${JSON.stringify(positions, null, 2)}` }
+        const { accountId, positions, tradeable, agenticCount } = await fetchAllPositions()
+        return { content: `${accountLabel(accountId, { tradeable, agenticCount })}\n${JSON.stringify(positions, null, 2)}` }
       }
       case 'robinhood_get_orders': {
         const statusFilter = (input.status as string) ?? 'open'
         const limit = (input.limit as number) ?? 50
-        const { accountId, orders } = await fetchAllOrders()
+        const { accountId, orders, tradeable, agenticCount } = await fetchAllOrders()
         const filtered = filterOrdersByStatus(orders, statusFilter)
-        return { content: `${accountLabel(accountId)}\n${JSON.stringify(filtered.slice(0, limit), null, 2)}` }
+        return { content: `${accountLabel(accountId, { tradeable, agenticCount })}\n${JSON.stringify(filtered.slice(0, limit), null, 2)}` }
       }
       case 'robinhood_place_order':
         return await placeOrder(input, ctx)

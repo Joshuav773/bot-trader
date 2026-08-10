@@ -2100,4 +2100,193 @@ describe('robinhood', () => {
       expect(equityPositionCalls.every((c) => c.params.arguments.account_number === AGENTIC_ACCOUNT)).toBe(true)
     })
   })
+
+  // ── Read-account resolution (fixed 2026-08-10, real production bug) ────────────────────────
+  // Before this fix, robinhood_get_account/get_positions/get_orders resolved through
+  // resolveAccount()/firstAccount(), which returns get_accounts' list[0] with NO agentic_allowed
+  // filter -- confirmed live to be the wrong account on the owner's real login (a default margin
+  // account, agentic_allowed=false, ~$0.47, returned FIRST; a separate "Agentic" cash account,
+  // agentic_allowed=true, $200, returned second). Found in production 2026-08-10: the agent asked
+  // for its balance, was told $0.47 with no positions and no orders, and reasoned from an account
+  // it could never trade. These tests pin the fix: the read tools now resolve the same
+  // agentic_allowed account order placement trades into (falling back to a clearly labeled,
+  // explicitly non-tradeable account only when no agentic_allowed account exists at all), while
+  // resolveTradingAccount() -- the strict resolver behind order placement -- is untouched and still
+  // refuses to guess.
+  describe('read-account resolution (fixed 2026-08-10)', () => {
+    beforeEach(() => {
+      vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', 'fake-refresh-token')
+    })
+
+    const DEFAULT_ACCOUNT = 'acct-default-9959' // margin, agentic_allowed=false -- production's ~$0.47 account
+    const AGENTIC_ACCOUNT = 'acct-agentic-3480' // cash "Agentic", agentic_allowed=true -- production's $200 account
+
+    // A hand-rolled fetch mock (rather than mockRobinhoodFetch, which returns the same
+    // balance/positions/orders regardless of which account_number was asked for) so each test can
+    // prove it read the RIGHT account's real, distinct data -- not just that some call succeeded.
+    function twoAccountFetchMock(accounts: Record<string, unknown>[]) {
+      return vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url)
+        if (u === TOKEN_URL) return jsonResponse(200, { access_token: 'fake-access-token', expires_in: 300 })
+        if (u === MCP_URL) {
+          const body = JSON.parse(String(init?.body)) as { params: { name: string; arguments: PlaceOrderArgs } }
+          const { name, arguments: args } = body.params
+          switch (name) {
+            case 'get_accounts':
+              return jsonResponse(200, dataResult({ accounts }))
+            case 'get_portfolio': {
+              if (!args.account_number) throw new Error('twoAccountFetchMock: get_portfolio called without account_number')
+              const total = args.account_number === AGENTIC_ACCOUNT ? '200' : '0.47'
+              return jsonResponse(200, dataResult({ total_value: total }))
+            }
+            case 'get_equity_positions': {
+              if (!args.account_number) throw new Error('twoAccountFetchMock: get_equity_positions called without account_number')
+              const positions = args.account_number === AGENTIC_ACCOUNT ? [{ symbol: 'AAPL', quantity: '1' }] : []
+              return jsonResponse(200, dataResult({ positions }))
+            }
+            case 'get_option_positions':
+              return jsonResponse(200, dataResult({ positions: [] }))
+            case 'get_equity_orders': {
+              if (!args.account_number) throw new Error('twoAccountFetchMock: get_equity_orders called without account_number')
+              const orders = args.account_number === AGENTIC_ACCOUNT ? [{ id: 'order-agentic-1', state: 'confirmed', symbol: 'AAPL' }] : []
+              return jsonResponse(200, dataResult({ orders }))
+            }
+            case 'get_option_orders':
+              return jsonResponse(200, dataResult({ orders: [] }))
+            default:
+              throw new Error(`twoAccountFetchMock: unexpected tool ${name}`)
+          }
+        }
+        throw new Error(`twoAccountFetchMock: unexpected URL ${u}`)
+      })
+    }
+
+    const PRODUCTION_SHAPE_ACCOUNTS = [
+      { account_number: DEFAULT_ACCOUNT, type: 'margin', is_default: true, agentic_allowed: false },
+      { account_number: AGENTIC_ACCOUNT, type: 'cash', nickname: 'Agentic', is_default: false, agentic_allowed: true },
+    ]
+
+    it('robinhood_get_account reports the agentic ($200) account, not the first-listed non-agentic ($0.47) account -- the exact production shape', async () => {
+      const fetchMock = twoAccountFetchMock(PRODUCTION_SHAPE_ACCOUNTS)
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_get_account', {})
+      const label = result.content.split('\n')[0] // the raw JSON body below legitimately echoes BOTH accounts (see accountsRaw) -- only the label itself asserts which one was SELECTED
+
+      expect(result.is_error).toBeFalsy()
+      expect(label).toMatch(/3480/)
+      expect(label).not.toMatch(/9959/)
+      expect(result.content).toMatch(/"total_value":\s*"200"/)
+      expect(label).toMatch(/agentic-allowed/)
+      expect(label).not.toMatch(/NOT TRADEABLE/)
+    })
+
+    it('robinhood_get_positions reports the agentic account\'s positions, not the (empty) default account\'s', async () => {
+      const fetchMock = twoAccountFetchMock(PRODUCTION_SHAPE_ACCOUNTS)
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_get_positions', {})
+
+      expect(result.is_error).toBeFalsy()
+      expect(result.content).toMatch(/3480/)
+      expect(result.content).toMatch(/AAPL/)
+    })
+
+    it('robinhood_get_orders reports the agentic account\'s orders, not the (empty) default account\'s', async () => {
+      const fetchMock = twoAccountFetchMock(PRODUCTION_SHAPE_ACCOUNTS)
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_get_orders', {})
+
+      expect(result.is_error).toBeFalsy()
+      expect(result.content).toMatch(/3480/)
+      expect(result.content).toMatch(/order-agentic-1/)
+    })
+
+    it('zero agentic_allowed accounts: falls back to the first account instead of erroring, and labels it NOT TRADEABLE', async () => {
+      const fetchMock = twoAccountFetchMock([
+        { account_number: DEFAULT_ACCOUNT, agentic_allowed: false },
+        { account_number: 'acct-other-0000', agentic_allowed: false },
+      ])
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_get_account', {})
+
+      // A read tool with nothing tradeable behind it still returns real data (the design choice:
+      // a labeled fallback beats an error that hands the agent nothing to reason from), but it
+      // must say, unambiguously, that this account cannot be traded.
+      expect(result.is_error).toBeFalsy()
+      expect(result.content).toMatch(/9959/)
+      expect(result.content).toMatch(/NOT TRADEABLE/)
+    })
+
+    it('multiple agentic_allowed accounts: picks the first by list order instead of refusing, and labels the ambiguity', async () => {
+      const fetchMock = twoAccountFetchMock([
+        { account_number: 'acct-agentic-first-1111', agentic_allowed: true },
+        { account_number: 'acct-agentic-second-2222', agentic_allowed: true },
+      ])
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_get_account', {})
+      const label = result.content.split('\n')[0] // the raw JSON body below legitimately echoes BOTH accounts -- only the label asserts which one was SELECTED
+
+      expect(result.is_error).toBeFalsy()
+      expect(label).toMatch(/1111/)
+      expect(label).not.toMatch(/2222/)
+      expect(label).toMatch(/1 of 2 such accounts/)
+    })
+
+    it('caches the resolved read account across calls -- get_accounts is fetched only once for two separate read-tool calls', async () => {
+      const fetchMock = twoAccountFetchMock(PRODUCTION_SHAPE_ACCOUNTS)
+      vi.stubGlobal('fetch', fetchMock)
+
+      await rh.executeRobinhoodTool('robinhood_get_account', {})
+      const second = await rh.executeRobinhoodTool('robinhood_get_positions', {})
+
+      // Second call must still reflect the correctly-cached agentic account (3480), not silently
+      // regress to something else on a cache hit.
+      expect(second.content).toMatch(/3480/)
+
+      const getAccountsCalls = fetchMock.mock.calls.filter(([url, init]) => {
+        if (String(url) !== MCP_URL) return false
+        const body = JSON.parse(String((init as RequestInit | undefined)?.body)) as { params: { name: string } }
+        return body.params.name === 'get_accounts'
+      })
+      expect(getAccountsCalls).toHaveLength(1)
+    })
+
+    it('regression: the order path still refuses to place into the non-agentic default account and only ever trades the agentic account, even after a read call on the same account list', async () => {
+      stubLiveCreds()
+      const fetchMock = mockRobinhoodFetch({
+        equity: 10000,
+        accounts: PRODUCTION_SHAPE_ACCOUNTS,
+        equityOrders: [{ id: 'order-1', state: 'filled', average_price: '100' }],
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      // Exercise (and cache) the LOOSE read resolver first -- it must not leak into, or be reused
+      // by, the STRICT trading resolution that follows.
+      const readResult = await rh.executeRobinhoodTool('robinhood_get_account', {})
+      expect(readResult.content).toMatch(/3480/)
+
+      const order = {
+        symbol: 'AAPL',
+        qty: 1,
+        side: 'buy' as const,
+        type: 'limit' as const,
+        limit_price: 100,
+        stop_loss_price: 95,
+        take_profit_price: 110,
+        rationale: 'read-then-trade account isolation check',
+      }
+      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', order)
+      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
+      expect(token).toBeTruthy()
+      await rh.executeRobinhoodTool('robinhood_place_order', { ...order, confirmation_token: token }, { userMessage: `yes place it ${token}` })
+
+      const entryArgs = callsFor(fetchMock, 'place_equity_order').find((a) => a.type === 'limit')
+      expect(entryArgs?.account_number).toBe(AGENTIC_ACCOUNT)
+      expect(entryArgs?.account_number).not.toBe(DEFAULT_ACCOUNT)
+    })
+  })
 })
