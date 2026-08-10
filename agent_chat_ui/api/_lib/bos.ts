@@ -140,51 +140,92 @@ function findConsecutiveBreak(
   return undefined
 }
 
-// Detects a Break of Structure from H4 candles. Checks the uptrend-break (-> SHORT) case first;
-// if that doesn't produce a fresh BOS, checks the downtrend-break (-> LONG) case. This is an
-// arbitrary-but-deterministic tie-break for the pathological case where a synthetic/edge candle
-// set satisfies both conditions at once -- same convention as continuation.ts's findBreakRetest
-// (LONG checked before SHORT).
-export function detectBos(h4Candles: OhlcCandle[]): BosEvent | undefined {
+// A candidate break for one direction, paired with its recency (`age` = bars between its second
+// break candle and the end of the array -- smaller is fresher, same definition detectBos always
+// used internally).
+export interface BosCandidate {
+  event: BosEvent
+  age: number
+}
+
+function detectUptrendBreak(h4Candles: OhlcCandle[]): BosCandidate | undefined {
   const lows = findSwingLows(h4Candles)
   const hl = mostRecentHigherLow(lows)
-  if (hl) {
-    const brk = findConsecutiveBreak(h4Candles, hl.index + 1, hl.price, true)
-    if (brk) {
-      const [, i2] = brk
-      const age = h4Candles.length - 1 - i2
-      if (age <= STALE_BOS_BARS) {
-        return {
-          brokenDirection: 'UPTREND',
-          newDirection: 'SHORT',
-          level: hl.price,
-          levelTime: hl.time,
-          breakCandleTimes: [h4Candles[brk[0]].time, h4Candles[i2].time],
-        }
-      }
-    }
+  if (!hl) return undefined
+  const brk = findConsecutiveBreak(h4Candles, hl.index + 1, hl.price, true)
+  if (!brk) return undefined
+  const [i1, i2] = brk
+  const age = h4Candles.length - 1 - i2
+  if (age > STALE_BOS_BARS) return undefined
+  return {
+    age,
+    event: {
+      brokenDirection: 'UPTREND',
+      newDirection: 'SHORT',
+      level: hl.price,
+      levelTime: hl.time,
+      breakCandleTimes: [h4Candles[i1].time, h4Candles[i2].time],
+    },
   }
+}
 
+// Mirror of detectUptrendBreak.
+function detectDowntrendBreak(h4Candles: OhlcCandle[]): BosCandidate | undefined {
   const highs = findSwingHighs(h4Candles)
   const lh = mostRecentLowerHigh(highs)
-  if (lh) {
-    const brk = findConsecutiveBreak(h4Candles, lh.index + 1, lh.price, false)
-    if (brk) {
-      const [, i2] = brk
-      const age = h4Candles.length - 1 - i2
-      if (age <= STALE_BOS_BARS) {
-        return {
-          brokenDirection: 'DOWNTREND',
-          newDirection: 'LONG',
-          level: lh.price,
-          levelTime: lh.time,
-          breakCandleTimes: [h4Candles[brk[0]].time, h4Candles[i2].time],
-        }
-      }
-    }
+  if (!lh) return undefined
+  const brk = findConsecutiveBreak(h4Candles, lh.index + 1, lh.price, false)
+  if (!brk) return undefined
+  const [i1, i2] = brk
+  const age = h4Candles.length - 1 - i2
+  if (age > STALE_BOS_BARS) return undefined
+  return {
+    age,
+    event: {
+      brokenDirection: 'DOWNTREND',
+      newDirection: 'LONG',
+      level: lh.price,
+      levelTime: lh.time,
+      breakCandleTimes: [h4Candles[i1].time, h4Candles[i2].time],
+    },
   }
+}
 
-  return undefined
+// Picks the more recent (smaller `age`) of the two candidates. Exported so the tie rule below is
+// directly unit-testable on synthetic inputs (see the comment on why a real tie can't be
+// constructed from actual candles).
+//
+// TIE RULE: on an exact age tie, SHORT wins. This branch is unreachable from detectBos's real
+// candle scanning -- a tie requires both candidates' SECOND break candle to be the SAME array
+// index, but findConsecutiveBreak requires that candle to be simultaneously bearish (close <
+// open, the uptrend-break/SHORT condition) and bullish (close > open, the downtrend-break/LONG
+// condition), which is a contradiction (and if close === open, neither condition holds, so
+// neither candidate would exist at all). Kept explicit and deterministic anyway -- defensive
+// against that invariant ever changing, not a case this code expects to hit -- and picking SHORT
+// preserves the pre-fix ordering in this theoretical case rather than an arbitrary new default.
+export function pickMoreRecentBreak(short: BosCandidate | undefined, long: BosCandidate | undefined): BosEvent | undefined {
+  if (!short) return long?.event
+  if (!long) return short.event
+  return long.age < short.age ? long.event : short.event
+}
+
+// Detects a Break of Structure from H4 candles. Evaluates BOTH the uptrend-break (-> SHORT) and
+// downtrend-break (-> LONG) cases and returns whichever is more recent (see pickMoreRecentBreak).
+//
+// This is NOT a synthetic edge case: it's ordinary price action. A downtrend reversing into an
+// uptrend (or vice versa) routinely leaves a stale structural break in the OLD direction sitting
+// in the candle history alongside a fresh break in the NEW direction, both inside
+// STALE_BOS_BARS -- e.g. a Higher Low broken days ago (declining into the reversal) next to a
+// Lower High broken hours ago (confirming it). Evaluating only one branch and returning
+// immediately (the pre-2026-08-06 behavior) meant whichever direction happened to be checked
+// first -- SHORT, unconditionally -- always won, even when the LONG break was the one price
+// actually followed. Confirmed live on USD_CHF H1 2026-08-06: a 14-bar-old SHORT break and an
+// 8-bar-old LONG break both qualified; the old code returned the stale SHORT while price rallied
+// on the fresh LONG.
+export function detectBos(h4Candles: OhlcCandle[]): BosEvent | undefined {
+  const short = detectUptrendBreak(h4Candles)
+  const long = detectDowntrendBreak(h4Candles)
+  return pickMoreRecentBreak(short, long)
 }
 
 // First entry after a confirmed BOS: the first fractal swing (high for a SHORT/uptrend-break,

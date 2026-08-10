@@ -5,6 +5,8 @@
 // still not called from confluence.ts or validate-setup.ts. isDoji IS exported and used by
 // validate-setup.ts's checkRejectionCandle (2026-07-29) -- see that function's comment for why.
 
+import type { Direction } from './trade-math.js'
+
 export interface Candle {
   time: string
   open: number
@@ -156,4 +158,51 @@ export function sma(values: number[], period: number): number | undefined {
   if (values.length < period) return undefined
   const window = values.slice(-period)
   return window.reduce((a, b) => a + b, 0) / period
+}
+
+// Momentum-contradiction detector (the 2026-08-06 USD/CHF miss, confluence.ts): scanPair's H4
+// structure call comes from the last two fractal swing highs/lows, which by construction lag price
+// -- on 2026-08-06 it read BEARISH/SHORT off two descending H4 swings while the three H4 candles
+// immediately before the scan were ALL strong-bodied bullish candles closing in the top of their
+// own range (81-92%), and price broke the zone ceiling within 2 hours. This is a pure, mechanical
+// check for that exact shape: fires only when ALL of the last 3 (completed) candles have a real
+// body (>=50% of their own high-low range) AND close in the outer third of that range, unanimously
+// opposing the claimed direction -- one weak or mixed candle among the three is enough to NOT fire,
+// on purpose, since this is meant to flag unanimous momentum, not ordinary noise. Information only
+// (see confluence.ts's PairScanResult.reasons) -- never a gate, matching this codebase's standing
+// convention that higher-timeframe/momentum reads are disclosed, not enforced.
+const MOMENTUM_BODY_RATIO = 0.5
+const MOMENTUM_CLOSE_POSITION = 0.67
+
+export function checkMomentumContradiction(
+  candles: Candle[],
+  direction: Direction,
+): { fires: boolean; reason?: string } {
+  const last3 = candles.filter((c) => c.complete !== false).slice(-3)
+  if (last3.length < 3) return { fires: false }
+
+  const allOppose = last3.every((c) => {
+    const range = candleRange(c)
+    if (range <= 0) return false
+    if (candleBody(c) / range < MOMENTUM_BODY_RATIO) return false
+    if (direction === 'SHORT') {
+      // Opposing a SHORT read: a strong bullish candle closing high in its own range.
+      if (!isBullish(c)) return false
+      return (c.close - c.low) / range >= MOMENTUM_CLOSE_POSITION
+    }
+    // Opposing a LONG read: a strong bearish candle closing low in its own range.
+    if (!isBearish(c)) return false
+    return (c.high - c.close) / range >= MOMENTUM_CLOSE_POSITION
+  })
+
+  if (!allOppose) return { fires: false }
+
+  const structureLabel = direction === 'SHORT' ? 'BEARISH' : 'BULLISH'
+  const opposingLabel = direction === 'SHORT' ? 'bullish' : 'bearish'
+  return {
+    fires: true,
+    reason:
+      `MOMENTUM CONFLICT: last 3 H4 candles are strong-bodied ${opposingLabel} against the ${structureLabel} read -- ` +
+      'fractal swings lag; the label may be stale.',
+  }
 }

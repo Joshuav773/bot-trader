@@ -78,6 +78,30 @@ describe('walkForward — no lookahead bias', () => {
       expect(callsFull[k]).toEqual(callsTrunc[k])
     }
   })
+
+  // Regression test for the 2026-08-05 off-by-one: h1Ptr's advance loop used to compare with `<=`
+  // instead of `<`, so an H1 candle whose OWN time exactly equaled the step's closeTime (a candle
+  // that opens AT closeTime and closes one bar-interval later -- i.e. hasn't happened yet) was
+  // included in h1Slice. buildH1's hour-aligned candles line up exactly with buildH4's 4h steps
+  // (every step's closeTime is itself an H1 candle's own open time), so this fixture reliably
+  // exercises the boundary on every single step, not just by chance.
+  it('never hands the signal function an h1 candle whose time is >= the step closeTime (no lookahead)', () => {
+    const h4 = buildH4(20) // hours 0,4,...,76
+    const h1 = buildH1(90) // hours 0..89 -- plenty of candles straddling every step's closeTime
+
+    const calls: RecordedCall[] = []
+    walkForward(PAIR, h4, h1, { warmup: 10, signal: recordingSignal(calls), h1Lookback: 10 })
+
+    expect(calls.length).toBe(10) // steps 10..19, sanity check the fixture still exercises every step
+    for (const call of calls) {
+      const lastH4Time = call.h4Times[call.h4Times.length - 1]
+      const closeTime = new Date(lastH4Time).getTime() + 4 * 60 * 60 * 1000
+      expect(call.h1Times.length).toBeGreaterThan(0) // sanity: the boundary candle would otherwise go unchecked
+      for (const h1Time of call.h1Times) {
+        expect(new Date(h1Time).getTime()).toBeLessThan(closeTime)
+      }
+    }
+  })
 })
 
 describe('walkForward — conservative both-touched exit resolution', () => {

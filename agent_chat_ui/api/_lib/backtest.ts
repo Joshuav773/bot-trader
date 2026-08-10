@@ -198,10 +198,15 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
   const h4Times = h4.map((c) => t(c.time))
   const h1Times = h1.map((c) => t(c.time))
 
-  // INVARIANT: h1Ptr is always the count of h1 candles with time <= the current step's closeTime --
-  // equivalently, the index of the first h1 candle strictly AFTER closeTime. h4Times is strictly
-  // increasing (a real candle series) and stepMs is constant, so closeTime = h4Times[i] + stepMs is
-  // monotonically non-decreasing as i advances -- and i only ever increases through this loop
+  // INVARIANT: h1Ptr is always the count of h1 candles with time < the current step's closeTime --
+  // equivalently, the index of the first h1 candle whose OWN time is >= closeTime. (2026-08-05 fix:
+  // this was `<=`, off by one candle -- a candle whose time equals closeTime has not closed yet, it
+  // opens exactly AT closeTime and closes one bar-interval later, so `<=` handed the signal function
+  // a full bar of price action that hadn't happened yet at the decision instant, AND excluded that
+  // same real future candle from the exit walk below, which starts at h1Ptr -- misclassified in
+  // both directions.) h4Times is strictly increasing (a real candle series) and stepMs is constant,
+  // so closeTime = h4Times[i] + stepMs is monotonically non-decreasing as i advances -- and i only
+  // ever increases through this loop
   // (either i++ on no-signal, or the skip-past-exit while loop below). That means h1Ptr only ever
   // needs to move FORWARD across the ENTIRE walk: one pointer, advanced a little further at each
   // step, does the job of a fresh O(h1.length) filter per step. It is not reset between iterations
@@ -214,10 +219,10 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
     const closeTime = h4Times[i] + stepMs
     const h4Slice = h4.slice(0, i + 1)
     // Advance the pointer past every h1 candle now known to have closed by closeTime. Equivalent to
-    // the old `h1.filter((c) => t(c.time) <= closeTime)` in the candles it selects (h1 is
-    // time-sorted, so "count of candles <= closeTime" and "filter <= closeTime" select the same
-    // prefix) -- just without re-scanning candles already counted on a prior step.
-    while (h1Ptr < h1.length && h1Times[h1Ptr] <= closeTime) h1Ptr++
+    // `h1.filter((c) => t(c.time) < closeTime)` in the candles it selects (h1 is time-sorted, so
+    // "count of candles < closeTime" and "filter < closeTime" select the same prefix) -- just
+    // without re-scanning candles already counted on a prior step.
+    while (h1Ptr < h1.length && h1Times[h1Ptr] < closeTime) h1Ptr++
     const h1Slice = h1.slice(Math.max(0, h1Ptr - h1Lookback), h1Ptr)
     const mid = stepCandle.close
 
@@ -229,10 +234,13 @@ export function walkForward(pair: string, h4: OhlcCandle[], h1: OhlcCandle[], op
 
     // ENTRY SIMULATION: one open trade per pair at a time (enforced structurally — we don't call
     // signal() again until this trade is resolved below and i has been advanced past it).
-    // EXIT SIMULATION: walk H1 candles strictly after this step's close, first touch wins. h1Ptr
-    // already marks the first h1 candle with time > closeTime, so scanning forward from index
-    // h1Ptr visits exactly the candles the old `h1.filter((c) => t(c.time) > closeTime)` produced,
-    // in the same order -- no array is allocated to do it. A single H1 candle whose range spans
+    // EXIT SIMULATION: walk H1 candles from this step's close onward, first touch wins. h1Ptr
+    // already marks the first h1 candle with time >= closeTime -- the first candle that had not yet
+    // closed (and, for the boundary candle whose time equals closeTime exactly, had not yet even
+    // opened) at the decision instant, which is exactly the first candle available to resolve a
+    // trade entered at that instant. Scanning forward from index h1Ptr visits exactly the candles
+    // `h1.filter((c) => t(c.time) >= closeTime)` would produce, in the same order -- no array is
+    // allocated to do it. A single H1 candle whose range spans
     // BOTH stop and target is a real OHLC ambiguity that can't be resolved from the candle alone —
     // same convention as evaluation.ts's evaluateFromCandles ("a single candle whose range spans
     // both stop and target ... conservatively assumes the adverse outcome (stop) happened first"),

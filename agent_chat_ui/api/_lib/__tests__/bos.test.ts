@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectBos, findBosSetup, findFirstEntryAfterBos, type BosEvent, type BosSetup } from '../bos.js'
+import { detectBos, findBosSetup, findFirstEntryAfterBos, pickMoreRecentBreak, type BosEvent, type BosSetup } from '../bos.js'
 import type { OhlcCandle } from '../swings.js'
 
 // Shared fixture technique (same as continuation.test.ts / confluence.test.ts): flat spacer
@@ -74,6 +74,119 @@ const validDowntrendEntry: Record<number, Partial<OhlcCandle>> = {
 function downtrendBosAndEntryCandles(length = 20): OhlcCandle[] {
   return buildH4({ ...downtrendStructure, ...validDowntrendBreak, ...validDowntrendEntry }, length)
 }
+
+// ── COMBINED fixture: BOTH a SHORT and a LONG break qualify at once, LONG more recent ──────
+//
+// Real-world motivating case (live USD_CHF H1, 2026-08-06): price reversed from a downtrend into
+// an uptrend, leaving a stale bearish structural break (14 bars old) sitting alongside a fresh
+// bullish one (8 bars old), both within STALE_BOS_BARS. This is ordinary trending price action,
+// not a synthetic/pathological edge case -- the pre-fix code checked the SHORT branch first and
+// returned immediately, so it always reported the stale SHORT regardless of which break was
+// actually more recent.
+//
+// LOW-field structure (Higher Low -> SHORT candidate): reuses the existing uptrend fixture's
+// anchors (idx2 earlier low, idx7 genuine Higher Low at 1.105) and its break at idx12/13.
+// HIGH-field structure (Lower High -> LONG candidate): layered on top in a value band (1.20+) far
+// above the low-field's band (1.10-1.115) so the two fractal structures cannot cross-contaminate
+// each other's swing detection -- idx4 (1.220, earlier high), idx9 (1.215, genuine Lower High),
+// break at idx20/21 (more recent than the SHORT break at idx12/13).
+const bothQualifyStructure: Record<number, Partial<OhlcCandle>> = {
+  ...uptrendStructure, // idx2 (1.10), idx7 (1.105 HL)
+  4: { open: 1.148, close: 1.149, low: 1.145, high: 1.22 }, // earlier high (LONG candidate)
+  9: { open: 1.146, close: 1.147, low: 1.144, high: 1.215 }, // genuine Lower High (1.215 < 1.220)
+}
+
+const longBreakFresher: Record<number, Partial<OhlcCandle>> = {
+  20: { open: 1.213, close: 1.217, low: 1.2125, high: 1.218 },
+  21: { open: 1.217, close: 1.222, low: 1.216, high: 1.2225 },
+}
+
+function bothQualifyCandles(length = 26): OhlcCandle[] {
+  return buildH4({ ...bothQualifyStructure, ...validBreak, ...longBreakFresher }, length)
+}
+
+describe('detectBos -- BOTH a SHORT and a LONG break qualify at once (ordinary trend reversal, not a synthetic edge case)', () => {
+  // Age at length=26: SHORT break ends at idx13 -> age = 26-1-13 = 12. LONG break ends at idx21
+  // -> age = 26-1-21 = 4. LONG is strictly more recent, so the FIXED detector must return it even
+  // though the SHORT branch is evaluated too. (Pre-fix, this fixture reproduced the bug: SHORT was
+  // checked first and returned immediately, ignoring the fresher LONG -- verified separately by
+  // running this exact fixture against the pre-fix code, which returned the stale SHORT.)
+  it('returns the LONG break because its second break candle is more recent, not the stale SHORT', () => {
+    const candles = bothQualifyCandles()
+    const bos = detectBos(candles)
+    expect(bos).toEqual<BosEvent>({
+      brokenDirection: 'DOWNTREND',
+      newDirection: 'LONG',
+      level: 1.215,
+      levelTime: 't9',
+      breakCandleTimes: ['t20', 't21'],
+    })
+  })
+
+  // Isolates the SHORT candidate to prove it's a genuine qualifying break in its own right (not
+  // an artifact of the fixture) -- trimming the array before the LONG break exists at all must
+  // still detect and return the SHORT.
+  it('sanity: trimmed to before the LONG break exists, the same SHORT structure is still detected', () => {
+    const candles = bothQualifyCandles().slice(0, 18)
+    expect(detectBos(candles)).toEqual<BosEvent>({
+      brokenDirection: 'UPTREND',
+      newDirection: 'SHORT',
+      level: 1.105,
+      levelTime: 't7',
+      breakCandleTimes: ['t12', 't13'],
+    })
+  })
+
+  // Regression: a lone SHORT break (no competing LONG candidate at all) must still return SHORT
+  // after the fix -- evaluating both branches doesn't change the single-candidate case.
+  it('regression: a lone SHORT break (no LONG candidate) still returns SHORT', () => {
+    expect(detectBos(uptrendBosAndEntryCandles())).toEqual<BosEvent>({
+      brokenDirection: 'UPTREND',
+      newDirection: 'SHORT',
+      level: 1.105,
+      levelTime: 't7',
+      breakCandleTimes: ['t12', 't13'],
+    })
+  })
+
+  // Regression: a lone LONG break (no competing SHORT candidate) still returns LONG.
+  it('regression: a lone LONG break (no SHORT candidate) still returns LONG', () => {
+    expect(detectBos(downtrendBosAndEntryCandles())).toEqual<BosEvent>({
+      brokenDirection: 'DOWNTREND',
+      newDirection: 'LONG',
+      level: 1.128,
+      levelTime: 't7',
+      breakCandleTimes: ['t12', 't13'],
+    })
+  })
+})
+
+describe('pickMoreRecentBreak -- the tie-break rule in isolation', () => {
+  const shortEvent: BosEvent = { brokenDirection: 'UPTREND', newDirection: 'SHORT', level: 1.1, levelTime: 't1', breakCandleTimes: ['t5', 't6'] }
+  const longEvent: BosEvent = { brokenDirection: 'DOWNTREND', newDirection: 'LONG', level: 1.2, levelTime: 't2', breakCandleTimes: ['t8', 't9'] }
+
+  it('picks the candidate with the smaller age (more recent), regardless of direction', () => {
+    expect(pickMoreRecentBreak({ event: shortEvent, age: 10 }, { event: longEvent, age: 3 })).toEqual(longEvent)
+    expect(pickMoreRecentBreak({ event: shortEvent, age: 3 }, { event: longEvent, age: 10 })).toEqual(shortEvent)
+  })
+
+  // An exact age tie can't actually arise from detectBos's real candle scanning: it would require
+  // both candidates' second break candle to be the SAME array index, which findConsecutiveBreak
+  // can never produce for opposite directions -- that candle would have to be simultaneously
+  // bearish (close < open, required for the SHORT/uptrend-break candidate) and bullish (close >
+  // open, required for the LONG/downtrend-break candidate), a contradiction. Tested directly here
+  // anyway since the rule itself (SHORT wins on a tie, preserving the pre-fix ordering for this
+  // theoretical case) is real code that should stay deterministic and covered.
+  it('on an exact age tie, SHORT wins (deterministic; unreachable via real candles, see comment above)', () => {
+    expect(pickMoreRecentBreak({ event: shortEvent, age: 5 }, { event: longEvent, age: 5 })).toEqual(shortEvent)
+  })
+
+  it('returns the only candidate when the other is absent, and undefined when both are', () => {
+    expect(pickMoreRecentBreak({ event: shortEvent, age: 5 }, undefined)).toEqual(shortEvent)
+    expect(pickMoreRecentBreak(undefined, { event: longEvent, age: 5 })).toEqual(longEvent)
+    expect(pickMoreRecentBreak(undefined, undefined)).toBeUndefined()
+  })
+})
 
 describe('detectBos -- uptrend break (-> SHORT)', () => {
   it('detects a valid BOS: two bearish closes fully below the Higher Low', () => {

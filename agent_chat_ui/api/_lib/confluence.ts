@@ -3,12 +3,13 @@ import { pips, pipSize, rr, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { checkZoneChopDecay, checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, type SwingPoint } from './swings.js'
+import { checkZoneChopDecay, checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, structureDirection, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
 import { findBosSetup, type BosSetup } from './bos.js'
 import { findXabcdPatterns, type HarmonicPattern } from './harmonics.js'
 import { formatConviction, gradeSetup, type ConvictionGrade } from './conviction.js'
+import { checkMomentumContradiction } from './indicators.js'
 
 // Mechanical confluence scanner — a second opinion the model can't out-talk. Ports the fractal
 // swing -> structure -> zone -> fib/trendline/wick-S-R -> rejection-candle pipeline prototyped
@@ -33,6 +34,15 @@ export interface PairScanResult {
   mid: number
   structure: 'BULLISH' | 'BEARISH' | 'CONSOLIDATION' | 'INSUFFICIENT'
   direction?: Direction
+  // Daily-timeframe structure bias (structureDirection over Daily candles) — information only,
+  // never a gate (2026-08-06 USD/CHF miss: scanPair's H4 fractal swings called SHORT while Daily
+  // was unambiguously LONG — rising highs AND rising lows — and price broke the zone ceiling
+  // within 2 hours with no caveat surfaced anywhere in the scan). undefined when the Daily fetch
+  // failed (see the matching "unchecked" reason) or Daily itself has insufficient swing data.
+  // Mirrors validate-bos.ts's Daily-structure warning, which is a code-enforced FAIL-to-warning
+  // downgrade after a multi-year remeasurement found the hard-block gain was statistical noise —
+  // this scanner-level annotation was never wired at all until now.
+  dailyStructure?: Direction
   sessionFitness: Fitness
   activeSessions: SessionName[]
   nextBestSession?: { session: SessionName; startsInHours: number; startUtc: number }
@@ -122,6 +132,33 @@ export async function scanPair(pair: string, deps: Partial<ScanDeps> = {}): Prom
   const nextBest = sessionFitness !== 'BEST' ? nextBestSession(instrument, d.now) : undefined
 
   const result = scanPairFromCandles(instrument, h4, h1, mid, sessionFitness, active, nextBest)
+
+  // Daily-structure annotation (the 2026-08-06 USD/CHF miss): scanPair called SHORT off descending
+  // H4 fractal swings while Daily structure (structureDirection, swings.ts) was unambiguously LONG
+  // and price broke the zone ceiling within 2 hours — the scan said SHORT with no caveat, and
+  // confluence.ts never fetched Daily candles at all before this. Information only, mirroring
+  // validate-bos.ts's own Daily-structure check (a hard veto measured multi-year and downgraded to
+  // a warning after the gain collapsed to noise) — never a gate, never touches verdict/direction.
+  // Only meaningful once H4 itself resolved to a direction; a fetch failure degrades to an
+  // "unchecked" note rather than breaking the scan, same convention as the news block below.
+  if (result.direction) {
+    try {
+      const daily = await d.fetchCandles(instrument, 'D', { count: 120 })
+      const dailyBias = structureDirection(daily.filter((c) => c.complete !== false))
+      if (dailyBias) {
+        result.dailyStructure = dailyBias
+        if (dailyBias !== result.direction) {
+          result.reasons.push(
+            `STRUCTURE CONFLICT: H4 reads ${result.structure} but Daily structure is ${dailyBias} — the H4 fractal read opposes the higher timeframe; treat the H4 direction as suspect.`,
+          )
+        }
+      }
+    } catch (err) {
+      result.reasons.push(
+        `STRUCTURE: could not fetch Daily candles — higher-timeframe structure agreement unchecked: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
 
   // News (best-effort; a failure here degrades to no news info, doesn't block the scan)
   try {
@@ -273,6 +310,16 @@ export function scanPairFromCandles(
 
   const direction: Direction = base.structure === 'BULLISH' ? 'LONG' : 'SHORT'
   base.direction = direction
+
+  // Momentum-contradiction annotation (the 2026-08-06 USD/CHF miss): the H4 structure call above
+  // comes from two fractal swings that by construction lag price by several candles. When the
+  // last 3 closed H4 candles are unanimously strong-bodied and closing hard against that read, the
+  // label is probably stale — see indicators.ts for the exact mechanical definition. Information
+  // only; does not touch structure/direction/verdict.
+  const momentumCheck = checkMomentumContradiction(closedH4, direction)
+  if (momentumCheck.fires && momentumCheck.reason) {
+    base.reasons.push(momentumCheck.reason)
+  }
 
   // Zone-origin rule: anchor at the origin candle of the most recent swing low (LONG) / high
   // (SHORT) — the real demand/supply base, never an intermediate fib level of the latest leg.

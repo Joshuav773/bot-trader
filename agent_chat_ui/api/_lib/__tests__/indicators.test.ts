@@ -9,6 +9,7 @@ import {
   isMorningStar,
   isTweezerBottom,
   isTweezerTop,
+  checkMomentumContradiction,
   type Candle,
 } from '../indicators.js'
 
@@ -237,5 +238,56 @@ describe('isBullishVariation / isBearishVariation (01_FUNDAMENTALS.md sec 9)', (
     const prior = candle({ open: 9, close: 10, high: 10.2, low: 8.8 })
     const confirmDoji = candle({ open: 9, close: 9.01, high: 9.5, low: 8.5 })
     expect(isBearishVariation(confirmDoji, prior)).toBe(false)
+  })
+})
+
+// checkMomentumContradiction (2026-08-06) — added after a live USD/CHF miss where scanPair reported
+// structure BEARISH / direction SHORT while the three H4 candles immediately before the scan were
+// all strong-bodied bullish closing near their highs (o0.80651->c0.80740, o0.80739->c0.80860,
+// o0.80859->c0.80982). Price broke up through the zone within two hours. Fractal swing points lag
+// by construction; this flags the case where recent candle momentum unanimously contradicts them.
+describe('checkMomentumContradiction', () => {
+  // Strong bullish: body >= 50% of range AND close in the top third (>= 67% of range).
+  const strongBull = (base: number): Candle =>
+    ({ time: 't', open: base, high: base + 0.0011, low: base - 0.0001, close: base + 0.001 }) as Candle
+  const strongBear = (base: number): Candle =>
+    ({ time: 't', open: base, high: base + 0.0001, low: base - 0.0011, close: base - 0.001 }) as Candle
+  const weak = (base: number): Candle =>
+    ({ time: 't', open: base, high: base + 0.002, low: base - 0.002, close: base + 0.0001 }) as Candle
+
+  it('fires when the last 3 candles are strong bullish against a SHORT read (the live USD/CHF shape)', () => {
+    const res = checkMomentumContradiction([strongBull(1), strongBull(1.001), strongBull(1.002)], 'SHORT')
+    expect(res.fires).toBe(true)
+    expect(res.reason).toContain('MOMENTUM CONFLICT')
+    expect(res.reason).toContain('bullish')
+  })
+
+  it('fires mirrored: 3 strong bearish candles against a LONG read', () => {
+    const res = checkMomentumContradiction([strongBear(1), strongBear(0.999), strongBear(0.998)], 'LONG')
+    expect(res.fires).toBe(true)
+    expect(res.reason).toContain('bearish')
+  })
+
+  it('does NOT fire when the candles agree with the direction', () => {
+    expect(checkMomentumContradiction([strongBear(1), strongBear(0.999), strongBear(0.998)], 'SHORT').fires).toBe(false)
+  })
+
+  it('does NOT fire on a mixed run — one non-opposing candle is enough to suppress it', () => {
+    expect(checkMomentumContradiction([strongBull(1), weak(1.001), strongBull(1.002)], 'SHORT').fires).toBe(false)
+  })
+
+  it('does NOT fire on weak-bodied candles even when all three oppose (body below the 50% threshold)', () => {
+    expect(checkMomentumContradiction([weak(1), weak(1.001), weak(1.002)], 'SHORT').fires).toBe(false)
+  })
+
+  it('does NOT fire with fewer than 3 usable candles', () => {
+    expect(checkMomentumContradiction([strongBull(1), strongBull(1.001)], 'SHORT').fires).toBe(false)
+  })
+
+  it('ignores a still-forming candle when selecting the last 3', () => {
+    const forming = { ...strongBear(1.003), complete: false } as Candle
+    // The 3 completed candles are all strong bullish -> must still fire despite the forming bear.
+    const res = checkMomentumContradiction([strongBull(1), strongBull(1.001), strongBull(1.002), forming], 'SHORT')
+    expect(res.fires).toBe(true)
   })
 })
