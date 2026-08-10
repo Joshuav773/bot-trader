@@ -81,6 +81,10 @@ export default function AgentSidebar({
 }: Props) {
   const [agents, setAgents] = useState<ConversationListItem[]>([])
   const [loading, setLoading] = useState(true)
+  // Which row's delete is "armed" (tapped once, awaiting confirm). On desktop the trash icon is
+  // revealed by hover, which is its own accident guard; touch devices have no hover, so the icon
+  // has to sit there permanently and needs a second tap instead. Null = nothing armed.
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -164,7 +168,13 @@ export default function AgentSidebar({
                   className={`group relative flex items-center transition-colors ${isActive ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'}`}
                 >
                   <button
-                    onClick={() => { onSelectHistory(a.id); onClose() }}
+                    onClick={() => {
+                      // Selecting any row also disarms a pending delete -- tapping elsewhere is
+                      // the cancel gesture, so a half-committed delete never survives navigation.
+                      if (pendingDeleteId) { setPendingDeleteId(null); return }
+                      onSelectHistory(a.id)
+                      onClose()
+                    }}
                     className={`
                       flex-1 min-w-0 text-left px-4 py-1.5 flex items-center gap-2
                       transition-colors cursor-pointer text-[13px] leading-snug
@@ -182,25 +192,52 @@ export default function AgentSidebar({
                       )}
                     </span>
                     <span className="truncate flex-1">{label}</span>
-                    <span className="text-[10px] text-text-muted flex-shrink-0 group-hover:hidden">{timeAgo(a.createdAt)}</span>
+                    {/* Timestamp yields to the trash icon on desktop hover. On mobile the icon is
+                        always present, so the timestamp is hidden there to keep the row from
+                        crowding on narrow viewports. */}
+                    <span className="hidden md:inline text-[10px] text-text-muted flex-shrink-0 group-hover:hidden">
+                      {timeAgo(a.createdAt)}
+                    </span>
                   </button>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setAgents((prev) => prev.filter((item) => item.id !== a.id))
-                      onDeleteHistory(a.id)
-                    }}
-                    title="Delete conversation"
-                    className="
-                      hidden group-hover:flex flex-shrink-0 items-center justify-center
-                      w-6 h-6 mr-2 rounded text-text-muted hover:text-red-400 hover:bg-white/10
-                      transition-colors cursor-pointer
-                    "
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.5 9.5a1 1 0 001 1h4a1 1 0 001-1l.5-9.5" />
-                    </svg>
-                  </button>
+                  {pendingDeleteId === a.id ? (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setPendingDeleteId(null)
+                        setAgents((prev) => prev.filter((item) => item.id !== a.id))
+                        onDeleteHistory(a.id)
+                      }}
+                      title="Tap again to delete"
+                      autoFocus
+                      onBlur={() => setPendingDeleteId(null)}
+                      className="
+                        flex flex-shrink-0 items-center justify-center
+                        h-6 mr-2 px-2 rounded bg-red-500/15 text-red-400 text-[11px] font-medium
+                        hover:bg-red-500/25 transition-colors cursor-pointer
+                      "
+                    >
+                      Delete?
+                    </button>
+                  ) : (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setPendingDeleteId(a.id)
+                      }}
+                      title="Delete conversation"
+                      aria-label={`Delete conversation: ${label}`}
+                      className="
+                        flex md:hidden md:group-hover:flex flex-shrink-0 items-center justify-center
+                        w-8 h-8 md:w-6 md:h-6 mr-1 md:mr-2 rounded text-text-muted
+                        hover:text-red-400 hover:bg-white/10
+                        transition-colors cursor-pointer
+                      "
+                    >
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.5 9.5a1 1 0 001 1h4a1 1 0 001-1l.5-9.5" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
               )
             })}
