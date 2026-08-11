@@ -10,12 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | ~$2,950 (est. post-AMZN close, Aug 10, 2026) |
+| Approximate equity | ~$2,821 (Aug 11, 2026) |
 | Tier | Growth / compounding |
 | Risk per trade | 15% of equity |
 | Max concurrent positions | 3 |
 | Permitted instruments | Stocks and options |
-| Daily loss limit | −10% of equity (~$295) |
+| Daily loss limit | −10% of equity (~$282) |
 
 ---
 
@@ -24,9 +24,10 @@
 | # | Date | Symbol | Side | Qty | Entry | Stop | Target | Conviction | Status | Exit Date | Exit Price | P&L | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Jun 11, 2026 | NEE | BUY stock | 115 | $85.52 | $83.50 (broker) | $88.60 (broker) | 80 | 🔴 Closed — time stop | Jun 16, 2026 | ~$86.81 | **+$148 (+1.5%)** | XLU sector breakout play. Closed per 2–3 trading day rule. |
-| 2 | Jul 1, 2026 | NVDA260701C00195000 | BUY call | 3 | $1.54 | $0.77 | $2.31 | 65 | 🔴 Expired | Jul 1, 2026 | ~$0.00 | **−$462 (est)** | NVDA C195 0DTE ATM call expired worthless (prior session). |
-| 3 | Jul 14, 2026 | NVDA260715C00205000 | BUY call | 2 | $1.98 (limit) | $0.99 | $2.97 | 72 | 🔴 Expired (est) | Jul 15, 2026 | ~$0.00 (est) | **−$396 (est)** | NVDA C205 1DTE. Logged as likely expired given no fill confirmation or follow-up. |
-| 4 | Aug 10, 2026 | AMZN260814C00275000 | BUY call | 1 | ~$4.55 | $2.28 | $6.90 | 73 | 🟢 Closed | Aug 10, 2026 | ~$6.50 | **+$195 (+42.9%)** | AMZN C275 Aug14. User instruction to sell at market. Closed 11:25 AM GMT-4. Near original TP of $6.90. |
+| 2 | Jul 1, 2026 | NVDA260701C00195000 | BUY call | 3 | $1.54 | $0.77 | $2.31 | 65 | 🔴 Expired | Jul 1, 2026 | ~$0.00 | **−$462 (est)** | NVDA C195 0DTE ATM call expired worthless. |
+| 3 | Jul 14, 2026 | NVDA260715C00205000 | BUY call | 2 | $1.98 (limit) | $0.99 | $2.97 | 72 | 🔴 Expired (est) | Jul 15, 2026 | ~$0.00 (est) | **−$396 (est)** | NVDA C205 1DTE. Logged as likely expired. |
+| 4 | Aug 10, 2026 | AMZN260814C00275000 | BUY call | 1 | ~$4.55 | $2.28 | $6.90 | 73 | 🟢 Closed | Aug 10, 2026 | ~$6.50 | **+$195 (+42.9%)** | AMZN C275 Aug14. User instruction to sell at market. Near original TP. |
+| 5 | Aug 11, 2026 | SPY stock | BUY stock | 3 | $773.55 (limit) | $769.00 (broker) | $779.00 (broker) | 72 | 🟡 OPEN | — | — | — | QQQ V-bottom recovery above VWAP. Swing mode VIX ~15. Bracket enforced. |
 
 ---
 
@@ -35,10 +36,10 @@
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
 | Directional Swing (options) | 3 | 1 | 2 | 33% | −$663 (est) |
-| Stock long | 1 | 1 | 0 | 100% | +$148 |
+| Stock long | 2 | 1 | 0 | 100% | +$148 + open |
 
 **Combined Total P&L: −$515 (est.)**
-**Starting equity: ~$2,754 → Current: ~$2,950 est. (includes prior gains and losses)**
+**Starting equity: ~$2,754 → Current: ~$2,821 est.**
 
 ---
 
@@ -53,13 +54,17 @@
 | Jul 1, 2026 | ~$3,049 | ~$2,768 | −$281 (est) | −$305 | No |
 | Jul 14, 2026 | ~$2,768 | ~$2,372 (est) | −$396 (est) | −$277 | No |
 | Aug 10, 2026 | ~$2,372 | ~$2,567 | +$195 (AMZN) | −$237 | No |
+| Aug 11, 2026 | ~$2,567 | ~$2,821 | Open (SPY) | −$282 | No |
 
 ---
 
 ## 🗒️ Lessons
 
-- **NVDA 0DTE is binary** — the sharp $4 selloff at 12:30 on 2M+ shares was a clear catalyst. Bounce play at ATM is speculative but sized conservatively.
+- **NVDA 0DTE is binary** — sharp selloffs can kill ATM calls.
 - **GTC TP sells must be placed after fill** — Alpaca rejects pre-fill option sells.
 - **Basic tier 0DTE/1DTE limit:** Keep to 2-3 contracts max given binary risk profile.
 - **2–3 day rule:** Stocks worked well (NEE). Options in this account should be treated as same-day or 1DTE max.
-- **AMZN C275 Aug10** — closed at +42.9% on user instruction. Clean profitable exit near original $6.90 TP. Compounding working.
+- **AMZN C275 Aug10** — closed at +42.9% on user instruction. Clean profitable exit.
+- **Aug 11: SPY swing stock** — VIX ~15 = swing mode. Bracket enforced. 3 shares = clean sizing.
+
+**Last Updated:** Aug 11, 2026 — 10:44 AM GMT-4

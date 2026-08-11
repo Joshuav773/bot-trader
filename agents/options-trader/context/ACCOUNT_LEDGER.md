@@ -4,12 +4,12 @@
 
 ---
 
-## 🟢 CURRENT STATUS (Aug 10, 2026 — 11:25 AM GMT-4)
+## 🟢 CURRENT STATUS (Aug 11, 2026 — 10:44 AM GMT-4)
 
-**Account Equity (Alpaca PAPER — advanced, `PA349ZCHNAAR`):** ~$113,700 (est. post-close)
-**Open Positions:** 0
-**Cash:** ~$113,700
-**Working Orders:** 0
+**Account Equity (Alpaca PAPER — advanced, `PA349ZCHNAAR`):** ~$112,224
+**Open Positions:** 1 (SPY long — working order)
+**Cash:** ~$112,224 (order pending fill)
+**Working Orders:** 1
 
 ---
 
@@ -72,19 +72,28 @@ GTC stop/limit closes on existing long positions (stock or option) **cannot** be
 - **Exit:** ~$6.50 (market close Aug 10, 11:25 AM GMT-4 — user instruction)
 - **Stop (manual alert):** $2.30 | **Target:** $6.90
 - **Conviction:** 73/100
-- **BSM Edge:** Theoretical $4.48 vs market $4.58 (2.2% near-fair-value) | Δ=0.544, Γ=0.039, Θ=-$0.49/day
 - **Realized P&L (est): +$780 (+42.9%)** 🟢
-- **Exit Reason:** User instruction — sold at market at ~$6.50, just below original TP of $6.90
 - **Order ID (entry):** 5a4c3364-645d-4481-8e81-6ded0c60bf43
 - **Order ID (close):** af0524c1-1c75-474c-8192-d69a4d736bb4
+
+---
+
+### **Trade #21: SPY STOCK LONG (Aug 11, 2026)** 🟡 OPEN
+- **Symbol:** SPY | Qty: **72 shares**
+- **Entry Limit:** $773.55 | **Stop:** $769.00 (broker bracket) | **Target:** $779.00 (broker bracket)
+- **Dollar Risk:** $328 (0.29% of equity)
+- **Conviction:** 72/100
+- **Rationale:** QQQ V-bottom recovery above VWAP; bullish 5-day daily trend off Aug 4 lows; VIX ~15-17 swing mode
+- **Status:** Working limit order — pending fill
+- **Order ID:** 8e1e1cee-3e28-4b89-b7ad-8661449a1e4b
 
 ---
 
 ## 📊 PERFORMANCE SUMMARY (New Account)
 
 **Starting Capital:** $100,000.00
-**Current Equity:** ~$113,700 (est. — pending Alpaca settlement)
-**Total Return: ~+13.7%** ✅
+**Current Equity:** ~$112,224 (est.)
+**Total Return: ~+12.2%** ✅
 
 ### Realized P&L Breakdown:
 
@@ -102,23 +111,22 @@ GTC stop/limit closes on existing long positions (stock or option) **cannot** be
 | #16 | NVDA C227.50 (May 20–22) | TBD | 🟡 Expired |
 | #17 | GOOGL 200 shares (May 27) | **+$196** | 🟢 Manual close |
 | #18 | MSFT 200 shares (Jul 1) | TBD | Likely expired unfilled |
-| #19 | AAPL 93 shares (Jul 23) | **+$664** | 🟢 Market close — unprotected exit |
-| #20 | AMZN C275 Aug14 (Aug 10) | **+$780** | 🟢 User close at $6.50 (+42.9%) |
+| #19 | AAPL 93 shares (Jul 23) | **+$664** | 🟢 Market close |
+| #20 | AMZN C275 Aug14 (Aug 10) | **+$780** | 🟢 User close +42.9% |
+| #21 | SPY 72 shares (Aug 11) | 🟡 OPEN | Limit working $773.55 |
 
 ---
 
-## 💡 LESSONS — UPDATED (Aug 10, 2026)
+## 💡 LESSONS — UPDATED (Aug 11, 2026)
 
 - ✅ Stock bracket orders are cleanest for directional swing at $100k+ tier
 - ✅ **Zero tolerance on unprotected positions** — close at market immediately, no asking
-- ✅ Tool layer limitation: GTC closing sells on existing long options are rejected as new short entries — use `alpaca_close_position` instantly
-- ⚠️ Options on Alpaca: NO bracket support — SL/TP are conversation-tracked only, user sets manual price alerts
-- ✅ VIX ≤ 20 → SWING MODE (no scalping). VIX 15.28 on Aug 10 — confirmed swing framework active
-- ✅ Best options candidates: near-fair-value BSM (AMZN 2.2% edge), tight spreads, high OI/volume
-- ✅ AMZN C275 closed at +42.9% — near but below the original +51.6% TP. Clean win, no regret at $6.50.
+- ✅ VIX ≤ 20 → SWING MODE (no scalping). VIX ~15-17 on Aug 11 — confirmed swing framework active
+- ✅ QQQ V-bottom + VWAP reclaim = high-quality swing entry signal
+- ✅ Option chain from Alpaca unreliable for 0DTE pricing when strikes populated from prior sessions — use stocks instead
 
 ---
 
-**Last Updated:** Aug 10, 2026 — 11:25 AM GMT-4 (Trade #20 AMZN closed at market)
-**Positions:** 0
-**Account:** ~$113,700 est. (Alpaca PAPER — advanced)
+**Last Updated:** Aug 11, 2026 — 10:44 AM GMT-4 (Trade #21 SPY long order placed)
+**Positions:** 1 open (SPY 72 shares, working)
+**Account:** ~$112,224 (Alpaca PAPER — advanced)
