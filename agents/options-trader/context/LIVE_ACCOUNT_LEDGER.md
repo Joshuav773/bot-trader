@@ -18,11 +18,77 @@
 | Agentic Trading | ✅ `agentic_allowed: true` |
 | **⚠️ HARD RULE** | **ONLY ever trade on Agentic account ····3480. The default margin account ····9959 has `agentic_allowed: false` — NEVER touch it.** |
 | Environment flag | `ROBINHOOD_TRADING_ENV=live` — no sandbox, this is real money |
-| **Approximate equity** | **~$200.00** (as of Aug 10, 2026 — pull `robinhood_get_account` for current live balance) |
-| **Risk tier** | **$0–$1,000 → max 25% per trade = ~$50 max dollar risk** |
-| Max concurrent positions | **3** |
-| Permitted instruments | Stocks + Level 2 options (cash account — full premium required upfront, no margin) |
+| **Approximate equity** | **~$200.00** (as of Aug 11, 2026) |
+| **Risk tier** | **$0–$1,000 → max 40% per trade = ~$80 max dollar risk** |
+| Max concurrent positions | **1** (one trade at a time) |
+| Permitted instruments | **TQQQ, SQQQ, UVXY stocks (primary). Cheap options ≤30% of equity as account grows.** |
 | Confirmation requirement | **Every new entry requires a user-typed confirmation code before `robinhood_place_order` is called.** Closing via `robinhood_close_position` does not require a code. |
+
+---
+
+## 🎯 ROBINHOOD SCALP STRATEGY — Option B: QQQ Proxy Stock Scalps (Approved Aug 11, 2026)
+
+### Philosophy
+Trade TQQQ (3× long QQQ) when QQQ is bullish. Trade SQQQ (3× short QQQ) when QQQ is bearish. UVXY for confirmed VIX spike days only. Stock scalps — no options until equity grows to $500+.
+
+### Instrument Universe
+| Priority | Symbol | Direction | When |
+|---|---|---|---|
+| 🥇 Primary | **TQQQ** | Long (buy) | QQQ bullish bias, uptrend day |
+| 🥇 Primary | **SQQQ** | Long (buy) | QQQ bearish bias, downtrend day |
+| 🥈 Secondary | **UVXY** | Long (buy) | VIX spiking, fear event confirmed |
+| ❌ Avoid | SPXL, SPXS, VIXY | — | Lower vol / lower liquidity |
+
+> ⚠️ Always BUY the directional ETF — never short leveraged ETFs in a cash account.
+
+### Risk Rules (New — Aug 11, 2026)
+| Parameter | Value |
+|---|---|
+| Risk per trade | **40% of equity** (~$80 at $200) |
+| Max deploy per trade | **80% of equity** (~$160 at $200) |
+| Max concurrent positions | **1** — one trade at a time |
+| Stop loss | **−1.0% from entry** (broker stop-market order, placed immediately after fill) |
+| Take profit | **+2.0% from entry** (watched manually — never a resting broker order) |
+| Min hold | Immediate if thesis fails |
+| Max hold | **90 minutes** — exit at market if no move |
+| VIX gate | **REMOVED** — scalp runs regardless of VIX level |
+| Entry window | **9:45 AM – 1:30 PM GMT-4** |
+| No entries after | **1:30 PM GMT-4** (leveraged ETFs decay late session) |
+| Daily loss limit | **−20% of equity** (~$40) — stop all trading that day |
+| Weekly loss limit | **−35% of equity** (~$70) — paper trade only until next Monday |
+
+### Sizing Formula
+```
+max_deploy  = equity × 0.80
+max_risk    = equity × 0.40
+stop_dist   = entry_price × 0.01
+shares      = floor(max_risk / stop_dist)
+cost_check  = shares × entry_price
+IF cost_check > max_deploy:
+    shares  = floor(max_deploy / entry_price)
+MINIMUM: 2 shares. If floor < 2 → NO TRADE.
+```
+
+### Scalp Signal Rules (QQQ-based)
+```
+All three required before entry:
+  ✅ QQQ 5-min candle closes above/below key level
+  ✅ Volume on that candle > 1.5× prior 5-candle avg
+  ✅ VWAP direction confirms (above = bull, below = bear)
+
+TQQQ → QQQ breaks UP with volume
+SQQQ → QQQ breaks DOWN with volume
+UVXY → VIX rising AND SPY breaking down
+```
+
+### Growth Roadmap
+| Equity | Strategy |
+|---|---|
+| $200 (now) | TQQQ/SQQQ stock scalps, 2–4 shares |
+| $300 | Same + UVXY calls on vol events |
+| $500 | Begin QQQ 0DTE options (cheapest strikes) |
+| $1,000 | SPY/QQQ 0DTE scalps unlock |
+| $2,000+ | Full scalp framework matches Alpaca PAPER |
 
 ---
 
@@ -32,8 +98,6 @@
 |---|---|---|---|---|---|
 | **Agentic** | **····3480** | Cash | **Level 2** | ✅ YES | **ONLY account for all live trading** |
 | Default | ····9959 | Margin | None | ❌ NO | **NEVER — completely off-limits** |
-
-When checking `robinhood_get_account`, `robinhood_get_positions`, or `robinhood_get_orders` — Oracle only monitors and acts on the Agentic account (····3480). Ignore the margin account entirely.
 
 ---
 
@@ -51,17 +115,17 @@ When checking `robinhood_get_account`, `robinhood_get_positions`, or `robinhood_
 
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
-| Directional Swing (options) | 0 | 0 | 0 | — | $0 |
-| Stock long/short | 0 | 0 | 0 | — | $0 |
+| QQQ Proxy Stock Scalp (TQQQ/SQQQ) | 0 | 0 | 0 | — | $0 |
+| UVXY Volatility Scalp | 0 | 0 | 0 | — | $0 |
 
 **Combined Total P&L: $0 (no trades placed)**
-**Starting equity: ~$200.00 (Agentic account ····3480, Aug 10, 2026)**
+**Starting equity: ~$200.00 (Agentic account ····3480, Aug 11, 2026 — Option B rules active)**
 
 ---
 
 ## 📉 Drawdown Tracker
 
-| Date | Starting Equity | Ending Equity | Day P&L | Daily Loss Limit (25% of equity) | Limit Hit? |
+| Date | Starting Equity | Ending Equity | Day P&L | Daily Loss Limit (20%) | Limit Hit? |
 |---|---|---|---|---|---|
 | — | — | — | — | — | — |
 
@@ -69,14 +133,16 @@ When checking `robinhood_get_account`, `robinhood_get_positions`, or `robinhood_
 
 ## 🗒️ Lessons
 
-- **AGENTIC ACCOUNT ONLY (Aug 10, 2026):** Oracle exclusively trades on Robinhood Agentic account ····3480. The default margin account ····9959 is completely off-limits — `agentic_allowed: false` means the tool layer blocks it anyway, but Oracle must never route any order or monitoring there.
-- **$200 starting equity → $0–$1k tier:** Max risk per trade = 25% = ~$50. Max 3 concurrent positions. Focus on cheap options ($0.50–$1.50 premium range) or tight-stop stock scalps on low-priced names. Full premium required upfront (cash account).
-- No execution lessons yet — first live trade not placed. Once proposed, render full ticket and wait for user confirmation code before calling `robinhood_place_order`. Log the code step in notes.
-- Immediately after any fill, place the protective stop as its own separate order and confirm it's live — Robinhood attaches nothing automatically. If the stop fails, close at market right away and log the reason.
-- Tool-layer limitation (shared with Alpaca): `robinhood_place_order` with `side: sell` is validated as a new short — it cannot close an existing long. Use `robinhood_close_position` for immediate market exit (ungated — closing reduces risk, no confirmation code needed).
+- **AGENTIC ACCOUNT ONLY (Aug 10, 2026):** Oracle exclusively trades on Robinhood Agentic account ····3480. The default margin account ····9959 is completely off-limits.
+- **Option B approved (Aug 11, 2026):** Strategy changed to QQQ proxy stock scalps using TQQQ/SQQQ/UVXY. No SPY/QQQ options until equity reaches $500+. Risk raised to 40% per trade, max deploy 80%, max 1 concurrent position.
+- **VIX gate removed for Robinhood:** Scalp runs regardless of VIX level. VIX gate only applies to Alpaca PAPER accounts.
+- **$200 starting equity → 2 shares TQQQ or 4 shares SQQQ max** per sizing formula.
+- **Stop is −1% from entry, target is +2% (1:2 R/R).** Max hold 90 minutes.
+- **Confirmation code required on every entry** — non-negotiable. Closing is ungated.
+- Immediately after any fill, place the protective stop as its own separate order and confirm it's live. If it fails, close at market right away.
 
 ---
 
-**Last Updated:** Aug 10, 2026 — Agentic account (····3480) locked as sole tradeable Robinhood account. ~$200 starting equity. 0 trades placed.
+**Last Updated:** Aug 11, 2026 — Option B QQQ Proxy Scalp rules approved and active.
 **Positions:** None
 **Account:** Robinhood LIVE — Agentic (····3480), Cash, Level 2 options, ~$200

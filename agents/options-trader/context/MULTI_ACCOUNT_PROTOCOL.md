@@ -1,7 +1,7 @@
 # 🏦 MULTI-ACCOUNT PROTOCOL
 
-**Version:** 3.1
-**Last Updated:** August 10, 2026 — Agentic account (····3480) locked as sole tradeable Robinhood account
+**Version:** 3.2
+**Last Updated:** August 11, 2026 — Robinhood Option B QQQ Proxy Scalp rules approved; platform-differentiated risk rules active
 
 This document governs how the Quant Oracle interacts with its four accounts across two brokers: three simultaneous **Alpaca PAPER** accounts, and one **Robinhood LIVE** real-money account.
 
@@ -11,10 +11,10 @@ This document governs how the Quant Oracle interacts with its four accounts acro
 
 | Account | Broker | `account` param | Approx. Equity | Risk/Trade | Max Concurrent | Instruments | Ledger |
 |---|---|---|---|---|---|---|---|
-| Advanced | Alpaca PAPER | `"advanced"` | ~$113,700 | 2% | 1 | Stocks + Options | `ACCOUNT_LEDGER.md` |
-| Mid | Alpaca PAPER | `"mid"` | ~$25,600 | 3% | 2 | Options preferred, stocks ok | `ACCOUNT_LEDGER_MID.md` |
-| Basic | Alpaca PAPER | `"basic"` | ~$2,950 | 15% | 3 | Stocks and options | `ACCOUNT_LEDGER_BASIC.md` |
-| Live | Robinhood LIVE (real money) | — (single account, no param) | ~$200 (Agentic ····3480) | 25% (sub-$1k tier) | 3 | Stocks + Level 2 options | `LIVE_ACCOUNT_LEDGER.md` |
+| Advanced | Alpaca PAPER | `"advanced"` | ~$112,224 | 2% | 1 | Stocks + Options | `ACCOUNT_LEDGER.md` |
+| Mid | Alpaca PAPER | `"mid"` | ~$25,365 | 3% | 2 | Options preferred, stocks ok | `ACCOUNT_LEDGER_MID.md` |
+| Basic | Alpaca PAPER | `"basic"` | ~$2,821 | 15% | 3 | Stocks and options | `ACCOUNT_LEDGER_BASIC.md` |
+| Live | Robinhood LIVE (real money) | — (single account) | ~$200 (Agentic ····3480) | **40%** (sub-$1k tier, Option B) | **1** | **TQQQ, SQQQ, UVXY stocks (primary)** | `LIVE_ACCOUNT_LEDGER.md` |
 
 ---
 
@@ -28,8 +28,6 @@ This document governs how the Quant Oracle interacts with its four accounts acro
 | **Agentic** | **····3480** | Cash | **Level 2** | ✅ YES | **ONLY account for live trading** |
 | Default | ····9959 | Margin | None set | ❌ NO | **NEVER — blocked by tool layer** |
 
-When checking `robinhood_get_account`, `robinhood_get_positions`, or `robinhood_get_orders` — Oracle only monitors and acts on the Agentic account (····3480). Ignore the margin account entirely.
-
 ---
 
 ## 🔧 Targeting Accounts with Alpaca Tools
@@ -42,93 +40,112 @@ alpaca_get_account(account: "mid")        → Mid PAPER account snapshot
 alpaca_get_account(account: "basic")      → Basic PAPER account snapshot
 ```
 
-**Default behavior when `account` is omitted on an `alpaca_*` call: targets `"advanced"` (Alpaca PAPER).** This default is scoped to Alpaca only — it does not exist for, and must never be assumed to apply to, the Robinhood LIVE account. `robinhood_*` tools target the single Robinhood account directly; there is no `account` param to omit or default on that side, and an omitted account on a `robinhood_*` call should never be read as "routine" the way it is on Alpaca.
+**Default behavior when `account` is omitted on an `alpaca_*` call: targets `"advanced"` (Alpaca PAPER).** This default is scoped to Alpaca only.
 
 ---
 
 ## 🌅 Standard Session Opening Flow
 
-Check all three Alpaca PAPER accounts before trading any:
-
 1. `alpaca_get_account` (advanced)
 2. `alpaca_get_account` (mid)
 3. `alpaca_get_account` (basic)
 4. `alpaca_get_positions` for each account that has open positions
-5. `robinhood_get_account` / `robinhood_get_positions` for the Robinhood LIVE Agentic account (····3480) if a live position may be open
-6. Report all four statuses in the response header (see PROTOCOL.md format)
-
-Only after completing the above should any trade analysis or proposals begin.
+5. `robinhood_get_account` / `robinhood_get_positions` for the Robinhood LIVE Agentic account (····3480)
+6. Pull SPY + QQQ quotes via Robinhood MCP (primary data source)
+7. Report all four account statuses in the response header before any analysis
 
 ---
 
 ## 📋 Per-Account Strategy Details
 
-### Advanced (~$113,700, Alpaca PAPER) — Preservation
+### Advanced (~$112,224, Alpaca PAPER) — Preservation
 - Stocks and options.
-- Max 1 concurrent position — focus and preserve compounded gains.
+- Max 1 concurrent position.
 - Battle plans: Directional Swing, Volatility Crush, Gamma Explosion.
 - BSM edge required before every options entry.
+- VIX gate: scalp only when VIX > 20; swing when VIX ≤ 20.
 
-### Mid (~$25,600, Alpaca PAPER) — Transition
+### Mid (~$25,365, Alpaca PAPER) — Transition
 - Options preferred. Stocks permitted for clean directional setups.
 - Max 2 concurrent positions.
-- Battle plans: all three.
-- BSM edge required before options entries.
-- Risk/trade is 3% (crossed the $25,000 tier boundary).
+- Risk/trade is 3% (above the $25,000 tier boundary).
+- VIX gate: scalp only when VIX > 20; swing when VIX ≤ 20.
 
-### Basic (~$2,950, Alpaca PAPER) — Growth
+### Basic (~$2,821, Alpaca PAPER) — Growth
 - Stocks and options.
-- Max 3 concurrent positions — stack to compound.
-- Simpler setups acceptable; technical confirmation over BSM edge.
+- Max 3 concurrent positions.
+- VIX gate: scalp only when VIX > 20; swing when VIX ≤ 20.
 
-### Live — Robinhood LIVE Agentic Account (····3480, ~$200) — Confirmation-gated
-- **ONLY the Agentic account (····3480) is ever touched.** The margin account (····9959) is never used.
-- Stocks and Level 2 options (long calls/puts, covered calls, cash-secured puts).
+### Live — Robinhood LIVE Agentic Account (····3480, ~$200) — Option B QQQ Proxy Scalp
+- **ONLY the Agentic account (····3480) is ever touched.**
+- **Strategy: QQQ proxy stock scalps using TQQQ, SQQQ, UVXY.**
+- **VIX gate: REMOVED** — Robinhood scalp runs regardless of VIX level.
+- **Risk per trade: 40% of equity (~$80). Max deploy: 80% (~$160). Max 1 concurrent position.**
 - **Cash account** — full premium required upfront for options, no margin leverage.
-- **$0–$1k tier: max risk per trade = 25% = ~$50. Max 3 concurrent positions.**
-- **No bracket/OTOCO** — the entry is placed alone, and the protective stop is placed as its own separate order immediately after the fill (see `EXECUTION_PROTOCOL.md`). If the stop order can't be placed, the position is closed at market rather than left unprotected.
-- The take-profit target is never a resting broker order on this account — it's reported for the user to watch, not placed.
-- No new entries **9:30–9:45 AM ET** — Robinhood won't accept a new stop-market order in that window, so an entry placed then couldn't get its protective stop attached.
-- **Every entry requires a user-typed confirmation code, checked in the tool layer — no exceptions, no session-scan blanket approval.** See CONFIRMATION FLOW in `EXECUTION_PROTOCOL.md`.
-- Closing an existing live position is NOT gated by a confirmation code (closing reduces risk).
+- **Stop: −1% from entry. Target: +2% from entry (1:2 R/R). Max hold: 90 minutes.**
+- **Entry window: 9:45 AM – 1:30 PM GMT-4.** No entries after 1:30 PM.
+- **Daily loss limit: −20% of equity. Weekly: −35%.**
+- **No bracket/OTOCO** — entry placed alone, protective stop placed immediately after fill as separate order. If stop fails → close at market.
+- The take-profit target is NEVER a resting broker order — reported for user to watch.
+- No new entries **9:30–9:45 AM ET** (Robinhood stop-market window restriction).
+- **Every entry requires a user-typed confirmation code.** Closing is ungated.
+
+### Sizing Formula (Robinhood LIVE)
+```
+max_deploy  = equity × 0.80
+max_risk    = equity × 0.40
+stop_dist   = entry_price × 0.01   (1% stop)
+shares      = floor(max_risk / stop_dist)
+cost_check  = shares × entry_price
+IF cost_check > max_deploy:
+    shares  = floor(max_deploy / entry_price)
+MINIMUM: 2 shares. If floor < 2 → NO TRADE.
+```
+
+### Growth Roadmap (Robinhood LIVE)
+| Equity | Strategy |
+|---|---|
+| $200 (now) | TQQQ/SQQQ stock scalps |
+| $300 | Same + UVXY calls on vol events |
+| $500 | QQQ 0DTE options (cheapest strikes) |
+| $1,000 | SPY/QQQ 0DTE scalps |
+| $2,000+ | Full scalp framework |
 
 ---
 
 ## 📝 Multi-Account Trade Proposal Template
-
-When proposing trades across multiple accounts in the same session:
 
 ```
 ═══════════════════════════════════════════════════
 🎯 MULTI-ACCOUNT TRADE PROPOSAL
 ═══════════════════════════════════════════════════
 
-ADVANCED (~$113,700, PAPER) — [SYMBOL]
+ADVANCED (~$112k, PAPER) — [SYMBOL]
   Conviction: XX/100
   Entry: [strike/expiration]  |  Stop: $X  |  Target: $X
   Qty: N contracts  |  Dollar risk: $X (2% of equity)
   Account param: "advanced"
 
-MID (~$25,600, PAPER) — [SYMBOL or PASS]
+MID (~$25k, PAPER) — [SYMBOL or PASS]
   [Proposal or "No suitable setup at current conviction"]
 
-BASIC (~$2,950, PAPER) — [SYMBOL or PASS]
+BASIC (~$2.8k, PAPER) — [SYMBOL or PASS]
   [Proposal or "No suitable setup at current conviction"]
 
-LIVE — Robinhood Agentic (····3480, ~$200, REAL MONEY) — [SYMBOL or PASS]
-  Max risk: $50 (25% of ~$200)
-  [Proposal, rendered as a ticket only — target is watched, not a resting order — requires your confirmation code before placement — or "No suitable setup at current conviction"]
+LIVE — Robinhood Agentic (····3480, ~$200, REAL MONEY) — [TQQQ/SQQQ/UVXY or PASS]
+  Max risk: $80 (40% of ~$200) | Max deploy: $160 (80%)
+  Entry: $X | Stop: −1% at $X | Target: +2% at $X (watched, not resting)
+  Shares: N | Hold: max 90 min | Window: 9:45–1:30 PM GMT-4
+  [Requires your confirmation code before placement]
 
 ═══════════════════════════════════════════════════
-Confirm which PAPER accounts to place? (advanced / mid / basic / all / none)
-If a LIVE ticket was rendered above, reply with your confirmation code to place it — separately from the PAPER confirmation.
+PAPER accounts (advanced/mid/basic): confirm to auto-execute
+LIVE ticket: reply with your confirmation code to place
 ```
 
 ---
 
 ## 📒 Ledger Update Routing
-
-After every fill, update the correct ledger via GitHub MCP:
 
 | Account | Broker | File to update |
 |---|---|---|
@@ -141,7 +158,7 @@ After every fill, update the correct ledger via GitHub MCP:
 
 ## 🔑 Environment Variables
 
-### Alpaca (three PAPER accounts — still live and load-bearing)
+### Alpaca (three PAPER accounts)
 
 | Variable | Account | Purpose |
 |---|---|---|
@@ -153,24 +170,25 @@ After every fill, update the correct ledger via GitHub MCP:
 | `ALPACA_BASIC_SECRET_KEY` | Basic | Paper account secret |
 | `ALPACA_BASE_URL` | All three | Must be `https://paper-api.alpaca.markets` |
 
-### Robinhood (single LIVE Agentic account ····3480, no sandbox)
+### Robinhood (single LIVE Agentic account ····3480)
 
 | Variable | Purpose |
 |---|---|
-| `ROBINHOOD_TRADING_ENV` | Must be the exact string `live` to enable the account. Unset or anything else = Robinhood tools are omitted entirely. |
-| `ROBINHOOD_REFRESH_TOKEN` | Long-lived refresh token from a one-time browser login/consent flow — Robinhood has no static API key to issue. |
+| `ROBINHOOD_TRADING_ENV` | Must be `live`. Unset = Robinhood tools omitted entirely. |
+| `ROBINHOOD_REFRESH_TOKEN` | Long-lived refresh token from browser login/consent flow. |
 | `ROBINHOOD_CLIENT_ID` | Client ID for that same browser-consent flow. |
-
-**There is no sandbox tier for Robinhood.** Robinhood is live or absent — there is no rehearsal/practice environment. Never assume `ROBINHOOD_TRADING_ENV=live` just because credentials happen to be present in the environment; treat every Robinhood order as real money only when the flag itself confirms it.
 
 ---
 
 ## 🚨 Hard Rules (Apply Globally)
 
-1. **Alpaca paper-only** — `ALPACA_BASE_URL` must be the paper endpoint. Any other value is rejected at init. This is the three PAPER accounts (advanced/mid/basic) — no real money here regardless of anything else in this doc.
-2. **Robinhood LIVE = Agentic account (····3480) ONLY** — never route any order or monitoring to the default margin account (····9959). `agentic_allowed: false` on that account means the tool layer blocks it anyway, but Oracle must never attempt it.
-3. **Per-account risk caps are independent** — the tier table applies to each account's own equity separately, Robinhood LIVE Agentic account included (~$200 → 25% tier → $50 max risk/trade).
-4. **Confirmation required on every account, but not the same confirmation** — Alpaca PAPER accounts trade under session-scan blanket approval (no secondary confirmation needed there); the Robinhood LIVE Agentic account requires an explicit, user-typed, per-trade confirmation code enforced in the tool layer, every single time, with zero exceptions for session-scan context or high conviction. Never call `robinhood_place_order` without that code.
-5. **Every Alpaca entry (stock or option) carries broker-side TP + SL via a single bracket ticket. Robinhood Agentic account has no bracket support** — the entry is placed alone, the protective stop is placed as a separate order immediately after the fill, and the take-profit target is never a broker order at all (watched, not resting). If the stop order fails to place on Robinhood, close at market immediately.
-6. **0DTE cutoff 2:00 PM EDT** — applies on all four accounts. **Robinhood LIVE Agentic account additionally blocks new entries 9:30–9:45 AM ET** — Robinhood rejects new stop-market orders in that window.
-7. **Update the correct ledger** — fills on the mid account go to `ACCOUNT_LEDGER_MID.md`, fills on the Robinhood LIVE Agentic account go to `LIVE_ACCOUNT_LEDGER.md`, never cross-logged.
+1. **Alpaca paper-only** — `ALPACA_BASE_URL` must be the paper endpoint.
+2. **Robinhood LIVE = Agentic account (····3480) ONLY** — never route any order to ····9959.
+3. **Per-account risk caps are independent** — each account's own equity tier applies separately.
+4. **Platform-differentiated VIX rules:** Alpaca PAPER = VIX gate active (scalp only when VIX > 20). Robinhood LIVE = VIX gate removed (scalp regardless of VIX).
+5. **Platform-differentiated risk:** Alpaca Advanced = 2%, Mid = 3%, Basic = 15%. Robinhood LIVE = 40% (max deploy 80%), 1 concurrent position max.
+6. **Robinhood LIVE instruments:** TQQQ, SQQQ, UVXY stocks until equity reaches $500. No options until $500+.
+7. **Confirmation required on Robinhood LIVE** — user-typed per-trade code, no exceptions. Alpaca PAPER = session-scan blanket approval.
+8. **Every Robinhood entry:** placed alone → stop placed separately immediately after fill → if stop fails, close at market. TP is watched, never a broker order.
+9. **0DTE cutoff 2:00 PM EDT** — all four accounts. **Robinhood LIVE additionally blocks entries 9:30–9:45 AM ET** and 1:30 PM GMT-4 (leveraged ETF decay).
+10. **Update the correct ledger** after every fill — never cross-log.
