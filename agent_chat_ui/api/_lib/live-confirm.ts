@@ -1,32 +1,72 @@
-import { createHash, randomInt } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import { createKvStore } from './kv-store.js'
 
-// Confirmation-code mechanism for real-money order placement (2026-08-03). An LLM agent proposing
-// trades inside a tool-use loop cannot be trusted to self-gate a "place the order" step -- it can
-// always find text somewhere in its own context (a tool result, a prior turn, its own persona) that
-// looks like consent. The only channel the model cannot write to is the human's own next typed
-// message. So: the server issues a short code bound to the exact order parameters (hashed, so the
-// model can't alter qty/price/side after the fact and reuse the code), and the order tool only
-// proceeds when the caller supplies that code back AND the code is found verbatim (fuzzy-normalized)
-// in the user's most recently typed message. Binding to params alone is not enough -- the model can
-// read its own tool result and echo the code right back in the same turn; the user-message check is
-// the load-bearing half of this design.
+// Confirmation mechanism for real-money order placement (2026-08-03, redesigned to a one-word
+// confirmation 2026-08-11). An LLM agent proposing trades inside a tool-use loop cannot be
+// trusted to self-gate a "place the order" step -- it can always find text somewhere in its own
+// context (a tool result, a prior turn, its own persona) that looks like consent. The only
+// channel the model cannot write to is the human's own next typed message. So: the server issues
+// a ticket describing the exact order, tells the user to reply with a single word ("live" or
+// "practice"), and the order tool only proceeds when that word is found -- exactly, nothing else
+// -- in the user's most recently typed message.
 //
-// This module is intentionally self-contained: it knows nothing about Tradier/Alpaca/OANDA request
-// shapes beyond the generic OrderParams below, and does not wire itself into any order path. Another
-// change wires issueToken/verifyToken/consumeToken into the actual order tool(s).
+// WHY A CODE ORIGINALLY, AND WHY A BARE WORD IS STILL SAFE NOW:
+// The original design (2026-08-03) issued a random six-character code (`LIVE-7F3K9Q`) instead of
+// a fixed word. The owner found the code confusing, so this redesign replaces it with a plain
+// "live" / "practice" reply. Read carefully before "simplifying" this further: the randomness of
+// the old code was NEVER the load-bearing protection -- the check that the confirmation appears
+// verbatim in `ctx.userMessage` (the raw text the human typed this turn, a channel the model
+// cannot write to) is, and that property holds exactly as well for a fixed word as for a random
+// one. Binding to hashed order params was never enough by itself either: the model can read a
+// code (or a word) straight out of its own tool result and echo it back on its very next loop
+// iteration, so the human-typed-this-turn channel is what actually stops it, no matter what the
+// confirmation string is.
+//
+// What randomness *did* buy, and what replaces it now that the word is fixed and guessable:
+// "live" and "practice" are common English words -- a user asking "what's the live price on
+// NVDA?" must NOT be read as authorization for a pending order. Three narrower rules replace the
+// protection randomness used to provide, and none of them may be loosened:
+//   1. EXACT match only. `normalizeConfirmWord` requires the ENTIRE user message, after trimming
+//      whitespace and lowercasing, to equal "live" or "practice" -- not merely contain it. A
+//      message that happens to mention the word amid other text does not confirm anything. Do
+//      not change this to a substring/`includes` check; that reintroduces exactly the accidental-
+//      confirmation risk randomness used to avoid.
+//   2. A short freshness window. `TICKET_TTL_MS` (2 minutes) bounds how long a ticket answers to
+//      a bare word -- short enough that an old, forgotten ticket from earlier in a long session
+//      can't be woken up by an unrelated later "live".
+//   3. Single-pending-only. A bare word carries no identifying information -- it cannot say WHICH
+//      order it confirms. If more than one ticket is currently pending (unexpired, unconsumed),
+//      `verifyConfirmation` refuses everything with `ambiguous_multiple_pending` rather than
+//      guessing from the caller-supplied order params, because those params come from the same
+//      untrusted model loop this whole module exists to constrain -- letting the model's own
+//      choice of params disambiguate between two pending tickets would let it pick whichever one
+//      it wants confirmed. Do not scope this check by matching params first; it must stay global.
+//
+// The order-param hash (`hashOrderParams`) is still carried on every ticket and still checked on
+// every verification -- the user no longer carries it (there is nothing to type but the word),
+// but the server must still confirm the order it is about to place is byte-identical to the one
+// it displayed, so a quantity or price that drifted between display and placement is caught
+// (`param_mismatch`) rather than silently waved through under the ticket's word.
+//
+// This module is intentionally self-contained: it knows nothing about Tradier/Alpaca/OANDA/
+// Robinhood request shapes beyond the generic OrderParams below, and does not wire itself into
+// any order path -- callers (the actual order tools) call issueTicket/verifyConfirmation/
+// consumeTicket directly.
+
+export type ConfirmWord = 'live' | 'practice'
 
 export interface PendingTicket {
-  token: string // 'LIVE-7F3K9Q'
+  id: string // internal correlator only -- never shown to the user, never typed back
   paramHash: string // sha256 hex of canonical order params
   ticketText: string // rendered summary, for re-display on mismatch
   account: string
+  word: ConfirmWord
   issuedAt: number
   expiresAt: number
   consumedAt?: number
 }
 
-export const TOKEN_TTL_MS = 10 * 60 * 1000
+export const TICKET_TTL_MS = 2 * 60 * 1000
 
 export interface OrderParams {
   account: string
@@ -40,17 +80,12 @@ export interface OrderParams {
 }
 
 // Deliberately NOT part of OrderParams / the hash: free-text fields like a model-supplied
-// "rationale" are not risk-bearing, and hashing them would invalidate a still-valid code the moment
-// the model rewords a sentence describing the same trade.
-
-const TOKEN_PREFIX = 'LIVE-'
-// Crockford base32 minus the visually-ambiguous I, L, O, U.
-const TOKEN_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
-const TOKEN_LENGTH = 6
+// "rationale" are not risk-bearing, and hashing them would invalidate a still-valid ticket the
+// moment the model rewords a sentence describing the same trade.
 
 // Audit trail / pending-ticket cap -- this is a short-lived confirmation queue, not durable
 // storage. 50 pending tickets is generous headroom over anything a real trading session issues
-// inside a 10-minute TTL window.
+// inside a 2-minute TTL window.
 const MAX_TICKETS = 50
 
 const store = createKvStore<PendingTicket[]>({
@@ -83,29 +118,25 @@ export function hashOrderParams(p: OrderParams): string {
   return createHash('sha256').update(JSON.stringify(sorted)).digest('hex')
 }
 
-export function generateToken(): string {
-  let body = ''
-  for (let i = 0; i < TOKEN_LENGTH; i++) {
-    body += TOKEN_ALPHABET[randomInt(TOKEN_ALPHABET.length)]
-  }
-  return `${TOKEN_PREFIX}${body}`
+/** Internal correlator id for a ticket row. Never displayed, never typed back by anyone. */
+function generateTicketId(): string {
+  return randomBytes(16).toString('hex')
 }
 
-function normalizeForMatch(s: string): string {
-  return s.toUpperCase().replace(/[^A-Z0-9]/g, '')
-}
-
-// Fails closed: a caller that forgot to pass the real user message (undefined/null/empty) must
-// never accidentally pass this check.
-export function tokenPresentInUserMessage(token: string, userMessage: string | undefined | null): boolean {
-  if (!userMessage) return false
-  const normalizedMessage = normalizeForMatch(userMessage)
-  if (!normalizedMessage) return false
-  return normalizedMessage.includes(normalizeForMatch(token))
+// Exact-match only, by design (see the module header). Trims surrounding whitespace and
+// lowercases, then requires the WHOLE message to equal "live" or "practice" -- a message that
+// merely contains the word ("go live", "what's the live price on NVDA?", "live trading") returns
+// undefined, same as a completely unrelated message. Fails closed on undefined/null/empty.
+export function normalizeConfirmWord(msg: string | undefined | null): ConfirmWord | undefined {
+  if (!msg) return undefined
+  const normalized = msg.trim().toLowerCase()
+  if (normalized === 'live') return 'live'
+  if (normalized === 'practice') return 'practice'
+  return undefined
 }
 
 export interface RenderTicketArgs {
-  token: string
+  word: ConfirmWord
   account: string
   symbol: string
   side: string
@@ -125,9 +156,9 @@ function money(n: number): string {
   return `$${n.toFixed(2)}`
 }
 
-// Plain-text ticket, pure function. The code goes FIRST because the SSE preview surfaced to the
-// user truncates at 240 chars -- everything after the code is supporting detail the user may not
-// see immediately, but the code itself always will.
+// Plain-text ticket, pure function. There is no code to lead with anymore, so the confirmation
+// instruction itself goes near the top -- that is the one line the user must act on, and the SSE
+// preview surfaced to the user can truncate long tool results.
 export function renderTicket(args: RenderTicketArgs): string {
   const entryLine =
     args.type.toLowerCase() === 'limit' && args.limitPrice !== undefined
@@ -139,9 +170,10 @@ export function renderTicket(args: RenderTicketArgs): string {
   const costLine = args.estimatedCost !== undefined ? money(args.estimatedCost) : 'n/a'
 
   return [
-    args.token,
-    '',
     '🔴 REAL MONEY — NOT PLACED',
+    '',
+    `Reply with the single word "${args.word}" to confirm this order. A longer reply that merely ` +
+      `mentions "${args.word}" -- or any other word -- will NOT confirm it.`,
     '',
     `Account:         ${args.account}`,
     `Instrument:      ${args.symbol}`,
@@ -154,10 +186,10 @@ export function renderTicket(args: RenderTicketArgs): string {
     '',
     `This order risks ${money(args.dollarRisk)} of real money if the stop is hit.`,
     '',
-    'You (the model) CANNOT satisfy this confirmation yourself -- it only clears when this exact ' +
-      "code appears in the user's own next typed message. Show the code above to the user " +
-      'verbatim and STOP your turn. Do not call the order tool again until the user has replied ' +
-      'with it.',
+    'You (the model) CANNOT satisfy this confirmation yourself -- it only clears when the user\'s ' +
+      `very next message is EXACTLY the word "${args.word}" and nothing else. Show this ticket to ` +
+      'the user verbatim and STOP your turn. Do not call the order tool again until the user has ' +
+      'replied.',
   ].join('\n')
 }
 
@@ -165,15 +197,20 @@ function pruneAndCap(list: PendingTicket[], now: number): PendingTicket[] {
   return list.filter((t) => t.expiresAt >= now).slice(-MAX_TICKETS)
 }
 
-export async function issueToken(args: { params: OrderParams; ticketText: string }): Promise<PendingTicket> {
+export async function issueTicket(args: {
+  params: OrderParams
+  ticketText: string
+  word: ConfirmWord
+}): Promise<PendingTicket> {
   const now = Date.now()
   const ticket: PendingTicket = {
-    token: generateToken(),
+    id: generateTicketId(),
     paramHash: hashOrderParams(args.params),
     ticketText: args.ticketText,
     account: args.params.account,
+    word: args.word,
     issuedAt: now,
-    expiresAt: now + TOKEN_TTL_MS,
+    expiresAt: now + TICKET_TTL_MS,
   }
   const list = await store.load()
   list.push(ticket)
@@ -181,42 +218,90 @@ export async function issueToken(args: { params: OrderParams; ticketText: string
   return ticket
 }
 
-export type VerifyFailureReason = 'unknown' | 'expired' | 'consumed' | 'param_mismatch' | 'not_in_user_message'
+export type VerifyFailureReason =
+  | 'none_pending' // no ticket exists anywhere that could authorize this order
+  | 'expired'
+  | 'consumed'
+  | 'param_mismatch' // the sole pending ticket doesn't match the order params supplied now
+  | 'wrong_word' // the user's message isn't exactly the required word (or a caller bug mismatched the ticket's own word)
+  | 'ambiguous_multiple_pending' // more than one ticket pending -- a bare word can't disambiguate
 
-export async function verifyToken(args: {
-  token: string
+// No token/id is supplied by the caller anymore -- there is nothing left for the user to carry
+// but the word itself. So "the ticket" being confirmed is located structurally:
+//   1. If more than one ticket is currently pending (unexpired, unconsumed) ANYWHERE in the
+//      store, refuse immediately with `ambiguous_multiple_pending` -- before even looking at the
+//      params this call supplied. This is deliberate: the params come from the same untrusted
+//      model loop this module constrains, so using them to pick between two pending tickets would
+//      let the model pick whichever one it wants confirmed. See the module header.
+//   2. If exactly one ticket is pending, that's the candidate -- verify the order params supplied
+//      now hash to the same value as the ticket's (`param_mismatch` on drift), then verify the
+//      user's message is exactly the required word (`wrong_word` otherwise; also checked against
+//      the ticket's own `word` as a second, redundant guard against a caller passing the wrong
+//      environment's word).
+//   3. If nothing is pending, look for the most recently issued ticket whose params match this
+//      exact order (regardless of status) to explain *why* -- 'expired' or 'consumed' -- so those
+//      reasons stay meaningful and specific rather than lumped into a generic "nothing pending".
+//      No matching ticket at all (ever issued, or already pruned out of the store) -> 'none_pending'.
+export async function verifyConfirmation(args: {
   params: OrderParams
   userMessage: string | undefined
+  word: ConfirmWord
 }): Promise<{ ok: true; ticket: PendingTicket } | { ok: false; reason: VerifyFailureReason; ticket?: PendingTicket }> {
   const list = await store.load()
-  const ticket = list.find((t) => t.token === args.token)
-  if (!ticket) return { ok: false, reason: 'unknown' }
-
   const now = Date.now()
-  if (now > ticket.expiresAt) return { ok: false, reason: 'expired', ticket }
-  if (ticket.consumedAt !== undefined) return { ok: false, reason: 'consumed', ticket }
-  if (hashOrderParams(args.params) !== ticket.paramHash) return { ok: false, reason: 'param_mismatch', ticket }
-  if (!tokenPresentInUserMessage(args.token, args.userMessage)) {
-    return { ok: false, reason: 'not_in_user_message', ticket }
+  const pending = list.filter((t) => t.expiresAt >= now && t.consumedAt === undefined)
+
+  if (pending.length > 1) {
+    return { ok: false, reason: 'ambiguous_multiple_pending' }
   }
-  return { ok: true, ticket }
+
+  if (pending.length === 1) {
+    const ticket = pending[0]
+
+    if (hashOrderParams(args.params) !== ticket.paramHash) {
+      return { ok: false, reason: 'param_mismatch', ticket }
+    }
+
+    const typedWord = normalizeConfirmWord(args.userMessage)
+    if (typedWord !== args.word || ticket.word !== args.word) {
+      return { ok: false, reason: 'wrong_word', ticket }
+    }
+
+    return { ok: true, ticket }
+  }
+
+  // Nothing currently pending. If a dead (expired or consumed) ticket exists for this exact
+  // order, report why specifically rather than the generic "nothing pending" -- expired takes
+  // precedence when a ticket is somehow both (e.g. consumeTicket called on an already-expired
+  // ticket), matching this module's original precedence.
+  const paramHash = hashOrderParams(args.params)
+  const matchingDead = list
+    .filter((t) => t.paramHash === paramHash)
+    .sort((a, b) => b.issuedAt - a.issuedAt)[0]
+
+  if (matchingDead) {
+    const reason: VerifyFailureReason = now > matchingDead.expiresAt ? 'expired' : 'consumed'
+    return { ok: false, reason, ticket: matchingDead }
+  }
+
+  return { ok: false, reason: 'none_pending' }
 }
 
 // Marks the ticket consumed and persists it. Callers must invoke this BEFORE the broker POST --
 // never after -- so a mid-flight crash between "verified" and "order placed" can't leave a
-// replayable code sitting in the store.
-export async function consumeToken(token: string): Promise<void> {
+// replayable confirmation sitting in the store.
+export async function consumeTicket(id: string): Promise<void> {
   const now = Date.now()
   const list = await store.load()
-  const updated = list.map((t) => (t.token === token ? { ...t, consumedAt: now } : t))
+  const updated = list.map((t) => (t.id === id ? { ...t, consumedAt: now } : t))
   await store.save(pruneAndCap(updated, now))
 }
 
-// Token issuance (chat request N) and redemption (chat request N+1, a separate HTTP request) never
-// share process memory on Vercel. Without Redis, createKvStore falls back to a /tmp file that does
-// not survive a serverless cold start between those two requests, so live confirmation would break
-// permanently -- silently, not loudly. Callers must check this and refuse with an explicit message
-// rather than let confirmation quietly become unenforceable.
+// Ticket issuance (chat request N) and redemption (chat request N+1, a separate HTTP request)
+// never share process memory on Vercel. Without Redis, createKvStore falls back to a /tmp file
+// that does not survive a serverless cold start between those two requests, so live confirmation
+// would break permanently -- silently, not loudly. Callers must check this and refuse with an
+// explicit message rather than let confirmation quietly become unenforceable.
 export function liveStorageReady(): boolean {
   return !!process.env.REDIS_URL
 }

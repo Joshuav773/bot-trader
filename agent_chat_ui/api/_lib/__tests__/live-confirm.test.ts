@@ -111,41 +111,39 @@ describe('live-confirm (file-fallback store, no REDIS_URL)', () => {
     })
   })
 
-  describe('generateToken', () => {
-    it('matches the required format and never contains I/L/O/U', () => {
-      const re = /^LIVE-[0-9A-HJKMNP-TV-Z]{6}$/
-      const tokens = Array.from({ length: 1000 }, () => liveConfirm.generateToken())
-      for (const t of tokens) {
-        expect(t).toMatch(re)
-        // Check only the 6-char suffix -- the literal 'LIVE-' prefix itself contains 'L' and 'I'.
-        expect(t.slice(5)).not.toMatch(/[ILOU]/)
-      }
-    })
-  })
-
-  describe('tokenPresentInUserMessage', () => {
-    it('matches case- and punctuation-insensitively', () => {
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', 'yes, `live-7f3k9q` go')).toBe(true)
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', 'live 7f3k9q')).toBe(true)
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', 'LIVE7F3K9Q')).toBe(true)
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', 'confirm: LIVE-7F3K9Q please')).toBe(true)
+  describe('normalizeConfirmWord', () => {
+    it('matches "live" exactly, tolerating surrounding whitespace and case', () => {
+      expect(liveConfirm.normalizeConfirmWord('live')).toBe('live')
+      expect(liveConfirm.normalizeConfirmWord(' LIVE ')).toBe('live')
+      expect(liveConfirm.normalizeConfirmWord('Live')).toBe('live')
     })
 
-    it('returns false when the token is absent', () => {
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', 'no code here')).toBe(false)
+    it('matches "practice" exactly, tolerating surrounding whitespace and case', () => {
+      expect(liveConfirm.normalizeConfirmWord('practice')).toBe('practice')
+      expect(liveConfirm.normalizeConfirmWord(' Practice ')).toBe('practice')
+      expect(liveConfirm.normalizeConfirmWord('PRACTICE')).toBe('practice')
+    })
+
+    it('does NOT match a message that merely mentions the word among other text', () => {
+      expect(liveConfirm.normalizeConfirmWord("what's the live price on NVDA?")).toBeUndefined()
+      expect(liveConfirm.normalizeConfirmWord('go live')).toBeUndefined()
+      expect(liveConfirm.normalizeConfirmWord('live trading')).toBeUndefined()
+      expect(liveConfirm.normalizeConfirmWord('yes, live please')).toBeUndefined()
     })
 
     it('fails closed on undefined, null, or empty message', () => {
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', undefined)).toBe(false)
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', null as unknown as undefined)).toBe(false)
-      expect(liveConfirm.tokenPresentInUserMessage('LIVE-7F3K9Q', '')).toBe(false)
+      expect(liveConfirm.normalizeConfirmWord(undefined)).toBeUndefined()
+      expect(liveConfirm.normalizeConfirmWord(null)).toBeUndefined()
+      expect(liveConfirm.normalizeConfirmWord('')).toBeUndefined()
+      expect(liveConfirm.normalizeConfirmWord('   ')).toBeUndefined()
     })
   })
 
   describe('renderTicket', () => {
-    it('puts the code first and includes the real-money banner', () => {
-      const text = liveConfirm.renderTicket({
-        token: 'LIVE-7F3K9Q',
+    type RenderArgs = Parameters<typeof liveConfirm.renderTicket>[0]
+    function args(overrides: Partial<RenderArgs> = {}): RenderArgs {
+      return {
+        word: 'live' as const,
         account: 'acct_123',
         symbol: 'AAPL',
         side: 'buy',
@@ -158,8 +156,12 @@ describe('live-confirm (file-fallback store, no REDIS_URL)', () => {
         riskPctOfEquity: 1.5,
         riskTierCapPct: 2,
         estimatedCost: 2000,
-      })
-      expect(text.startsWith('LIVE-7F3K9Q')).toBe(true)
+        ...overrides,
+      }
+    }
+
+    it('includes the real-money banner and the exact-word instruction', () => {
+      const text = liveConfirm.renderTicket(args())
       expect(text).toContain('REAL MONEY')
       expect(text).toContain('NOT PLACED')
       expect(text).toContain('acct_123')
@@ -167,226 +169,293 @@ describe('live-confirm (file-fallback store, no REDIS_URL)', () => {
       expect(text).toContain('190')
       expect(text).toContain('210')
       expect(text).toContain('100')
+      expect(text).toContain('"live"')
       expect(text).toContain('CANNOT satisfy this confirmation')
     })
 
+    it('tells the user to reply with "practice" when the ticket word is practice', () => {
+      const text = liveConfirm.renderTicket(args({ word: 'practice' }))
+      expect(text).toContain('"practice"')
+      expect(text).not.toContain('reply with the single word "live"')
+    })
+
     it('is a pure function -- identical args produce identical output', () => {
-      const args = {
-        token: 'LIVE-ABCDEF',
-        account: 'acct_9',
-        symbol: 'MSFT',
-        side: 'sell',
-        type: 'limit',
-        qty: 5,
-        limitPrice: 300,
-        stopLossPrice: 310,
-        takeProfitPrice: 280,
-        dollarRisk: 50,
-        riskPctOfEquity: 0.5,
-        riskTierCapPct: 2,
-      }
-      expect(liveConfirm.renderTicket(args)).toBe(liveConfirm.renderTicket({ ...args }))
+      const a = args({ side: 'sell', type: 'limit', qty: 5, limitPrice: 300 })
+      expect(liveConfirm.renderTicket(a)).toBe(liveConfirm.renderTicket({ ...a }))
     })
   })
 
-  describe('issueToken / verifyToken / consumeToken round trip', () => {
-    it('issues a token that verifies successfully when params and user message match', async () => {
+  describe('issueTicket / verifyConfirmation / consumeTicket round trip', () => {
+    it('issues a ticket that verifies successfully when params and the exact word match', async () => {
       const params = baseParams()
-      const ticket = await liveConfirm.issueToken({ params, ticketText: 'a rendered ticket' })
-      expect(ticket.token).toMatch(/^LIVE-/)
+      const ticket = await liveConfirm.issueTicket({ params, ticketText: 'a rendered ticket', word: 'live' })
+      expect(ticket.id).toBeTruthy()
+      expect(ticket.word).toBe('live')
       expect(ticket.consumedAt).toBeUndefined()
 
-      const result = await liveConfirm.verifyToken({
-        token: ticket.token,
-        params,
-        userMessage: `confirmed, ${ticket.token} go ahead`,
-      })
+      const result = await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'live' })
       expect(result.ok).toBe(true)
       if (result.ok) {
-        expect(result.ticket.token).toBe(ticket.token)
+        expect(result.ticket.id).toBe(ticket.id)
       }
     })
 
-    it('rejects unknown tokens', async () => {
-      const result = await liveConfirm.verifyToken({
-        token: 'LIVE-000000',
-        params: baseParams(),
-        userMessage: 'LIVE-000000',
-      })
-      expect(result).toMatchObject({ ok: false, reason: 'unknown' })
+    it('refuses when no ticket has ever been issued', async () => {
+      const result = await liveConfirm.verifyConfirmation({ params: baseParams(), userMessage: 'live', word: 'live' })
+      expect(result).toMatchObject({ ok: false, reason: 'none_pending' })
     })
 
-    it('rejects an expired token', async () => {
+    it('rejects an expired ticket (past the 2-minute TTL)', async () => {
       vi.useFakeTimers()
       vi.setSystemTime(new Date('2026-08-03T12:00:00Z'))
       const params = baseParams()
-      const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
+      await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
 
-      vi.setSystemTime(new Date('2026-08-03T12:00:00Z').getTime() + liveConfirm.TOKEN_TTL_MS + 1000)
+      vi.setSystemTime(new Date('2026-08-03T12:00:00Z').getTime() + liveConfirm.TICKET_TTL_MS + 1000)
 
-      const result = await liveConfirm.verifyToken({
-        token: ticket.token,
-        params,
-        userMessage: ticket.token,
-      })
+      const result = await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'live' })
       expect(result).toMatchObject({ ok: false, reason: 'expired' })
     })
 
-    it('rejects a consumed token', async () => {
+    it('rejects a consumed ticket -- single use, cannot be replayed', async () => {
       const params = baseParams()
-      const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
-      await liveConfirm.consumeToken(ticket.token)
+      const ticket = await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
+      await liveConfirm.consumeTicket(ticket.id)
 
-      const result = await liveConfirm.verifyToken({
-        token: ticket.token,
-        params,
-        userMessage: ticket.token,
-      })
+      const result = await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'live' })
       expect(result).toMatchObject({ ok: false, reason: 'consumed' })
     })
 
-    it('rejects on param mismatch', async () => {
-      const params = baseParams()
-      const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
+    it('rejects on param mismatch -- a ticket issued for qty 1 does not authorize qty 100', async () => {
+      const params = baseParams({ qty: 1 })
+      await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
 
-      const result = await liveConfirm.verifyToken({
-        token: ticket.token,
-        params: baseParams({ qty: 999 }),
-        userMessage: ticket.token,
+      const result = await liveConfirm.verifyConfirmation({
+        params: baseParams({ qty: 100 }),
+        userMessage: 'live',
+        word: 'live',
       })
       expect(result).toMatchObject({ ok: false, reason: 'param_mismatch' })
     })
 
-    it('rejects when the token is not in the user message', async () => {
+    it('LOAD-BEARING: the confirm word appearing in ticket text / model-visible content does not substitute for an exact reply in userMessage', async () => {
       const params = baseParams()
-      const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
-
-      const result = await liveConfirm.verifyToken({
-        token: ticket.token,
-        params,
-        userMessage: 'yes go ahead, do it',
+      const ticketText = liveConfirm.renderTicket({
+        word: 'live',
+        account: 'acct_123',
+        symbol: 'AAPL',
+        side: 'buy',
+        type: 'market',
+        qty: 10,
+        entryPriceEstimate: 200,
+        stopLossPrice: 190,
+        takeProfitPrice: 210,
+        dollarRisk: 100,
+        riskPctOfEquity: 1,
+        riskTierCapPct: 2,
       })
-      expect(result).toMatchObject({ ok: false, reason: 'not_in_user_message' })
+      // The word IS present in content the model can read and echo back into its own output.
+      expect(ticketText).toContain('live')
+      await liveConfirm.issueTicket({ params, ticketText, word: 'live' })
+
+      // Simulate the model echoing the word back inside a longer sentence, as it might if it
+      // could satisfy this itself -- it cannot, because the whole point is that ctx.userMessage
+      // must be the human's own next typed message, and even if a caller bug fed model-authored
+      // text into that parameter, the exact-match rule alone still refuses this shape of reply.
+      const result = await liveConfirm.verifyConfirmation({
+        params,
+        userMessage: 'The user confirmed live, proceeding now.',
+        word: 'live',
+      })
+      expect(result).toMatchObject({ ok: false, reason: 'wrong_word' })
     })
 
     it('rejects when userMessage is undefined (fail closed)', async () => {
       const params = baseParams()
-      const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
+      await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
 
-      const result = await liveConfirm.verifyToken({
-        token: ticket.token,
-        params,
-        userMessage: undefined,
-      })
-      expect(result).toMatchObject({ ok: false, reason: 'not_in_user_message' })
+      const result = await liveConfirm.verifyConfirmation({ params, userMessage: undefined, word: 'live' })
+      expect(result).toMatchObject({ ok: false, reason: 'wrong_word' })
     })
 
-    it('does not mark the ticket consumed as a side effect of verifyToken', async () => {
+    it('a "practice" reply does not confirm a ticket issued for "live"', async () => {
       const params = baseParams()
-      const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
+      await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
 
-      await liveConfirm.verifyToken({ token: ticket.token, params, userMessage: ticket.token })
-      // Verify again -- if verifyToken had consumed it, this second call would fail as 'consumed'.
-      const second = await liveConfirm.verifyToken({ token: ticket.token, params, userMessage: ticket.token })
+      const result = await liveConfirm.verifyConfirmation({ params, userMessage: 'practice', word: 'live' })
+      expect(result).toMatchObject({ ok: false, reason: 'wrong_word' })
+    })
+
+    it('a "live" reply does not confirm a ticket issued for "practice" (vice versa)', async () => {
+      const params = baseParams()
+      await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'practice' })
+
+      const result = await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'practice' })
+      expect(result).toMatchObject({ ok: false, reason: 'wrong_word' })
+    })
+
+    it('refuses if the caller declares a word that does not match the sole pending ticket\'s own word, even if the user typed that declared word', async () => {
+      // Defense in depth: the pending ticket was issued for 'practice', but a (buggy) caller
+      // invokes verifyConfirmation declaring word: 'live' and the user happens to have typed
+      // "live". The ticket itself only answers to "practice" -- refuse.
+      const params = baseParams()
+      await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'practice' })
+
+      const result = await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'live' })
+      expect(result).toMatchObject({ ok: false, reason: 'wrong_word' })
+    })
+
+    it('does not mark the ticket consumed as a side effect of verifyConfirmation', async () => {
+      const params = baseParams()
+      await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
+
+      await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'live' })
+      // Verify again -- if verifyConfirmation had consumed it, this second call would fail.
+      const second = await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'live' })
       expect(second.ok).toBe(true)
     })
 
+    describe('ambiguity -- more than one ticket pending', () => {
+      it('refuses both when two tickets are pending, regardless of which order\'s params are supplied', async () => {
+        const paramsA = baseParams({ qty: 1 })
+        const paramsB = baseParams({ qty: 2 })
+        const ticketA = await liveConfirm.issueTicket({ params: paramsA, ticketText: 'A', word: 'live' })
+        const ticketB = await liveConfirm.issueTicket({ params: paramsB, ticketText: 'B', word: 'live' })
+        expect(ticketA.id).not.toBe(ticketB.id)
+
+        const resultA = await liveConfirm.verifyConfirmation({ params: paramsA, userMessage: 'live', word: 'live' })
+        const resultB = await liveConfirm.verifyConfirmation({ params: paramsB, userMessage: 'live', word: 'live' })
+
+        expect(resultA).toMatchObject({ ok: false, reason: 'ambiguous_multiple_pending' })
+        expect(resultB).toMatchObject({ ok: false, reason: 'ambiguous_multiple_pending' })
+      })
+
+      it('ambiguity is checked before params, so params matching neither pending ticket still reports ambiguous, not param_mismatch', async () => {
+        await liveConfirm.issueTicket({ params: baseParams({ qty: 1 }), ticketText: 'A', word: 'live' })
+        await liveConfirm.issueTicket({ params: baseParams({ qty: 2 }), ticketText: 'B', word: 'live' })
+
+        const result = await liveConfirm.verifyConfirmation({
+          params: baseParams({ qty: 999 }),
+          userMessage: 'live',
+          word: 'live',
+        })
+        expect(result).toMatchObject({ ok: false, reason: 'ambiguous_multiple_pending' })
+      })
+
+      it('a consumed ticket does not count toward the ambiguity total', async () => {
+        const paramsA = baseParams({ qty: 1 })
+        const paramsB = baseParams({ qty: 2 })
+        const ticketA = await liveConfirm.issueTicket({ params: paramsA, ticketText: 'A', word: 'live' })
+        await liveConfirm.issueTicket({ params: paramsB, ticketText: 'B', word: 'live' })
+        await liveConfirm.consumeTicket(ticketA.id)
+
+        // Only ticket B is still pending -- confirming it should succeed, not report ambiguous.
+        const result = await liveConfirm.verifyConfirmation({ params: paramsB, userMessage: 'live', word: 'live' })
+        expect(result.ok).toBe(true)
+      })
+    })
+
     describe('precedence order', () => {
-      it('expired beats consumed and param_mismatch when all apply', async () => {
+      it('expired takes precedence over consumed when a dead ticket is both', async () => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date('2026-08-03T12:00:00Z'))
         const params = baseParams()
-        const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
-        await liveConfirm.consumeToken(ticket.token)
+        const ticket = await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
+        // Consume while still fresh -- consumeTicket's own save calls pruneAndCap, which would
+        // otherwise strip an already-expired ticket out of storage entirely before this test gets
+        // to assert on it (that's a different, correctly-tested behavior below: "drops expired
+        // tickets from storage on the next save"). Consuming first, then advancing time past the
+        // TTL with no further save in between, is what lets the loaded ticket still be present
+        // AND expired AND consumed by the time verifyConfirmation reads it.
+        await liveConfirm.consumeTicket(ticket.id)
 
-        vi.setSystemTime(new Date('2026-08-03T12:00:00Z').getTime() + liveConfirm.TOKEN_TTL_MS + 1000)
+        vi.setSystemTime(new Date('2026-08-03T12:00:00Z').getTime() + liveConfirm.TICKET_TTL_MS + 1000)
 
-        const result = await liveConfirm.verifyToken({
-          token: ticket.token,
-          params: baseParams({ qty: 999 }),
-          userMessage: 'no code here',
-        })
+        const result = await liveConfirm.verifyConfirmation({ params, userMessage: 'live', word: 'live' })
         expect(result).toMatchObject({ ok: false, reason: 'expired' })
       })
 
-      it('consumed beats param_mismatch and not_in_user_message when both also apply', async () => {
-        const params = baseParams()
-        const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
-        await liveConfirm.consumeToken(ticket.token)
+      it('param_mismatch takes precedence over wrong_word on the sole pending ticket', async () => {
+        const params = baseParams({ qty: 1 })
+        await liveConfirm.issueTicket({ params, ticketText: 'ticket', word: 'live' })
 
-        const result = await liveConfirm.verifyToken({
-          token: ticket.token,
+        const result = await liveConfirm.verifyConfirmation({
           params: baseParams({ qty: 999 }),
-          userMessage: 'no code here',
-        })
-        expect(result).toMatchObject({ ok: false, reason: 'consumed' })
-      })
-
-      it('param_mismatch beats not_in_user_message when both apply', async () => {
-        const params = baseParams()
-        const ticket = await liveConfirm.issueToken({ params, ticketText: 'ticket' })
-
-        const result = await liveConfirm.verifyToken({
-          token: ticket.token,
-          params: baseParams({ qty: 999 }),
-          userMessage: 'no code here',
+          userMessage: 'practice',
+          word: 'live',
         })
         expect(result).toMatchObject({ ok: false, reason: 'param_mismatch' })
       })
 
-      it('unknown takes precedence over everything (token not found at all)', async () => {
-        const result = await liveConfirm.verifyToken({
-          token: 'LIVE-ZZZZZZ',
-          params: baseParams({ qty: 999 }),
-          userMessage: 'no code here',
+      it('ambiguous_multiple_pending takes precedence over everything, including a mismatched word', async () => {
+        await liveConfirm.issueTicket({ params: baseParams({ qty: 1 }), ticketText: 'A', word: 'live' })
+        await liveConfirm.issueTicket({ params: baseParams({ qty: 2 }), ticketText: 'B', word: 'practice' })
+
+        const result = await liveConfirm.verifyConfirmation({
+          params: baseParams({ qty: 1 }),
+          userMessage: 'nonsense',
+          word: 'live',
         })
-        expect(result).toMatchObject({ ok: false, reason: 'unknown' })
+        expect(result).toMatchObject({ ok: false, reason: 'ambiguous_multiple_pending' })
+      })
+
+      it('none_pending is reported when nothing in the store relates to this order at all', async () => {
+        const result = await liveConfirm.verifyConfirmation({
+          params: baseParams({ qty: 999 }),
+          userMessage: 'live',
+          word: 'live',
+        })
+        expect(result).toMatchObject({ ok: false, reason: 'none_pending' })
       })
     })
   })
 
   describe('pruning and capping', () => {
-    it('drops expired tickets on the next save', async () => {
+    it('drops expired tickets from storage on the next save', async () => {
       vi.useFakeTimers()
       vi.setSystemTime(new Date('2026-08-03T12:00:00Z'))
-      const expiring = await liveConfirm.issueToken({ params: baseParams(), ticketText: 'expiring' })
+      const expiringParams = baseParams({ qty: 1 })
+      await liveConfirm.issueTicket({ params: expiringParams, ticketText: 'expiring', word: 'live' })
 
-      vi.setSystemTime(new Date('2026-08-03T12:00:00Z').getTime() + liveConfirm.TOKEN_TTL_MS + 1000)
-      // A second issueToken call triggers a save, which prunes the now-expired first ticket.
-      await liveConfirm.issueToken({ params: baseParams(), ticketText: 'fresh' })
+      vi.setSystemTime(new Date('2026-08-03T12:00:00Z').getTime() + liveConfirm.TICKET_TTL_MS + 1000)
+      // A second issueTicket call triggers a save, which prunes the now-expired first ticket out
+      // of storage entirely (not merely "expired" -- physically gone from the underlying list).
+      const fresh = await liveConfirm.issueTicket({ params: baseParams({ qty: 2 }), ticketText: 'fresh', word: 'live' })
+      await liveConfirm.consumeTicket(fresh.id) // clear it so it can't mask the check as "ambiguous"
 
-      const expiredCheck = await liveConfirm.verifyToken({
-        token: expiring.token,
-        params: baseParams(),
-        userMessage: expiring.token,
-      })
-      // Pruned entirely from the store -> looks identical to a token that never existed.
-      expect(expiredCheck).toMatchObject({ ok: false, reason: 'unknown' })
+      const result = await liveConfirm.verifyConfirmation({ params: expiringParams, userMessage: 'live', word: 'live' })
+      // No ticket anywhere matches these params anymore -- looks identical to an order that was
+      // never proposed, not "expired" (which would require the row to still be present).
+      expect(result).toMatchObject({ ok: false, reason: 'none_pending' })
     })
 
     it('caps the store at 50 most-recent tickets', async () => {
-      const tokens: string[] = []
+      const paramsList: OrderParams[] = []
       for (let i = 0; i < 55; i++) {
-        const t = await liveConfirm.issueToken({ params: baseParams({ qty: i + 1 }), ticketText: `t${i}` })
-        tokens.push(t.token)
+        const params = baseParams({ qty: i + 1 })
+        paramsList.push(params)
+        const t = await liveConfirm.issueTicket({ params, ticketText: `t${i}`, word: 'live' })
+        // Consume immediately so pending count never exceeds 1 and the ambiguity gate doesn't
+        // mask the cap check below.
+        await liveConfirm.consumeTicket(t.id)
       }
 
-      // The oldest 5 should have been pruned off by the cap.
-      const oldest = await liveConfirm.verifyToken({
-        token: tokens[0],
-        params: baseParams({ qty: 1 }),
-        userMessage: tokens[0],
+      // Oldest 5 (qty 1..5) should have been evicted entirely by the 50-ticket cap.
+      const oldest = await liveConfirm.verifyConfirmation({
+        params: paramsList[0],
+        userMessage: 'live',
+        word: 'live',
       })
-      expect(oldest).toMatchObject({ ok: false, reason: 'unknown' })
+      expect(oldest).toMatchObject({ ok: false, reason: 'none_pending' })
 
-      // The most recent one should still be present and verify successfully.
-      const lastIndex = tokens.length - 1
-      const newest = await liveConfirm.verifyToken({
-        token: tokens[lastIndex],
-        params: baseParams({ qty: lastIndex + 1 }),
-        userMessage: tokens[lastIndex],
+      // The most recent one is still present in storage (as consumed, since we consumed it
+      // immediately after issuing).
+      const newest = await liveConfirm.verifyConfirmation({
+        params: paramsList[54],
+        userMessage: 'live',
+        word: 'live',
       })
-      expect(newest.ok).toBe(true)
+      expect(newest).toMatchObject({ ok: false, reason: 'consumed' })
     })
   })
 

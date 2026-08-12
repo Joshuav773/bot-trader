@@ -325,6 +325,19 @@ function stubLiveCreds() {
 describe('robinhood', () => {
   let rh: typeof import('../robinhood.js')
 
+  // ── Live-word confirmation flow (2026-08-11) ────────────────────────────
+  // Replaced the LIVE-XXXXXX code/token dance with a plain spoken word: the SAME order params are
+  // submitted to robinhood_place_order TWICE -- the first call only issues a ticket (never
+  // places), the second call, with the user's message set to EXACTLY "live" (live-confirm.ts's
+  // normalizeConfirmWord requires the WHOLE trimmed/lowercased message to equal the word -- a
+  // sentence merely containing "live" does not count), is what actually places. There is no field
+  // to carry a code through anymore, so most call sites just need "issue, then confirm with 'live'".
+  async function placeLive(order: Record<string, unknown>, userMessage = 'live') {
+    const challenge = await rh.executeRobinhoodTool('robinhood_place_order', order)
+    const result = await rh.executeRobinhoodTool('robinhood_place_order', order, { userMessage })
+    return { challenge, result }
+  }
+
   beforeEach(async () => {
     vi.stubEnv('REDIS_URL', '') // captured by createKvStore() at import time below -- file backend
     cleanupFiles()
@@ -743,33 +756,26 @@ describe('robinhood', () => {
       expect(result.content).not.toMatch(/9:30 and 9:45/)
     })
 
-    it('1. no confirmation_token: challenges with a LIVE- code, is_error true, zero broker order placements', async () => {
+    it('1. no prior confirmation: issues a ticket, is_error true, zero broker order placements', async () => {
       const fetchMock = mockRobinhoodFetch({ equity: 10000 })
       vi.stubGlobal('fetch', fetchMock)
 
       const result = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
 
       expect(result.is_error).toBe(true)
-      expect(result.content).toMatch(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)
+      expect(result.content).toMatch(/NOT PLACED/)
+      expect(result.content).toMatch(/confirmation needed/)
       expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
     })
 
-    it('2. correct token present in ctx.userMessage: order places, fills, and gets a protective stop', async () => {
+    it('2. the user\'s next message is EXACTLY "live": order places, fills, and gets a protective stop', async () => {
       const fetchMock = mockRobinhoodFetch({
         equity: 10000,
         equityOrders: [{ id: 'order-1', status: 'filled', average_price: 100 }],
       })
       vi.stubGlobal('fetch', fetchMock)
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-
-      const result = await rh.executeRobinhoodTool(
-        'robinhood_place_order',
-        { ...baseOrder, confirmation_token: token },
-        { userMessage: `yes go ahead, place it — ${token}` },
-      )
+      const { result } = await placeLive(baseOrder)
 
       expect(result.is_error).toBeFalsy()
       expect(result.content).toMatch(/Entry filled/)
@@ -778,25 +784,19 @@ describe('robinhood', () => {
       expect(placements.map(orderTypeOf)).toEqual(expect.arrayContaining(['limit', 'stop_market']))
     })
 
-    it('3. ⭐ correct token but ABSENT from ctx.userMessage: rejected, zero broker order placements', async () => {
+    it('3. ⭐ CRITICAL: a ticket is pending but "live" is not the user\'s ENTIRE message: refused, zero broker order placements', async () => {
       const fetchMock = mockRobinhoodFetch({ equity: 10000 })
       vi.stubGlobal('fetch', fetchMock)
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-
-      // A plausible-sounding approval that never actually contains the code -- exactly what a
-      // model could produce by paraphrasing "the user said yes" instead of the user genuinely
-      // typing it, or by reading the code straight out of its own tool result.
-      const result = await rh.executeRobinhoodTool(
-        'robinhood_place_order',
-        { ...baseOrder, confirmation_token: token },
-        { userMessage: 'yes go ahead, place it' },
-      )
+      // A plausible-sounding approval that never actually IS the bare word -- exactly what a model
+      // could produce by paraphrasing "the user said yes" instead of the user genuinely typing the
+      // single word, or by reading "live" straight out of its own tool result and wrapping it in a
+      // sentence. normalizeConfirmWord requires an EXACT (trim+lowercase) match to the whole
+      // message, so this must fail even though the word appears in it.
+      const { result } = await placeLive(baseOrder, 'yes go ahead, place it live')
 
       expect(result.is_error).toBe(true)
-      expect(result.content).toMatch(/does not contain it/)
+      expect(result.content).toMatch(/already pending/)
       expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
     })
 
@@ -804,18 +804,14 @@ describe('robinhood', () => {
       const fetchMock = mockRobinhoodFetch({ equity: 10000 })
       vi.stubGlobal('fetch', fetchMock)
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-
-      const result = await rh.executeRobinhoodTool('robinhood_place_order', { ...baseOrder, confirmation_token: token })
+      await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
+      const result = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
 
       expect(result.is_error).toBe(true)
-      expect(result.content).toMatch(/does not contain it/)
       expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
     })
 
-    it('5. REDIS_URL unset at call time: refuses with the durability message, no code issued, zero placements', async () => {
+    it('5. REDIS_URL unset at call time: refuses with the durability message, no ticket issued, zero placements', async () => {
       vi.stubEnv('REDIS_URL', '') // overrides stubLiveCreds()'s value for this test only
       const fetchMock = mockRobinhoodFetch({ equity: 10000 })
       vi.stubGlobal('fetch', fetchMock)
@@ -824,11 +820,62 @@ describe('robinhood', () => {
 
       expect(result.is_error).toBe(true)
       expect(result.content).toMatch(/REDIS_URL/)
-      expect(result.content).not.toMatch(/LIVE-/)
+      expect(result.content).not.toMatch(/NOT PLACED/)
       expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
     })
 
-    it('a risk-gate failure issues NO code: rejected on risk, never held for confirmation', async () => {
+    it('6. "practice" in the user message does not authorize a Robinhood order', async () => {
+      const fetchMock = mockRobinhoodFetch({ equity: 10000 })
+      vi.stubGlobal('fetch', fetchMock)
+
+      // "practice" is a real, anticipated reply (it picks Alpaca instead) -- it must never be read
+      // as a softer or partial confirmation of the real-money Robinhood ticket in front of it.
+      const { result } = await placeLive(baseOrder, 'practice')
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/Alpaca/)
+      expect(result.content).not.toMatch(/Entry filled/)
+      expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
+    })
+
+    it('7. param mismatch between the pending ticket and the placement call is refused', async () => {
+      const fetchMock = mockRobinhoodFetch({ equity: 10000 })
+      vi.stubGlobal('fetch', fetchMock)
+
+      await rh.executeRobinhoodTool('robinhood_place_order', baseOrder) // issues a ticket for qty 1
+      // A different qty than what the pending ticket was issued for -- live-confirm.ts hashes the
+      // full order params, so this cannot match the outstanding ticket even with the right word.
+      const result = await rh.executeRobinhoodTool('robinhood_place_order', { ...baseOrder, qty: 2 }, { userMessage: 'live' })
+
+      expect(result.is_error).toBe(true)
+      expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
+    })
+
+    it('8. consumeTicket runs before the broker call: a placed order cannot be replayed with the same confirmation', async () => {
+      const fetchMock = mockRobinhoodFetch({
+        equity: 10000,
+        equityOrders: [{ id: 'order-1', status: 'filled', average_price: 100 }],
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { result: first } = await placeLive(baseOrder)
+      expect(first.content).toMatch(/Entry filled/)
+      const entryCountAfterFirst = orderPlacementCalls(fetchMock).filter((c) => orderTypeOf(c) === 'limit').length
+      expect(entryCountAfterFirst).toBe(1)
+
+      // Replaying the IDENTICAL tool call with the IDENTICAL confirmation must not place a second
+      // order. The ticket store has no way to observe "before/after the broker POST" from a black
+      // box, but the guarantee that matters -- no double-spend -- is directly observable: if
+      // consumeTicket ran anywhere other than strictly before the broker call, this replay would
+      // still find a usable ticket.
+      const replay = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder, { userMessage: 'live' })
+      expect(replay.is_error).toBe(true)
+      expect(replay.content).not.toMatch(/Entry filled/)
+      const entryCountAfterReplay = orderPlacementCalls(fetchMock).filter((c) => orderTypeOf(c) === 'limit').length
+      expect(entryCountAfterReplay).toBe(1) // unchanged -- no second entry was ever submitted
+    })
+
+    it('a risk-gate failure issues no ticket: rejected on risk, never held for confirmation', async () => {
       const fetchMock = mockRobinhoodFetch({ equity: 10000 })
       vi.stubGlobal('fetch', fetchMock)
 
@@ -841,7 +888,7 @@ describe('robinhood', () => {
 
       expect(result.is_error).toBe(true)
       expect(result.content).toMatch(/exceeds the 8% cap/)
-      expect(result.content).not.toMatch(/LIVE-/)
+      expect(result.content).not.toMatch(/NOT PLACED/)
       expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
     })
 
@@ -859,6 +906,27 @@ describe('robinhood', () => {
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
+    // PINS the ROBINHOOD_TRADING_ENV decision made 2026-08-11 alongside the code->word redesign:
+    // the env var stays a MASTER KILL SWITCH, entirely separate from the per-order "live"/"practice"
+    // word. The word is what decides an individual order's broker+confirmation; the env var is
+    // what decides whether Robinhood order tools exist AT ALL for this deployment (a 2am
+    // off-switch). A user already replying "live" must not be able to bypass the kill switch --
+    // proven here by supplying the word on the very first call, with trading disabled.
+    it('trading disabled: a user message of exactly "live" does not bypass the kill switch', async () => {
+      vi.stubEnv('ROBINHOOD_TRADING_ENV', '')
+      const fetchMock = vi.fn(() => {
+        throw new Error('should not be called -- trading is off')
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder, { userMessage: 'live' })
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/not enabled/)
+      expect(result.content).not.toMatch(/Entry filled/)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
     it('⭐ CRITICAL: stop placement failure after a filled entry triggers the close-at-market fallback and returns is_error: true', async () => {
       const fetchMock = mockRobinhoodFetch({
         equity: 10000,
@@ -873,15 +941,7 @@ describe('robinhood', () => {
       })
       vi.stubGlobal('fetch', fetchMock)
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-
-      const result = await rh.executeRobinhoodTool(
-        'robinhood_place_order',
-        { ...baseOrder, confirmation_token: token },
-        { userMessage: `yes place it ${token}` },
-      )
+      const { result } = await placeLive(baseOrder)
 
       expect(result.is_error).toBe(true)
       expect(result.content).toMatch(/STOP PLACEMENT FAILED/)
@@ -907,14 +967,7 @@ describe('robinhood', () => {
       })
       vi.stubGlobal('fetch', fetchMock)
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-
-      const result = await rh.executeRobinhoodTool(
-        'robinhood_place_order',
-        { ...baseOrder, confirmation_token: token },
-        { userMessage: `yes place it ${token}` },
-      )
+      const { result } = await placeLive(baseOrder)
 
       expect(result.is_error).toBe(true)
       expect(result.content).toMatch(/MANUAL INTERVENTION REQUIRED/)
@@ -946,9 +999,7 @@ describe('robinhood', () => {
       const fetchMock = mockRobinhoodFetch({ equity: 10000, equityOrders: [{ id: 'order-1', status: 'filled', average_price: 100 }] })
       vi.stubGlobal('fetch', fetchMock)
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      await rh.executeRobinhoodTool('robinhood_place_order', { ...baseOrder, confirmation_token: token }, { userMessage: `yes place it ${token}` })
+      await placeLive(baseOrder)
 
       const placements = orderPlacementCalls(fetchMock).map(
         ([, init]) => (JSON.parse(String((init as RequestInit | undefined)?.body)) as { params: { arguments: PlaceOrderArgs } }).params.arguments,
@@ -969,9 +1020,7 @@ describe('robinhood', () => {
       vi.stubGlobal('fetch', fetchMock)
       const marketOrder = { symbol: 'AAPL', qty: 1, side: 'buy' as const, stop_loss_price: 90, take_profit_price: 120, rationale: 'market entry' }
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', marketOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      await rh.executeRobinhoodTool('robinhood_place_order', { ...marketOrder, confirmation_token: token }, { userMessage: `yes place it ${token}` })
+      await placeLive(marketOrder)
 
       const placements = orderPlacementCalls(fetchMock).map(
         ([, init]) => (JSON.parse(String((init as RequestInit | undefined)?.body)) as { params: { arguments: PlaceOrderArgs } }).params.arguments,
@@ -994,9 +1043,7 @@ describe('robinhood', () => {
       })
       vi.stubGlobal('fetch', fetchMock)
 
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      await rh.executeRobinhoodTool('robinhood_place_order', { ...baseOrder, confirmation_token: token }, { userMessage: `yes place it ${token}` })
+      await placeLive(baseOrder)
 
       const placements = orderPlacementCalls(fetchMock).map(
         ([, init]) => (JSON.parse(String((init as RequestInit | undefined)?.body)) as { params: { arguments: PlaceOrderArgs } }).params.arguments,
@@ -1054,8 +1101,12 @@ describe('robinhood', () => {
 
     async function placeOptionOrder(order: typeof optionOrderBase = optionOrderBase) {
       const challenge = await rh.executeRobinhoodTool('robinhood_place_order', order)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      return { challenge, token, result: token ? await rh.executeRobinhoodTool('robinhood_place_order', { ...order, confirmation_token: token }, { userMessage: `yes place it ${token}` }) : undefined }
+      // Some failures (e.g. zero/multiple option-instrument matches) reject on the FIRST call,
+      // before a ticket is ever issued -- only attempt the confirming second call when the first
+      // one actually got as far as issuing one.
+      const ticketIssued = /confirmation needed/.test(challenge.content)
+      const result = ticketIssued ? await rh.executeRobinhoodTool('robinhood_place_order', order, { userMessage: 'live' }) : undefined
+      return { challenge, result }
     }
 
     it('parses the OCC symbol into chain_symbol/expiration_dates/strike_price/type, including a fractional strike, and calls get_option_instruments with tradability=tradable', async () => {
@@ -1075,7 +1126,7 @@ describe('robinhood', () => {
       })
     })
 
-    it('rejects an option order when zero option instruments match -- refuses to guess, no confirmation code issued', async () => {
+    it('rejects an option order when zero option instruments match -- refuses to guess, no ticket issued', async () => {
       const fetchMock = mockRobinhoodFetch({ equity: 10000, optionInstruments: [] })
       vi.stubGlobal('fetch', fetchMock)
 
@@ -1083,11 +1134,11 @@ describe('robinhood', () => {
 
       expect(challenge.is_error).toBe(true)
       expect(challenge.content).toMatch(/no tradable Robinhood option instrument/i)
-      expect(challenge.content).not.toMatch(/LIVE-/)
+      expect(challenge.content).not.toMatch(/NOT PLACED/)
       expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
     })
 
-    it('rejects an option order when multiple option instruments match -- ambiguous, refuses to guess, no confirmation code issued', async () => {
+    it('rejects an option order when multiple option instruments match -- ambiguous, refuses to guess, no ticket issued', async () => {
       const dupeInstrument = {
         chain_id: 'chain-1',
         chain_symbol: 'AAPL',
@@ -1112,7 +1163,7 @@ describe('robinhood', () => {
 
       expect(challenge.is_error).toBe(true)
       expect(challenge.content).toMatch(/ambiguous/i)
-      expect(challenge.content).not.toMatch(/LIVE-/)
+      expect(challenge.content).not.toMatch(/NOT PLACED/)
       expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
     })
 
@@ -1152,7 +1203,7 @@ describe('robinhood', () => {
   // The deleted tradier.ts always did a preview=true POST before every real order, so a
   // broker-side rejection surfaced before anything was placed. review_equity_order is the
   // Robinhood equivalent -- a real one, confirmed present in the 2026-08-06 tools/list dump --
-  // wired into placeOrder after the confirmation token is verified AND consumed, before the real
+  // wired into placeOrder after the "live" confirmation is verified AND consumed, before the real
   // place_equity_order call. These tests cover: a hard (JSON-RPC-level) rejection blocks
   // placement; a review that merely fails to EXECUTE does not; a non-empty order_checks warns but
   // does not block (the schema gives no severity signal to act on); and a clean review is silent.
@@ -1174,14 +1225,8 @@ describe('robinhood', () => {
     })
 
     async function placeWithConfirmation() {
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', baseOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-      return rh.executeRobinhoodTool(
-        'robinhood_place_order',
-        { ...baseOrder, confirmation_token: token },
-        { userMessage: `yes place it ${token}` },
-      )
+      const { result } = await placeLive(baseOrder)
+      return result
     }
 
     it('a hard review rejection (JSON-RPC error) blocks placement: zero broker order calls', async () => {
@@ -1278,15 +1323,7 @@ describe('robinhood', () => {
         take_profit_price: 8,
         rationale: 'long call test',
       }
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', optionOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-
-      const result = await rh.executeRobinhoodTool(
-        'robinhood_place_order',
-        { ...optionOrder, confirmation_token: token },
-        { userMessage: `yes place it ${token}` },
-      )
+      const { result } = await placeLive(optionOrder)
 
       expect(result.is_error).toBeFalsy()
       expect(result.content).toMatch(/Entry filled/)
@@ -1868,10 +1905,7 @@ describe('robinhood', () => {
         take_profit_price: 110,
         rationale: 'test',
       }
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', order)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-      await rh.executeRobinhoodTool('robinhood_place_order', { ...order, confirmation_token: token }, { userMessage: `yes place it ${token}` })
+      await placeLive(order)
 
       const entryArgs = callsFor(fetchMock, 'place_equity_order').find((a) => a.type === 'limit')
       expect(entryArgs?.account_number).toBe('acct-1234') // the agentic one, NOT the default
@@ -1960,8 +1994,7 @@ describe('robinhood', () => {
 
       const marketOrder = { symbol: 'F', qty: 1, side: 'buy' as const, stop_loss_price: 10, take_profit_price: 20, rationale: 'market entry, real quote shape' }
       const challenge = await rh.executeRobinhoodTool('robinhood_place_order', marketOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy() // did NOT reject with "quote fetch failed"
+      expect(challenge.content).toMatch(/NOT PLACED/) // did NOT reject with "quote fetch failed"
 
       const quoteCalls = callsFor(fetchMock, 'get_equity_quotes')
       expect(quoteCalls[0]?.symbols).toEqual(['F'])
@@ -1986,8 +2019,7 @@ describe('robinhood', () => {
         rationale: 'market option entry, real quote shape',
       }
       const challenge = await rh.executeRobinhoodTool('robinhood_place_order', marketOptionOrder)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy() // did NOT reject with "quote fetch failed"
+      expect(challenge.content).toMatch(/NOT PLACED/) // did NOT reject with "quote fetch failed"
 
       const quoteCalls = callsFor(fetchMock, 'get_option_quotes')
       expect(quoteCalls[0]?.instrument_ids).toEqual(['opt-instrument-uuid-1'])
@@ -2018,9 +2050,7 @@ describe('robinhood', () => {
         take_profit_price: 110,
         rationale: 'test',
       }
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', order)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      const result = await rh.executeRobinhoodTool('robinhood_place_order', { ...order, confirmation_token: token }, { userMessage: `yes place it ${token}` })
+      const { result } = await placeLive(order)
 
       // Warned, not blocked -- this codebase's own rule is that a non-empty order_checks is a
       // disclosed warning, never grounds to abort a real-money order on a field it cannot read an
@@ -2090,7 +2120,7 @@ describe('robinhood', () => {
 
       // A confirmation ticket (not a "concurrent positions" rejection) proves the cap read the
       // empty AGENTIC account, not the crowded DEFAULT one.
-      expect(result.content).toMatch(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)
+      expect(result.content).toMatch(/NOT PLACED/)
       expect(result.content).not.toMatch(/concurrent positions/)
 
       const equityPositionCalls = fetchMock.mock.calls
@@ -2279,10 +2309,7 @@ describe('robinhood', () => {
         take_profit_price: 110,
         rationale: 'read-then-trade account isolation check',
       }
-      const challenge = await rh.executeRobinhoodTool('robinhood_place_order', order)
-      const token = challenge.content.match(/LIVE-[0-9A-HJKMNP-TV-Z]{6}/)?.[0]
-      expect(token).toBeTruthy()
-      await rh.executeRobinhoodTool('robinhood_place_order', { ...order, confirmation_token: token }, { userMessage: `yes place it ${token}` })
+      await placeLive(order)
 
       const entryArgs = callsFor(fetchMock, 'place_equity_order').find((a) => a.type === 'limit')
       expect(entryArgs?.account_number).toBe(AGENTIC_ACCOUNT)

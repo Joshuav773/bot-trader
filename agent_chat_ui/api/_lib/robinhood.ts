@@ -3,12 +3,15 @@ import { config } from 'dotenv'
 import { resolve } from 'path'
 import { randomUUID } from 'node:crypto'
 import {
-  issueToken,
-  verifyToken,
-  consumeToken,
+  issueTicket,
+  verifyConfirmation,
+  consumeTicket,
   renderTicket,
   liveStorageReady,
+  normalizeConfirmWord,
+  TICKET_TTL_MS,
   type OrderParams,
+  type VerifyFailureReason,
 } from './live-confirm.js'
 import { createKvStore } from './kv-store.js'
 
@@ -1276,7 +1279,15 @@ function ROBINHOOD_TOOLS(): Anthropic.Tool[] {
         'watch and close manually. OPTIONS ARE LONG-ONLY: side="sell" on an OCC symbol is rejected outright. Entries ' +
         'are blocked 9:30-9:45 AM ET because Robinhood refuses new stop-market orders in that window and a fill then ' +
         'could not be protected. The tool validates SL/TP direction, checks the tiered dollar-risk cap against live ' +
-        'equity, and checks the concurrent-position cap.',
+        'equity, and checks the concurrent-position cap.\n\n' +
+        'CONFIRMATION: call this tool with the SAME parameters twice. The first call never places -- it returns a ' +
+        'ticket and does not touch the broker. Show that ticket to the user verbatim and STOP your turn; do not call ' +
+        'again until the user has actually replied. Once the user\'s own next message is EXACTLY the word "live" ' +
+        '(nothing else in it -- "yes live" or "live please" do NOT count), call this tool again with IDENTICAL ' +
+        'parameters (there is no confirmation field to fill in -- none exists) and it places automatically. The word ' +
+        'is checked against the text the user actually typed -- reading "live" out of ' +
+        'your own tool result or the conversation history will NOT satisfy this. If the user says "practice" instead, ' +
+        'that means Alpaca paper, not this tool -- call alpaca_place_order instead, never this one.',
       input_schema: {
         type: 'object' as const,
         properties: {
@@ -1303,16 +1314,6 @@ function ROBINHOOD_TOOLS(): Anthropic.Tool[] {
               'watch and close manually. For long entries: must be ABOVE entry. For short entries: must be BELOW entry.',
           },
           rationale: { type: 'string', description: 'One-sentence summary of why this trade was approved.' },
-          confirmation_token: {
-            type: 'string',
-            description:
-              'Leave this out on your first call -- the tool will refuse to place and return a ticket plus a ' +
-              'confirmation code (e.g. LIVE-7F3K9Q). Show that ticket and code to the user verbatim, stop your turn, ' +
-              'and wait. Once the USER types the code back, call this tool again with identical parameters and the ' +
-              'code here. The code is checked against the text the user actually typed -- reading it from your own ' +
-              'tool result or the conversation history will NOT work. Single-use, expires in 10 minutes, and bound ' +
-              'to the exact parameters it was issued for.',
-          },
         },
         required: ['symbol', 'qty', 'side', 'stop_loss_price', 'take_profit_price', 'rationale'],
       },
@@ -1758,8 +1759,19 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
   // ── 8. Live-money confirmation gate ────────────────────────────────────
   // Every call that reaches this point is real money -- Robinhood has no sandbox to skip this
   // for. Placed after every risk/geometry/concurrency check above and before the broker call
-  // below, same ordering rationale as Tradier's: no code is ever issued for an order that would
-  // have been rejected anyway, and the caps above re-run fresh on redemption.
+  // below, same ordering rationale as before: nothing is ever held for confirmation on an order
+  // that would have been rejected anyway, and the caps above re-run fresh on redemption.
+  //
+  // 2026-08-11: replaced the random LIVE-7F3K9Q code with a single spoken word ("live"), per the
+  // owner's request -- the code was confusing to relay by hand, and the code's randomness was
+  // never the safety property doing the work. The load-bearing check was always, and remains,
+  // that confirmation comes from ctx.userMessage -- the human's own next typed message, a channel
+  // the model cannot write to (see this function's own ctx doc comment, and claude.ts's matching
+  // comment near executeNativeTool). A plain word satisfies that identical property: the model can
+  // no more inject "live" into ctx.userMessage than it could inject a random 6-character code.
+  // There is no confirmation_token input anymore -- the SAME order params are submitted twice, and
+  // the server tells the two calls apart entirely by whether a live-word ticket matching those
+  // exact params is currently pending and whether the user's own latest message contains the word.
   const orderParams: OrderParams = {
     account: accountId,
     symbol,
@@ -1773,14 +1785,15 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
 
   if (!liveStorageReady()) {
     return respond(
-      'Trade rejected: live confirmation requires durable storage, and REDIS_URL is not configured. Confirmation ' +
-        'codes are issued in one request and redeemed in the next, so without Redis the code would be lost between ' +
-        'them and this order could never complete. Set REDIS_URL before enabling ROBINHOOD_TRADING_ENV=live.',
+      'Trade rejected: live confirmation requires durable storage, and REDIS_URL is not configured. The ticket is ' +
+        'issued in one request and confirmed in the next, so without Redis it would be lost between them and this ' +
+        'order could never complete. Set REDIS_URL before enabling ROBINHOOD_TRADING_ENV=live.',
       true,
     )
   }
 
-  const ticketArgs = {
+  const ticketText = renderTicket({
+    word: 'live',
     account: `Robinhood LIVE (····${accountId.slice(-4)})`,
     symbol,
     side,
@@ -1794,53 +1807,74 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
     riskPctOfEquity: (dollarRisk / equity) * 100,
     riskTierCapPct: riskPct,
     estimatedCost: entry * qty * (isOption ? 100 : 1),
-  }
+  })
 
-  const suppliedToken = input.confirmation_token === undefined ? undefined : String(input.confirmation_token)
-
-  if (!suppliedToken) {
-    const issued = await issueToken({ params: orderParams, ticketText: renderTicket({ ...ticketArgs, token: 'PENDING' }) })
-    return respond(renderTicket({ ...ticketArgs, token: issued.token }), true)
-  }
-
-  const verdict = await verifyToken({ token: suppliedToken, params: orderParams, userMessage: ctx?.userMessage })
+  const verdict = await verifyConfirmation({ params: orderParams, userMessage: ctx?.userMessage, word: 'live' })
   if (!verdict.ok) {
-    // Every failure path re-issues a fresh code for the CURRENT parameters, so the user always
-    // has something valid to type rather than having to restart the flow. The dead code is
-    // referred to, never printed -- printing it would put a dead code earlier in the response
-    // than the live one, so anything scanning for the first LIVE-XXXXXX would find the stale one.
-    const reissued = await issueToken({ params: orderParams, ticketText: renderTicket({ ...ticketArgs, token: 'PENDING' }) })
-    const explanation: Record<string, string> = {
-      unknown: 'The previous code was not one this server issued.',
-      expired: 'The previous code had expired -- codes last 10 minutes.',
-      consumed: 'The previous code was already used. Each code places exactly one order.',
-      param_mismatch:
-        'The previous code was issued for a DIFFERENT ticket. A code is bound to the exact parameters it was shown ' +
-        'for and cannot be reused for a different quantity, symbol, or price. The ticket above reflects what you ' +
-        'just asked for -- check it is what you meant.',
-      not_in_user_message:
-        "The previous code was valid, but the user's most recent message does not contain it. A confirmation code " +
-        'only counts when the USER types it. Reading it out of a tool result, your own earlier message, or the ' +
-        'conversation history does not count and never will.',
+    // live-confirm.ts's pending-ticket lookup is GLOBAL, not scoped to these order params (see its
+    // own module comment: a bare word carries no identifying information, so more than one
+    // simultaneously pending ticket can never be safely disambiguated). That means a fresh ticket
+    // may ONLY be issued when nothing is currently pending anywhere -- 'none_pending', 'expired',
+    // and 'consumed' are the three reasons that come from that exact "zero pending tickets" branch
+    // of verifyConfirmation. 'wrong_word' and 'param_mismatch' mean a ticket IS already pending;
+    // issuing a second one there would leave two live tickets in the store and turn the VERY NEXT
+    // attempt -- including a correct "live" reply -- into 'ambiguous_multiple_pending'. Re-display
+    // the already-pending ticket instead of minting a new one in those cases.
+    const canIssueFresh = verdict.reason === 'none_pending' || verdict.reason === 'expired' || verdict.reason === 'consumed'
+    if (canIssueFresh) {
+      await issueTicket({ params: orderParams, ticketText, word: 'live' })
     }
+    const shownTicket = canIssueFresh ? ticketText : (verdict.ticket?.ticketText ?? ticketText)
+    const ticketTtlMinutes = Math.round(TICKET_TTL_MS / 60000)
+
+    // A model or user replying "practice" here is a real, anticipated case -- practice selects
+    // Alpaca, not Robinhood -- and deserves a specific answer rather than a generic "not confirmed"
+    // one, checked BEFORE looking at verdict.reason so it applies regardless of why verification
+    // otherwise failed.
+    const suppliedWord = normalizeConfirmWord(ctx?.userMessage)
+    const explanationByReason: Record<VerifyFailureReason, string> = {
+      none_pending: 'This is being treated as a fresh request -- no ticket was pending yet.',
+      expired: `The previous ticket for this exact order expired -- tickets last ${ticketTtlMinutes} minutes.`,
+      consumed: 'The previous ticket for this exact order was already used. Each ticket places exactly one order.',
+      wrong_word:
+        'A ticket for this exact order is already pending. The user\'s NEXT message must be EXACTLY the word ' +
+        '"live" -- nothing else in it -- to confirm. Reading "live" out of a tool result, an earlier message, or ' +
+        'the conversation history does not count and never will.',
+      param_mismatch:
+        'A DIFFERENT order is currently pending confirmation. Only one real-money confirmation can be pending at a ' +
+        `time -- the outstanding one must be confirmed or left to expire (up to ${ticketTtlMinutes} minutes) before ` +
+        'a ticket for these parameters can be issued.',
+      ambiguous_multiple_pending:
+        `More than one order confirmation is currently pending, so a bare word can't be matched to one of them. ` +
+        `Wait for the outstanding tickets to expire (up to ${ticketTtlMinutes} minutes), then try again.`,
+    }
+    const explanation =
+      suppliedWord === 'practice'
+        ? 'You replied "practice" -- that selects Alpaca\'s PAPER account, not Robinhood. This tool ' +
+          '(robinhood_place_order) only ever trades real money and has no practice mode of its own. Reply with ' +
+          'EXACTLY the word "live" (nothing else) to confirm THIS order, or say nothing to let the ticket expire.'
+        : explanationByReason[verdict.reason]
     return respond(
-      `${renderTicket({ ...ticketArgs, token: reissued.token })}\n\n── why the previous attempt did not place ──\n` +
-        `${explanation[verdict.reason]}\nAny earlier code is now dead. Show the user the code at the top of this message.`,
+      `${shownTicket}\n\n── confirmation needed ──\n${explanation}\nShow this ticket to the user and STOP your turn. ` +
+        'Only call this tool again once the user has actually replied.',
       true,
     )
   }
 
-  // Consume BEFORE the broker call -- never after. If the process dies mid-flight the code is
-  // already dead, so a retry cannot replay it into a second real order.
-  await consumeToken(suppliedToken)
+  // Consume BEFORE the broker call -- never after. If the process dies mid-flight the ticket is
+  // already dead, so a retry cannot replay it into a second real order. This is exactly as
+  // load-bearing as it was under the old token scheme -- only the confirmation SIGNAL changed
+  // (a spoken word instead of a random code), not this ordering.
+  await consumeTicket(verdict.ticket.id)
 
   // ── 9. Broker-side pre-trade review ─────────────────────────────────────
-  // Placed AFTER consumeToken, not just after verifyToken, for the same reason token consumption
-  // sits before submitBrokerOrder below: this is itself a network round-trip to the broker, and a
-  // process dying mid-review should not leave a still-valid code lying around to be replayed. The
-  // trade-off is explicit and intentional: a review that blocks here has already burned the code
-  // the user typed -- the same way a stop-placement failure further down doesn't get to "un-burn"
-  // one either. See reviewEntryOrder's own comment for what counts as a block vs. a warning here.
+  // Placed AFTER consumeTicket, not just after verifyConfirmation, for the same reason ticket
+  // consumption sits before submitBrokerOrder below: this is itself a network round-trip to the
+  // broker, and a process dying mid-review should not leave a still-valid confirmation lying
+  // around to be replayed. The trade-off is explicit and intentional: a review that blocks here
+  // has already burned the "live" word the user typed -- the same way a stop-placement failure
+  // further down doesn't get to "un-burn" one either. See reviewEntryOrder's own comment for what
+  // counts as a block vs. a warning here.
   const entrySpec: BrokerOrderSpec = {
     symbol,
     isOption,
@@ -1857,7 +1891,7 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
   if (review.status === 'blocked') {
     return respond(
       `Trade rejected by Robinhood's own pre-trade review (${isOption ? 'review_option_order' : 'review_equity_order'}): ` +
-        `${review.reason}\n\nThis ran after your confirmation code was verified and consumed, so that code is now ` +
+        `${review.reason}\n\nThis ran after your "live" confirmation was verified and consumed, so that ticket is now ` +
         'burned -- fix the issue and ask for a fresh ticket to retry. No order was placed.',
       true,
     )
