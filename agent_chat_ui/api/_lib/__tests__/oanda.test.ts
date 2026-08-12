@@ -43,9 +43,17 @@ function baseRecommendation(overrides: Partial<TradeRecommendation> = {}): Trade
   }
 }
 
+// LIMIT with an explicit price on purpose: these gate-focused describe blocks (recommendation
+// gate, live-money gate) test what happens BEFORE/AROUND the direction-geometry check, not the
+// geometry check itself -- a plain MARKET order (no price) now needs to resolve a live reference
+// quote to even reach the credentials failure these tests assert on (see the dedicated "market
+// orders are gated" describe block below for that). Keeping this a LIMIT order with `price`
+// sitting between stop and target keeps these tests isolated to the gate they're named for.
 const validOrderInput = {
   instrument: 'EUR_USD',
   units: 1000,
+  type: 'LIMIT',
+  price: 1.103,
   stop_loss_price: 1.098,
   take_profit_price: 1.108,
   rationale: 'test',
@@ -307,6 +315,152 @@ describe('oanda_place_order manual risk cap', () => {
     const result = await executeOandaTool('oanda_place_order', limitOrderInput)
     expect(result.content).not.toMatch(/risk cap|MAX_MANUAL_RISK_PCT|% of account balance/)
     expect(result.content).toMatch(/Order submitted/)
+  })
+})
+
+// ── Market-order direction-geometry gate (2026-08-11 audit finding) ────────────────────────────
+// Before the fix, a MARKET order (no `price`) left `entry` undefined and skipped the ENTIRE
+// direction-geometry check -- a wrong-side stop passed straight through to
+// stopLossOnFill/takeProfitOnFill. The fix resolves a live quote (fetchPrice()) as a gating
+// stand-in for `entry` and rejects outright if none resolves, mirroring alpaca.ts's identical fix
+// (2026-08-11) and the pattern the now-removed tradier.ts used before that.
+describe('oanda_place_order market-order direction geometry (closes the market-order gating hole)', () => {
+  let executeOandaTool: typeof import('../oanda.js').executeOandaTool
+  let getRecommendationMock: typeof import('../recommendations.js').getRecommendation
+
+  const marketOrderInput = {
+    instrument: 'EUR_USD',
+    units: 1000,
+    stop_loss_price: 1.0950,
+    take_profit_price: 1.1100,
+    rationale: 'test market order',
+    recommendation_id: 'rec_123_abcde',
+  }
+
+  beforeEach(async () => {
+    // fetchPrice() (the reference-price source for a MARKET order) always reads the LIVE
+    // credentials regardless of trading env -- see oanda.ts's "market data always live" comment --
+    // so these need a fake, obviously-fake live pair too, on top of the paper pair tradingCreds()
+    // needs to actually submit. Global fetch is fully replaced in every test below, so no request
+    // (real-credentialed or not) can ever reach the network.
+    vi.stubEnv('OANDA_API_KEY', 'fake-live-token')
+    vi.stubEnv('OANDA_ACCOUNT_ID', 'fake-live-account')
+    vi.stubEnv('OANDA_PAPER_API_KEY', 'fake-paper-token')
+    vi.stubEnv('OANDA_PAPER_ACCOUNT_ID', 'fake-paper-account')
+    vi.stubEnv('OANDA_TRADING_ENV', 'practice')
+    vi.stubEnv('MAX_MANUAL_RISK_PCT', '')
+    const oanda = await import('../oanda.js')
+    executeOandaTool = oanda.executeOandaTool
+    getRecommendationMock = (await import('../recommendations.js')).getRecommendation
+    vi.mocked(getRecommendationMock).mockReset()
+    vi.mocked(getRecommendationMock).mockResolvedValue(baseRecommendation({ status: 'triggered', codeVerdict: 'PASS' }))
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('rejects a long market order whose stop sits above the quote-derived reference price', async () => {
+    // Default mock bid/ask: 1.1000 / 1.1002. A long resolves its reference off the ASK (1.1002) --
+    // a stop at 1.1010 sits above it, invalid for a long.
+    vi.stubGlobal('fetch', mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' }))
+    const result = await executeOandaTool('oanda_place_order', {
+      ...marketOrderInput,
+      units: 1000,
+      stop_loss_price: 1.1010,
+      take_profit_price: 1.1100,
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/must be BELOW reference price \(quote-derived, not the guaranteed fill\)/)
+  })
+
+  it('rejects a short market order whose stop sits below the quote-derived reference price', async () => {
+    // A short resolves its reference off the BID (1.1000) -- a stop at 1.0990 sits below it,
+    // invalid for a short.
+    vi.stubGlobal('fetch', mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' }))
+    const result = await executeOandaTool('oanda_place_order', {
+      ...marketOrderInput,
+      units: -1000,
+      stop_loss_price: 1.0990,
+      take_profit_price: 1.0900,
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/must be ABOVE reference price \(quote-derived, not the guaranteed fill\)/)
+  })
+
+  it('rejects a market order when no reference price can be resolved (fails closed, never places ungated)', async () => {
+    const base = mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' })
+    const fetchMock = vi.fn(async (url: string) => {
+      const u = String(url)
+      // Plain pricing (no includeHomeConversions) is fetchPrice()'s endpoint -- return a response
+      // with no bids/asks so it has nothing usable to read, same shape a real empty pricing
+      // response would take.
+      if (u.includes('/pricing') && !u.includes('includeHomeConversions')) {
+        return { ok: true, text: async () => JSON.stringify({ prices: [{ bids: [], asks: [] }] }) } as Response
+      }
+      return base(u)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await executeOandaTool('oanda_place_order', marketOrderInput)
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/no supplied price/)
+    expect(result.content).toMatch(/reference price/)
+    const orderCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/orders'))
+    expect(orderCalls).toHaveLength(0)
+  })
+
+  it('places a market order with correct geometry normally, gated on the quote-derived reference price', async () => {
+    const fetchMock = mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await executeOandaTool('oanda_place_order', marketOrderInput)
+    expect(result.is_error).toBeFalsy()
+    expect(result.content).toMatch(/Order submitted/)
+    // Exactly one plain-pricing fetch -- the geometry check's fetch is reused for the risk-cap
+    // block below rather than fetched a second time.
+    const plainPricingCalls = fetchMock.mock.calls.filter(
+      ([url]) => String(url).includes('/pricing') && !String(url).includes('includeHomeConversions'),
+    )
+    expect(plainPricingCalls).toHaveLength(1)
+  })
+
+  it('rejects a market order whose implied dollar risk (against the quote-derived reference price) exceeds the tiered cap', async () => {
+    // balance 10000 USD, quoteAccountLoss 1. Reference resolves to the ask, 1.1002. stop_loss_price
+    // 1.0000 -> stop distance ~0.1002. 5000 units * 0.1002 * 1 ~= 501 USD implied risk, ~5.01% of
+    // 10000 -- above the 2% default cap.
+    vi.stubGlobal('fetch', mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' }))
+    const result = await executeOandaTool('oanda_place_order', {
+      ...marketOrderInput,
+      units: 5000,
+      stop_loss_price: 1.0,
+      take_profit_price: 1.2,
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/above the 2% cap/)
+  })
+
+  it('REGRESSION: a LIMIT order with a wrong-side stop is still rejected, worded "entry" not "reference price" -- byte-identical to pre-fix behavior', async () => {
+    const fetchMock = mockOandaFetch({ balance: 10000, quoteAccountLoss: 1, quoteCurrency: 'USD' })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await executeOandaTool('oanda_place_order', {
+      instrument: 'EUR_USD',
+      units: 1000,
+      type: 'LIMIT',
+      price: 1.1,
+      stop_loss_price: 1.105, // above entry -- invalid for a long
+      take_profit_price: 1.12,
+      rationale: 'bad geometry limit',
+      recommendation_id: 'rec_123_abcde',
+    })
+    expect(result.is_error).toBe(true)
+    expect(result.content).toMatch(/must be BELOW entry \(1\.1\)/)
+    expect(result.content).not.toMatch(/reference price/)
+    // A LIMIT order supplies its own price -- fetchPrice()'s plain-pricing endpoint should never
+    // be hit at all.
+    const plainPricingCalls = fetchMock.mock.calls.filter(
+      ([url]) => String(url).includes('/pricing') && !String(url).includes('includeHomeConversions'),
+    )
+    expect(plainPricingCalls).toHaveLength(0)
   })
 })
 

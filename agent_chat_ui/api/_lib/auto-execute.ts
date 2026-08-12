@@ -21,6 +21,20 @@ import type { Direction } from './trade-math.js'
 // guess, when the conversion factor is unavailable).
 //
 // I/O is fully injected (deps) so the orchestration is unit-testable without OANDA or the stores.
+//
+// DEFECT 1 FIX (audit finding, 2026-08-11): recommendations.ts's log_recommendation used to
+// hard-require zone.lo/hi on EVERY call, including this module's. A BOS candidate has no zone —
+// it sits at a post-break counter-swing, not a demand/supply base — so every candidate built
+// below always hit "zone.lo and zone.hi are required numbers" and got folded into
+// `skipped: gate rejected`, indistinguishable from a healthy quiet-market day unless you actually
+// read the reason string. AUTO_PAPER_EXECUTE could never place a single trade the entire time it
+// was live. Fixed at the source: recommendations.ts now treats zone as optional for entryType
+// "bos"/"bos_intraday"/"break_retest" (see its ZONE comment). Deliberately NOT fixed by fabricating
+// a zone here — a BOS setup genuinely has none, and inventing one to satisfy a schema would just
+// re-hide the same class of bug behind a plausible-looking number. See also the distinct
+// INPUT_ERROR tag recommendations.ts now uses for this exact class of caller-side bug (missing/
+// malformed fields), so it can never again masquerade as a real gate rejection in the reasons
+// recorded below.
 
 export interface AutoExecCandidate {
   pair: string
@@ -29,6 +43,8 @@ export interface AutoExecCandidate {
   entry: number
   stop: number
   targets: number[]
+  // Deliberately no `zone` field — see the module doc comment above. Do not add a fabricated one
+  // to satisfy a future schema check; fix the schema/validator instead, the way this one was fixed.
 }
 
 export interface AutoExecResult {
@@ -143,7 +159,18 @@ export async function autoExecuteBosSetups(
         entryType: c.entryType,
       })
       if (logRes.is_error) {
-        r.reason = `skipped: gate rejected — ${logRes.content}`
+        // Distinguish a genuine strategy/market refusal (thin R:R, the session-discipline lock, a
+        // FAILed detector re-check, ...) from a malformed-candidate bug in THIS module's own
+        // construction (audit finding, 2026-08-11 — see the module doc comment above: this exact
+        // ambiguity is what let the missing-zone bug hide as routine "no setups qualified today"
+        // for as long as AUTO_PAPER_EXECUTE was live). recommendations.ts tags every mechanical
+        // parse failure with an "INPUT_ERROR:" prefix; every real gate rejection already names
+        // itself instead ("Recommendation rejected by the BOS gate", "...by the session-discipline
+        // gate", etc.) and carries no such prefix.
+        const isCandidateBug = logRes.content.startsWith('INPUT_ERROR:')
+        r.reason = isCandidateBug
+          ? `skipped: malformed candidate — this is a bug in candidate construction, not a market rejection (${logRes.content})`
+          : `skipped: gate rejected — ${logRes.content}`
         results.push(r)
         continue
       }

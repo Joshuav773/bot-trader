@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { disciplineGate, hasOpenPositionOnPair, sessionLossCount, type ClosedRecommendationLike } from '../discipline.js'
+import {
+  disciplineGate,
+  hasOpenPositionOnPair,
+  matchesTradingEnvironment,
+  sessionLossCount,
+  type ClosedRecommendationLike,
+} from '../discipline.js'
 
 const TODAY_NOON = new Date('2026-07-16T12:00:00Z')
 
@@ -177,5 +183,80 @@ describe('hasOpenPositionOnPair (duplicate-position guard predicate)', () => {
 
   it('is case-insensitive on the queried pair', () => {
     expect(hasOpenPositionOnPair(new Set(['EUR_USD']), 'eur_usd')).toBe(true)
+  })
+})
+
+describe('matchesTradingEnvironment (defect 2, audit finding 2026-08-11: practice/live cross-contamination)', () => {
+  it('matches when the record\'s environment equals the queried one', () => {
+    expect(matchesTradingEnvironment({ environment: 'practice' }, 'practice')).toBe(true)
+    expect(matchesTradingEnvironment({ environment: 'live' }, 'live')).toBe(true)
+  })
+
+  it('does not match a record tagged for the OTHER environment', () => {
+    expect(matchesTradingEnvironment({ environment: 'practice' }, 'live')).toBe(false)
+    expect(matchesTradingEnvironment({ environment: 'live' }, 'practice')).toBe(false)
+  })
+
+  it('matches EITHER queried environment for a legacy record with no environment field (pre-2026-08-11)', () => {
+    expect(matchesTradingEnvironment({}, 'practice')).toBe(true)
+    expect(matchesTradingEnvironment({}, 'live')).toBe(true)
+  })
+})
+
+describe('disciplineGate — environment scoping (defect 2, audit finding 2026-08-11)', () => {
+  // Same shape as `closed()` above, plus the new environment tag.
+  function closedIn(pips: number, at: string, environment: 'practice' | 'live'): ClosedRecommendationLike {
+    return { status: 'closed', outcome: { pips, at }, environment }
+  }
+
+  it('a PRACTICE loss streak locks practice but does not touch a clean LIVE quota', () => {
+    const recs = [
+      closedIn(-10, '2026-07-16T08:00:00Z', 'practice'),
+      closedIn(-8, '2026-07-16T09:00:00Z', 'practice'),
+    ]
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'practice').locked).toBe(true)
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'live').locked).toBe(false)
+  })
+
+  it('symmetric: a LIVE loss streak locks live but does not touch a clean PRACTICE quota', () => {
+    const recs = [
+      closedIn(-10, '2026-07-16T08:00:00Z', 'live'),
+      closedIn(-8, '2026-07-16T09:00:00Z', 'live'),
+    ]
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'live').locked).toBe(true)
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'practice').locked).toBe(false)
+  })
+
+  it('the 3-trade daily cap is scoped the same way — practice fills do not spend live\'s quota', () => {
+    // 3 practice trades today hits the cap for practice, but live (0 of its own trades, openToday
+    // counted separately per-account by the caller) stays unlocked.
+    const recs = [
+      closedIn(5, '2026-07-16T06:00:00Z', 'practice'),
+      closedIn(5, '2026-07-16T07:00:00Z', 'practice'),
+      closedIn(5, '2026-07-16T08:00:00Z', 'practice'),
+    ]
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'practice').locked).toBe(true)
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'live').locked).toBe(false)
+  })
+
+  it('the post-loss cooldown is scoped too — a practice loss does not start a live cooldown', () => {
+    const recs = [closedIn(-10, '2026-07-16T11:59:30Z', 'practice')] // 30s before TODAY_NOON
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'practice').locked).toBe(true)
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'live').locked).toBe(false)
+  })
+
+  it('omitting env preserves the exact pre-fix comingled behavior (backward compatible)', () => {
+    const recs = [closedIn(-10, '2026-07-16T08:00:00Z', 'practice'), closedIn(-8, '2026-07-16T09:00:00Z', 'live')]
+    // Neither account has 2 losses of its own, but unscoped (no env passed) they comingle to 2.
+    expect(disciplineGate(recs, TODAY_NOON).locked).toBe(true)
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'practice').locked).toBe(false)
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'live').locked).toBe(false)
+  })
+
+  it('a legacy record with no environment field counts toward BOTH scopes, not neither', () => {
+    // Pre-2026-08-11 records have no `environment` at all -- closed() (no tag) mirrors that shape.
+    const recs = [closed(-10, '2026-07-16T08:00:00Z'), closed(-8, '2026-07-16T09:00:00Z')]
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'practice').locked).toBe(true)
+    expect(disciplineGate(recs, TODAY_NOON, 0, 'live').locked).toBe(true)
   })
 })

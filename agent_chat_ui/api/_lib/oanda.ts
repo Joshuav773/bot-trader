@@ -798,22 +798,53 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   }
 
   const isLong = units > 0
-  const entry = price
-  if (entry !== undefined) {
-    if (isLong) {
-      if (stopLossPrice >= entry) {
-        return { content: `Trade rejected: stop_loss_price (${stopLossPrice}) must be BELOW entry (${entry}) for a long.`, is_error: true }
+
+  // Direction-aware stop/target geometry needs a reference price to check against. A LIMIT order
+  // supplies one (`price`); a MARKET order (the default `type` here, and the one auto-execute.ts
+  // and most manual placements use) does not -- `entry` used to stay undefined in that case, which
+  // silently skipped this ENTIRE geometry check: a stop on the wrong side of the market passed
+  // straight through to stopLossOnFill/takeProfitOnFill on a real, funded position whenever
+  // OANDA_TRADING_ENV=live. This is the THIRD instance of this exact pattern in this codebase --
+  // the now-removed tradier.ts had it, and alpaca.ts had the identical gap, closed the same way on
+  // 2026-08-11: resolve a live quote as a gating stand-in for the entry price, and reject outright
+  // if none resolves rather than place ungated. Found in a 2026-08-11 audit.
+  let entry = price
+  let isQuoteReference = false
+  if (entry === undefined) {
+    isQuoteReference = true
+    try {
+      const { bid, ask } = await fetchPrice(instrument)
+      const quoted = isLong ? ask : bid
+      if (Number.isFinite(quoted)) entry = quoted
+    } catch {
+      // fall through -- entry stays undefined, rejected just below
+    }
+    if (entry === undefined) {
+      return {
+        content:
+          `Trade rejected: this is a market entry with no supplied price, and the stop/target direction ` +
+          `check could not be evaluated without a reference price -- the live quote fetch for ${instrument} ` +
+          `failed or returned no usable price. Retry, or place a LIMIT order with an explicit price so the ` +
+          `order can be gated on a known price.`,
+        is_error: true,
       }
-      if (takeProfitPrice <= entry) {
-        return { content: `Trade rejected: take_profit_price (${takeProfitPrice}) must be ABOVE entry (${entry}) for a long.`, is_error: true }
-      }
-    } else {
-      if (stopLossPrice <= entry) {
-        return { content: `Trade rejected: stop_loss_price (${stopLossPrice}) must be ABOVE entry (${entry}) for a short.`, is_error: true }
-      }
-      if (takeProfitPrice >= entry) {
-        return { content: `Trade rejected: take_profit_price (${takeProfitPrice}) must be BELOW entry (${entry}) for a short.`, is_error: true }
-      }
+    }
+  }
+
+  const referenceLabel = isQuoteReference ? 'reference price (quote-derived, not the guaranteed fill)' : 'entry'
+  if (isLong) {
+    if (stopLossPrice >= entry) {
+      return { content: `Trade rejected: stop_loss_price (${stopLossPrice}) must be BELOW ${referenceLabel} (${entry}) for a long.`, is_error: true }
+    }
+    if (takeProfitPrice <= entry) {
+      return { content: `Trade rejected: take_profit_price (${takeProfitPrice}) must be ABOVE ${referenceLabel} (${entry}) for a long.`, is_error: true }
+    }
+  } else {
+    if (stopLossPrice <= entry) {
+      return { content: `Trade rejected: stop_loss_price (${stopLossPrice}) must be ABOVE ${referenceLabel} (${entry}) for a short.`, is_error: true }
+    }
+    if (takeProfitPrice >= entry) {
+      return { content: `Trade rejected: take_profit_price (${takeProfitPrice}) must be BELOW ${referenceLabel} (${entry}) for a short.`, is_error: true }
     }
   }
 
@@ -834,15 +865,12 @@ async function placeOrder(input: Record<string, unknown>): Promise<ToolResult> {
   try {
     const sizing = await fetchSizingInputs(instrument)
     if (!('error' in sizing)) {
-      // For a LIMIT order `entry` (== price) is the real order price. For a MARKET order there is
-      // no order price yet, so use the current market price via the same fetchPrice() helper
-      // validate-setup.ts's spread readout already uses -- the ask if buying (a long fills near
-      // the ask), the bid if selling (a short fills near the bid).
-      let entryRef = entry
-      if (entryRef === undefined) {
-        const { bid, ask } = await fetchPrice(instrument)
-        entryRef = isLong ? ask : bid
-      }
+      // `entry` is guaranteed resolved by this point -- either the real LIMIT order price, or the
+      // same quote-derived reference price the geometry check above already fetched for a MARKET
+      // order (the function would have rejected and returned before here otherwise). This used to
+      // independently re-fetch its own reference price for a MARKET order; now it reuses the one
+      // already resolved, so a single order placement issues one live quote fetch, not two.
+      const entryRef = entry
       if (Number.isFinite(entryRef)) {
         const stopDistance = Math.abs(entryRef - stopLossPrice)
         if (stopDistance > 0) {

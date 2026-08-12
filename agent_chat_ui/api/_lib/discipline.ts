@@ -4,9 +4,38 @@
 // These rules existed only as prose the model was expected to self-police; this module lets the
 // gate integration enforce them the same way validate-setup.ts enforces R:R and zone rules.
 
+export type TradingEnvironment = 'practice' | 'live'
+
 export interface ClosedRecommendationLike {
   status: string
   outcome?: { pips: number; at: string }
+  // Which OANDA account (OANDA_TRADING_ENV at the moment the recommendation was logged) this trade
+  // belongs to. Added 2026-08-11 (audit finding, defect 2): before this field existed, the
+  // discipline gate had no account awareness at all, so AUTO_PAPER_EXECUTE's unattended PRACTICE
+  // fills silently consumed the same daily loss/trade quota meant to protect a human's LIVE
+  // account -- a legitimate live setup could be refused with "3 trades today" purely because the
+  // paper forward-tester already spent them. Optional because records logged before this field
+  // existed have no value here -- see matchesTradingEnvironment below for how those are treated.
+  environment?: TradingEnvironment
+}
+
+// Scoping predicate for defect 2. A record with a KNOWN environment matches only that same
+// environment (a practice loss must never count toward live's lock, and vice versa -- that's the
+// whole fix). A record with NO environment field (logged before 2026-08-11) matches EITHER
+// environment queried against it, rather than neither: this exactly reproduces this codebase's
+// PRE-FIX behavior for old data (every record counted against every gate check, comingled),
+// instead of silently UNDER-counting real losses/trades for whichever scope they actually
+// belonged to -- the wrong failure direction for a guard whose only job is to refuse trading, never
+// to permit it (same "which direction is safe for a may-only-block guard" reasoning as the
+// duplicate-position guard's fail-open comment in recommendations.ts, just pointed the opposite
+// way because failing OPEN there means "don't block" while failing INCLUSIVE here means "still
+// count it"). The seam is narrow in practice: every check in this module only ever looks at TODAY,
+// so an untagged legacy record stops being relevant to any count after its first UTC day post-fix.
+export function matchesTradingEnvironment(
+  record: { environment?: TradingEnvironment },
+  env: TradingEnvironment,
+): boolean {
+  return record.environment === undefined || record.environment === env
 }
 
 // "Per session" (SESSION_PLAYBOOK) vs "for the day" (04_PSYCHOLOGY) are two different scopes in
@@ -85,8 +114,15 @@ export function disciplineGate(
   closedRecommendations: ClosedRecommendationLike[],
   now: Date,
   openToday = 0,
+  // Optional (defect 2, 2026-08-11): when given, every check below is scoped to trades matching
+  // this account via matchesTradingEnvironment BEFORE counting -- a practice-account loss/trade no
+  // longer locks live, and vice versa. Omitting it preserves the exact pre-fix behavior (every
+  // record counts, unscoped) so every existing call site/test above this comment keeps working
+  // unchanged; recommendations.ts's real call site always passes it going forward.
+  env?: TradingEnvironment,
 ): { locked: boolean; reason?: string } {
-  const { losses, total } = sessionLossCount(closedRecommendations, now)
+  const scoped = env === undefined ? closedRecommendations : closedRecommendations.filter((r) => matchesTradingEnvironment(r, env))
+  const { losses, total } = sessionLossCount(scoped, now)
 
   if (losses >= MAX_LOSSES_PER_DAY) {
     return {
@@ -114,8 +150,9 @@ export function disciplineGate(
   // than `0 <= elapsedMs < cooldownMs`) is deliberate: a `now` that reads earlier than the
   // recorded loss (clock skew, an out-of-order call) is not expected in normal operation, and a
   // guard that may only ever REFUSE should fail toward "still locked" in that case, not toward
-  // silently ignoring it.
-  const lastLossAt = mostRecentLossCloseTime(closedRecommendations)
+  // silently ignoring it. Scoped the same as the two checks above (defect 2) -- a practice loss
+  // must not start a live cooldown, and vice versa.
+  const lastLossAt = mostRecentLossCloseTime(scoped)
   if (lastLossAt) {
     const cooldownMs = POST_LOSS_COOLDOWN_MINUTES * 60 * 1000
     const elapsedMs = now.getTime() - lastLossAt.getTime()

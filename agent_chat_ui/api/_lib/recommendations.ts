@@ -7,9 +7,9 @@ import { validateSetup } from './validate-setup.js'
 import { validateBreakRetest } from './validate-continuation.js'
 import { validateBos } from './validate-bos.js'
 import { validateBosIntraday } from './validate-bos-intraday.js'
-import { disciplineGate, hasOpenPositionOnPair } from './discipline.js'
+import { disciplineGate, hasOpenPositionOnPair, matchesTradingEnvironment, type TradingEnvironment } from './discipline.js'
 import { checkZoneReachability } from './swings.js'
-import { fetchCandles, fetchOpenTradeInstruments } from './oanda.js'
+import { fetchCandles, fetchOpenTradeInstruments, tradingEnv } from './oanda.js'
 import { dualTimeLabel } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -30,6 +30,16 @@ export interface TradeRecommendation {
   id: string
   pair: string
   direction: Direction
+  // Which OANDA account (practice vs live, OANDA_TRADING_ENV) this recommendation was logged
+  // under. Added 2026-08-11 (audit finding, defect 2): the session-discipline gate below counts
+  // trades/losses PER DAY with no account awareness, so AUTO_PAPER_EXECUTE's unattended practice
+  // fills were silently spending the same daily quota meant to protect a human's LIVE account — a
+  // legitimate live setup could be refused with "3 trades today" purely because the paper
+  // forward-tester already used them. Optional because records logged before this field existed
+  // have no value here — see discipline.ts's matchesTradingEnvironment for how those are treated
+  // (matched against BOTH scopes, not excluded from either — the safe direction for a guard that
+  // can only ever refuse).
+  environment?: TradingEnvironment
   // Which gate this recommendation went through: 'reversal' (validate-setup.ts, the default),
   // 'break_retest' (validate-continuation.ts), 'bos' (validate-bos.ts), or 'bos_intraday'
   // (validate-bos-intraday.ts, added 2026-07-23 — the H1 variant, backtest-validated but not yet
@@ -37,7 +47,16 @@ export interface TradeRecommendation {
   // 2026-07-16.
   entryType?: 'reversal' | 'break_retest' | 'bos' | 'bos_intraday'
   status: RecommendationStatus
-  zone: { lo: number; hi: number }
+  // Optional as of 2026-08-11 (audit finding, defect 1): only "reversal" is anchored to a real
+  // demand/supply base — validate_setup's zone-factor score, the watch-only reachability check,
+  // and provisionalEntry's near-edge R:R all read it. "bos"/"bos_intraday"/"break_retest" sit at a
+  // post-break counter-swing or a broken level, never a base (the gate branches below already said
+  // as much in comments before this fix existed) — there's nothing honest to put here for those
+  // types. Before this fix, zone.lo/hi was hard-required for EVERY entryType, so
+  // auto-execute.ts's BOS candidates (which never had a zone to send) always hit "zone.lo and
+  // zone.hi are required numbers" and AUTO_PAPER_EXECUTE could never place a single trade —
+  // indistinguishable from a quiet market unless you read the reason string.
+  zone?: { lo: number; hi: number }
   entry: number | null
   stop: number
   targets: number[]
@@ -152,7 +171,10 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
           type: 'object',
           properties: { lo: { type: 'number' }, hi: { type: 'number' } },
           required: ['lo', 'hi'],
-          description: 'The confluence zone this setup is anchored to.',
+          description:
+            'The confluence zone this setup is anchored to. REQUIRED for entryType "reversal" (the default). ' +
+            'OMIT entirely for "bos" / "bos_intraday" / "break_retest" — those sit at a post-break counter-swing ' +
+            'or a broken level, never a demand/supply base, so there is nothing honest to put here.',
         },
         entry: { type: 'number', description: 'Recommended entry price. Omit for a watch-only zone not yet actionable.' },
         entryType: {
@@ -191,7 +213,7 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
           description: 'REQUIRED when entry is set. Timestamp of the H1 candle you are claiming as the rejection trigger — copy the candle line\'s timeLocal verbatim including its zone suffix (e.g. "2026-07-14 09:00EDT"); ISO UTC also accepted. Fetched and checked in code, not taken on your word.',
         },
       },
-      required: ['pair', 'direction', 'zone', 'stop', 'targets', 'confluenceScore', 'confluenceFactors'],
+      required: ['pair', 'direction', 'stop', 'targets', 'confluenceScore', 'confluenceFactors'],
     },
   },
   {
@@ -254,6 +276,21 @@ export interface ToolResult {
 
 const VALID_STATUSES: RecommendationStatus[] = ['watching', 'triggered', 'user_filled', 'closed', 'invalidated', 'expired']
 
+// INPUT_ERROR marks a caller-side malformed/missing-field problem (bad direction, a non-numeric
+// stop, a zone omitted where one is actually required, ...) as distinct from every OTHER is_error
+// return in log_recommendation, which represents the CODE-ENFORCED GATE saying no to a
+// well-formed candidate (thin R:R, the session-discipline lock, a FAILed detector re-check, ...).
+// Audit finding, 2026-08-11: before this existed, both looked identical to a caller — when
+// auto-execute.ts's BOS candidates hit the (then-unconditional) "zone.lo and zone.hi are required
+// numbers" check, its own reason string could not tell that apart from a genuine market/strategy
+// refusal, so the bug read as routine "no setups qualified today" for the entire time
+// AUTO_PAPER_EXECUTE was live. Every genuine gate-rejection message in this function already names
+// itself ("Recommendation rejected by the BOS gate", "...by the session-discipline gate", etc.) —
+// this only tags the mechanical parse failures that happen before any gate logic runs at all.
+function inputError(message: string): ToolResult {
+  return { content: `INPUT_ERROR: ${message}`, is_error: true }
+}
+
 // I/O injected the same way validate-setup.ts injects its `deps` (fetchCandles/fetchCalendar/
 // fetchPrice) — real implementation is the default, tests override without touching the network.
 // A static import of fetchOpenTradeInstruments from oanda.ts is safe here (no new circularity):
@@ -281,48 +318,79 @@ export async function executeRecommendationTool(
         const pair = String(input.pair).toUpperCase()
         const direction = input.direction as Direction
         if (direction !== 'LONG' && direction !== 'SHORT') {
-          return { content: `Invalid direction: ${input.direction}. Must be LONG or SHORT.`, is_error: true }
+          return inputError(`Invalid direction: ${input.direction}. Must be LONG or SHORT.`)
         }
+        const entryType = (input.entryType as 'reversal' | 'break_retest' | 'bos' | 'bos_intraday' | undefined) ?? 'reversal'
+        if (entryType !== 'reversal' && entryType !== 'break_retest' && entryType !== 'bos' && entryType !== 'bos_intraday') {
+          return inputError(`Invalid entryType: ${input.entryType}. Must be "reversal", "break_retest", "bos", or "bos_intraday".`)
+        }
+
+        // ZONE (audit finding, 2026-08-11, defect 1 — see the TradeRecommendation.zone doc above
+        // for the full incident writeup): required only for entryType "reversal", where it's the
+        // actual demand/supply base the setup is anchored to. Optional for everything else — if
+        // given anyway it's validated and stored like before, but omitting it for
+        // "bos"/"bos_intraday"/"break_retest" is not an error.
         const zoneInput = input.zone as { lo?: unknown; hi?: unknown } | undefined
-        const zoneLo = Number(zoneInput?.lo)
-        const zoneHi = Number(zoneInput?.hi)
-        if (!Number.isFinite(zoneLo) || !Number.isFinite(zoneHi)) {
-          return { content: 'zone.lo and zone.hi are required numbers.', is_error: true }
+        let zone: { lo: number; hi: number } | undefined
+        if (zoneInput !== undefined && zoneInput !== null) {
+          const zoneLo = Number(zoneInput.lo)
+          const zoneHi = Number(zoneInput.hi)
+          if (!Number.isFinite(zoneLo) || !Number.isFinite(zoneHi)) {
+            return inputError('zone.lo and zone.hi are required numbers.')
+          }
+          zone = { lo: Math.min(zoneLo, zoneHi), hi: Math.max(zoneLo, zoneHi) }
+        } else if (entryType === 'reversal') {
+          return inputError('zone is required for entryType "reversal" (the demand/supply base this setup is anchored to).')
         }
-        const zone = { lo: Math.min(zoneLo, zoneHi), hi: Math.max(zoneLo, zoneHi) }
+
         const entry = input.entry !== undefined && input.entry !== null ? Number(input.entry) : null
         if (entry !== null && !Number.isFinite(entry)) {
-          return { content: `Invalid entry: ${input.entry}`, is_error: true }
+          return inputError(`Invalid entry: ${input.entry}`)
         }
         const stop = Number(input.stop)
         if (!Number.isFinite(stop)) {
-          return { content: 'stop is required and must be a number.', is_error: true }
+          return inputError('stop is required and must be a number.')
         }
         const targets = ((input.targets as unknown[]) ?? []).map(Number)
         if (targets.length === 0 || !Number.isFinite(targets[0])) {
-          return { content: 'targets must include at least T1.', is_error: true }
+          return inputError('targets must include at least T1.')
         }
         // Mutable record-time view of targets -- normally identical to the parsed `targets`, but
         // the BOS T2-rescue path (below) narrows this to [T2] only, since a rescued setup never
         // cleared T1 as a reachable exit and persisting the original pair would misrepresent it.
         let recordTargets = targets
-        const confluenceScore = Number(input.confluenceScore)
+        // confluenceScore defaults to 0 (not NaN) when genuinely omitted, mirroring
+        // confluenceFactors' existing default to []. Audit finding, 2026-08-11: `Number(undefined)`
+        // is NaN, and nothing downstream ever validated it, so a NaN previously landed silently in
+        // the stored record and in evaluation.ts's performance-report score breakdown (a stray
+        // "NaN" bucket). auto-execute.ts's BOS candidates never had a confluence score to send
+        // either -- that rubric is zone-factor-specific, the same reasoning as zone above -- so
+        // this is the same class of bug as defect 1, just non-fatal instead of a hard rejection. A
+        // *present but invalid* value still errors, same as every other numeric field here — only
+        // a genuinely omitted score gets the default.
+        const confluenceScoreRaw = input.confluenceScore
+        const confluenceScore = confluenceScoreRaw === undefined || confluenceScoreRaw === null ? 0 : Number(confluenceScoreRaw)
+        if (!Number.isFinite(confluenceScore)) {
+          return inputError(`Invalid confluenceScore: ${confluenceScoreRaw}`)
+        }
         const confluenceFactors = (input.confluenceFactors as { name: string; level: number }[] | undefined) ?? []
 
         const fillPrice = input.fillPrice !== undefined && input.fillPrice !== null ? Number(input.fillPrice) : null
         if (fillPrice !== null && !Number.isFinite(fillPrice)) {
-          return { content: `Invalid fillPrice: ${input.fillPrice}`, is_error: true }
-        }
-        const entryType = (input.entryType as 'reversal' | 'break_retest' | 'bos' | 'bos_intraday' | undefined) ?? 'reversal'
-        if (entryType !== 'reversal' && entryType !== 'break_retest' && entryType !== 'bos' && entryType !== 'bos_intraday') {
-          return { content: `Invalid entryType: ${input.entryType}. Must be "reversal", "break_retest", "bos", or "bos_intraday".`, is_error: true }
+          return inputError(`Invalid fillPrice: ${input.fillPrice}`)
         }
         if (entryType !== 'reversal' && entry === null && fillPrice === null) {
-          return {
-            content: `Recommendation rejected: a ${entryType} recommendation is an immediate entry signal, not a watch zone — it requires entry (or fillPrice for an existing position).`,
-            is_error: true,
-          }
+          return inputError(
+            `A ${entryType} recommendation is an immediate entry signal, not a watch zone — it requires entry (or fillPrice for an existing position).`,
+          )
         }
+
+        // Which OANDA account this would actually trade against right now (OANDA_TRADING_ENV,
+        // read via oanda.ts's tradingEnv()) -- stamped at log time. Used both to scope the
+        // session-discipline gate below (defect 2, audit finding 2026-08-11: practice and live
+        // must never share a daily loss/trade quota) and stored on the record so a later
+        // reconciliation always knows which account a fill actually belongs to.
+        const environment: TradingEnvironment = tradingEnv()
 
         // Reversal entry green-lights DISABLED (2026-07-17): the reversal entry type measured
         // negative in three independent evaluations across two days — the original walk-forward
@@ -346,10 +414,20 @@ export async function executeRecommendationTool(
         if (entry !== null && fillPrice === null) {
           const existing = await store.load()
           const today = new Date().toISOString().slice(0, 10)
+          // Defect 2 (audit finding, 2026-08-11): scope the open-trade count to THIS trade's
+          // account too — an unattended AUTO_PAPER_EXECUTE practice fill must never spend a live
+          // setup's daily quota, or vice versa. disciplineGate does the equivalent scoping
+          // internally for the closed-trade counters when passed the same `environment`.
+          // matchesTradingEnvironment treats pre-fix records (no `environment` field) as
+          // belonging to BOTH scopes — see its doc comment in discipline.ts for why that, not
+          // exclusion, is the safe default for a guard that can only ever refuse.
           const openToday = existing.filter(
-            (r) => (r.status === 'triggered' || r.status === 'user_filled') && r.createdAt.slice(0, 10) === today,
+            (r) =>
+              matchesTradingEnvironment(r, environment) &&
+              (r.status === 'triggered' || r.status === 'user_filled') &&
+              r.createdAt.slice(0, 10) === today,
           ).length
-          const gate = disciplineGate(existing, new Date(), openToday)
+          const gate = disciplineGate(existing, new Date(), openToday, environment)
           if (gate.locked) {
             return { content: `Recommendation rejected by the session-discipline gate: ${gate.reason}`, is_error: true }
           }
@@ -406,7 +484,11 @@ export async function executeRecommendationTool(
           }
           const structureClaim = input.structureClaim !== undefined ? String(input.structureClaim) : ''
           const rejectionCandleTime = input.rejectionCandleTime !== undefined ? String(input.rejectionCandleTime) : ''
-          if (structureClaim && rejectionCandleTime) {
+          // zone is now optional (defect 1) — the advisory validate_setup call below needs a real
+          // one to score against, so it only runs when all three inputs are present. A fillPrice
+          // record for a non-reversal entryType (e.g. an already-filled BOS trade) legitimately has
+          // no zone, and that's fine: it just falls to the "without gate inputs" branch below.
+          if (structureClaim && rejectionCandleTime && zone) {
             try {
               const validation = await validateSetup({
                 instrument: pair,
@@ -492,6 +574,15 @@ export async function executeRecommendationTool(
           // Actionable green-light: run the full code-enforced gate (validate_setup) internally.
           // A FAIL here rejects the whole log_recommendation call — nothing gets persisted, and
           // the model has nothing to point to as "the ticket" that would let it green-light this.
+          // Reaching this branch means entryType is 'reversal' (bos/bos_intraday/break_retest are
+          // all handled in the branches above), so the zone-required check earlier in this
+          // function already guarantees `zone` is set here — the narrowing check below is a
+          // defensive fail-safe, not an expected path, so TS can prove it and a future refactor
+          // that breaks the invariant fails loudly instead of shipping `zone: undefined` into a
+          // gate that assumes a real one.
+          if (!zone) {
+            return inputError('zone is required for entryType "reversal".')
+          }
           const structureClaim = input.structureClaim !== undefined ? String(input.structureClaim) : ''
           const rejectionCandleTime = input.rejectionCandleTime !== undefined ? String(input.rejectionCandleTime) : ''
           if (!structureClaim || !rejectionCandleTime) {
@@ -524,7 +615,12 @@ export async function executeRecommendationTool(
           // Watch-only: no rejection candle exists yet to validate (price hasn't reached the
           // zone), so this gets a lighter provisional R:R check against the zone's near edge
           // instead of the full gate. The full gate runs when this is later triggered with a
-          // real entry via a fresh log_recommendation call.
+          // real entry via a fresh log_recommendation call. Same invariant/narrowing note as the
+          // actionable-entry branch above: reaching here means entryType is 'reversal', so `zone`
+          // is guaranteed set by the earlier zone-required check — this is a defensive fail-safe.
+          if (!zone) {
+            return inputError('zone is required for entryType "reversal".')
+          }
           const refEntry = provisionalEntry(direction, zone, entry)
           try {
             rrToT1 = rr(refEntry, stop, targets[0], direction)
@@ -552,6 +648,7 @@ export async function executeRecommendationTool(
           id: newId(),
           pair,
           direction,
+          environment,
           entryType,
           status: fillPrice !== null ? 'user_filled' : entry !== null ? 'triggered' : 'watching',
           zone,

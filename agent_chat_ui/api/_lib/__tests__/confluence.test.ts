@@ -251,6 +251,154 @@ describe('scanPairFromCandles — chop-decay guard (the 2026-07-16 USD/JPY false
   })
 })
 
+// N=21, with a swing-high candidate anchored at idx18 (high 1.3413, same shape/values as
+// bullishStructureCandles' idx17 anchor) whose fractal confirmation depends on BOTH idx19 AND
+// idx20 as its two required right-side neighbors -- idx18 = length-3 for a 21-candle array, the
+// newest position a default (2,2) fractal can ever confirm. `includeIdx20: false` drops idx20
+// from the array entirely (n=20); `includeIdx20: true` keeps it, with its `complete` flag
+// controlled independently of its OHLC so the two can be varied separately.
+function idx18SwingFixture(opts: { idx20Complete: boolean; includeIdx20: boolean }): Candle[] {
+  const baseHigh = 1.3402
+  const baseLow = 1.3398
+  const anchors: Record<number, Partial<Candle>> = {
+    2: { high: baseHigh, low: 1.338, open: 1.3382, close: 1.3396 }, // swing low 1
+    7: { high: 1.3405, low: baseLow, open: baseLow, close: 1.3403 }, // swing high 1
+    12: { high: baseHigh, low: 1.3395, open: 1.3396, close: 1.34 }, // swing low 2 (HL)
+    18: { high: 1.3413, low: baseLow, open: baseLow, close: 1.3411 }, // candidate swing high 2 (HH)
+  }
+  const n = opts.includeIdx20 ? 21 : 20
+  return Array.from({ length: n }, (_, i) => {
+    const a = anchors[i]
+    return {
+      time: `t${i}`,
+      complete: i === 20 ? opts.idx20Complete : true,
+      volume: 100,
+      high: a?.high ?? baseHigh,
+      low: a?.low ?? baseLow,
+      open: a?.open ?? baseLow,
+      close: a?.close ?? baseHigh,
+    }
+  })
+}
+
+describe('scanPairFromCandles — still-forming-candle leak in the zone/structure pipeline (audit finding, 2026-08-11)', () => {
+  // The core regression test: OANDA's last candle can still be `complete: false`, with OHLC that
+  // keeps changing until the bar closes. Before this fix, findSwingHighs/findSwingLows (and
+  // everything built on them -- the confirmed zone, the distribution guard, reachability) read the
+  // raw h4 array including that candle, so a swing several bars back could appear or disappear
+  // between two scans minutes apart with zero new closed candles. Verified empirically (not by
+  // hand-derived arithmetic) that with idx20 present-but-forming, idx18's confirmation is refused
+  // -- identically to idx20 never having been fetched at all.
+  it('a still-forming final candle does not confirm a swing that depends on it -- same result as the identical series with that candle removed', () => {
+    const mid = 1.3413
+    const withForming = scanPairFromCandles(
+      'GBP_USD',
+      idx18SwingFixture({ idx20Complete: false, includeIdx20: true }),
+      [],
+      mid,
+      'BEST',
+      ['london'],
+      undefined,
+    )
+    const removed = scanPairFromCandles(
+      'GBP_USD',
+      idx18SwingFixture({ idx20Complete: true, includeIdx20: false }),
+      [],
+      mid,
+      'BEST',
+      ['london'],
+      undefined,
+    )
+    expect(withForming.structure).toBe(removed.structure)
+    expect(withForming.zone).toEqual(removed.zone)
+    expect(withForming.zoneBasis).toBe(removed.zoneBasis)
+    expect(withForming.verdict).toBe(removed.verdict)
+    expect(withForming.reasons).toEqual(removed.reasons)
+    // Explicitly: the tempting swing must NOT be confirmed by the still-forming candle -- structure
+    // stays INSUFFICIENT, not BULLISH.
+    expect(withForming.structure).toBe('INSUFFICIENT')
+  })
+
+  // Same fixture, idx20 actually complete: the swing IS confirmed and structure resolves BULLISH.
+  // This proves the prior test is a genuine before/after regression check (the fixture really can
+  // produce structure) and not a fixture that is INSUFFICIENT no matter what idx20 contains --
+  // i.e. a forming candle whose extreme would otherwise create this exact swing does not create
+  // one prematurely, but the same data, once genuinely closed, correctly does.
+  it('the same candle, once actually complete, does confirm the swing -- isolates the flag, not the fixture, as the cause', () => {
+    const mid = 1.3413
+    const complete = scanPairFromCandles(
+      'GBP_USD',
+      idx18SwingFixture({ idx20Complete: true, includeIdx20: true }),
+      [],
+      mid,
+      'BEST',
+      ['london'],
+      undefined,
+    )
+    expect(complete.structure).toBe('BULLISH')
+    expect(complete.zoneBasis).toBe('confirmed')
+    expect(complete.zone).toEqual({ lo: 1.3395, hi: 1.34 })
+  })
+
+  // A forming candle with an extreme far outside the fixture (1.9, nowhere near real prices) must
+  // not leak into structure/zone at all -- two contradictory spurious extremes on the same trailing
+  // forming candle must both collapse to the identical (correct) result.
+  it('a forming candle whose extreme would spuriously confirm or deny a swing has no effect on the confirmed structure, regardless of its value', () => {
+    const base = bullishStructureCandles()
+    const mid = 1.3413
+    const spuriousHigh: Candle = { time: 't20', complete: false, volume: 5, high: 1.9, low: 1.9, open: 1.9, close: 1.9 }
+    const spuriousLow: Candle = { time: 't20', complete: false, volume: 5, high: 0.5, low: 0.5, open: 0.5, close: 0.5 }
+    const baseline = scanPairFromCandles('GBP_USD', base, [], mid, 'BEST', ['london'], undefined)
+    const withHigh = scanPairFromCandles('GBP_USD', [...base, spuriousHigh], [], mid, 'BEST', ['london'], undefined)
+    const withLow = scanPairFromCandles('GBP_USD', [...base, spuriousLow], [], mid, 'BEST', ['london'], undefined)
+    expect(withHigh.structure).toBe(baseline.structure)
+    expect(withHigh.zone).toEqual(baseline.zone)
+    expect(withLow.structure).toBe(baseline.structure)
+    expect(withLow.zone).toEqual(baseline.zone)
+  })
+
+  // mid is the live bid/ask midpoint, passed in as its own parameter -- it must keep reflecting the
+  // live feed regardless of what the (possibly forming) last candle's own OHLC says, and regardless
+  // of the complete-candle filter applied to h4 for structure purposes.
+  it('mid (current live price) stays live -- unaffected by the forming-candle filter or the forming candle\'s own OHLC', () => {
+    const h4 = bullishStructureCandles()
+    const forming: Candle = { time: 't20', complete: false, volume: 5, high: 1.9, low: 1.9, open: 1.9, close: 1.9 }
+    const mid = 1.3397 // inside the true zone, nowhere near the forming candle's own price
+    const result = scanPairFromCandles('GBP_USD', [...h4, forming], [], mid, 'BEST', ['london'], undefined)
+    expect(result.mid).toBe(mid)
+    expect(result.atZoneNow).toBe(true)
+    expect(result.zone).toEqual({ lo: 1.3395, hi: 1.34 })
+  })
+
+  // Pinned regression: an all-complete H4 series (nothing forming) must produce byte-identical
+  // output to before this fix -- the complete-candle filter is a no-op when there's nothing to
+  // filter. Values captured by actually running scanPairFromCandles against this fixture, not
+  // hand-derived, per this repo's zero-trust convention.
+  it('pinned: an all-complete H4 series is unaffected by this fix', () => {
+    const h4 = bullishStructureCandles()
+    const result = scanPairFromCandles('GBP_USD', h4, [], 1.3413, 'BEST', ['london'], undefined)
+    expect(result.structure).toBe('BULLISH')
+    expect(result.direction).toBe('LONG')
+    expect(result.zoneBasis).toBe('confirmed')
+    expect(result.zone).toEqual({ lo: 1.3395, hi: 1.34 })
+    expect(result.score).toBe(2)
+    expect(result.factors).toEqual([
+      { name: 'S/D zone at swing origin', level: 1.3395 },
+      { name: 'Fibonacci 78.6% PRZ', level: 1.3398851999999999 },
+    ])
+    expect(result.verdict).toBe('SETUP_WATCH')
+    expect(result.computed).toEqual({
+      entry: 1.34,
+      stop: 1.339,
+      t1: 1.3413,
+      riskPips: 10,
+      t1Pips: 13,
+      rrT1: 1.2999999999997114,
+    })
+    expect(result.distanceToZonePips).toBe(-13)
+  })
+})
+
 describe('scanPairFromCandles — BOS first-entry wiring (2026-07-16 round-2)', () => {
   it('surfaces a fresh BOS setup in the bosSetup field with its reason line', () => {
     // Same fixture geometry as bos.test.ts / validate-bos.test.ts: HL at idx7 (1.105) broken by

@@ -288,8 +288,19 @@ export function scanPairFromCandles(
     base.reasons.push(`BREAK-RETEST ${formatConviction(base.breakRetestConviction)}.`)
   }
 
-  const swingHighs = findSwingHighs(h4)
-  const swingLows = findSwingLows(h4)
+  // Still-forming-candle leak (audit finding, 2026-08-11): a fractal swing is confirmed by
+  // comparing a candidate candle against its neighbors on both sides. h4's last candle can still
+  // be forming (complete: false) with OHLC that keeps changing until the bar closes — if it's one
+  // of those neighbors, the newest possible swing (and everything built on it: structure, the
+  // confirmed zone, the distribution guard, reachability) can appear or disappear between two
+  // scans minutes apart with zero new closed candles, pure noise presented as analysis. Every
+  // newer detector in this file already filters to closed candles before reading structure
+  // (findBreakRetest, findBosSetup, findXabcdPatterns, checkMomentumContradiction, the Daily-
+  // structure read); this original zone/structure pipeline never did. Reuses closedH4 (already
+  // computed above for BOS) rather than re-filtering. deriveProvisionalSwingOriginZone below is
+  // deliberately NOT included in this fix — see the comment at its call site.
+  const swingHighs = findSwingHighs(closedH4)
+  const swingLows = findSwingLows(closedH4)
   if (swingHighs.length < 2 || swingLows.length < 2) {
     base.reasons.push('STRUCTURE: insufficient fractal swing data on H4.')
     base.verdict = sessionFitness === 'AVOID' ? 'MARKUP_ONLY' : 'NO_TRADE'
@@ -328,7 +339,13 @@ export function scanPairFromCandles(
   // ~8h), prefer its origin — on 2026-07-15 the confirmed zone pointed 170 pips below the real
   // intraday base (EUR/USD 1.1406) because the day's sweep low couldn't be a confirmed fractal
   // yet. The basis is reported so the model must label provisional zones as such.
-  const confirmedZone = deriveSwingOriginZone(h4, direction)!
+  const confirmedZone = deriveSwingOriginZone(closedH4, direction)!
+  // provisionalZone intentionally still gets the raw h4 (forming candle included), not closedH4.
+  // Its whole mechanism (swings.ts) is relaxing the right-side confirmation to ONE candle and
+  // explicitly counting that candle's still-forming extreme as real evidence — that's how it
+  // catches a fresh base ~8h before the strict fractal can. Its instability is the documented,
+  // disclosed tradeoff (zoneBasis: 'provisional'); the confirmed path above has no such
+  // disclosure, which is exactly why ITS leak was the undisclosed bug.
   const provisionalZone = deriveProvisionalSwingOriginZone(h4, direction)
   const zone = provisionalZone ?? confirmedZone
   base.zoneBasis = provisionalZone ? 'provisional' : 'confirmed'
@@ -365,8 +382,11 @@ export function scanPairFromCandles(
   }
 
   // Factor 4: trendline from the last two swing lows (LONG) / highs (SHORT), projected to now,
-  // landing INSIDE the zone.
-  const lastIdx = h4.length - 1
+  // landing INSIDE the zone. lastIdx uses closedH4 (not h4) because l1f/l2f/h1f/h2f are indices
+  // into closedH4 post-fix — indexing against h4's length would silently misalign by one whenever
+  // the forming candle exists, extrapolating the trendline one bar past what "now" means in this
+  // coordinate space.
+  const lastIdx = closedH4.length - 1
   const projected =
     direction === 'LONG' ? trendlineProjection(l1f, l2f, lastIdx) : trendlineProjection(h1f, h2f, lastIdx)
   if (projected !== undefined && projected >= zoneLo && projected <= zoneHi) {
@@ -378,8 +398,10 @@ export function scanPairFromCandles(
     base.reasons.push(`CONFLUENCE: only ${base.score} factor(s) inside the zone — below the minimum of ${MIN_SCORE}.`)
   }
 
-  // Distribution/accumulation guard
-  if (isDistributing(h4, direction, mid)) {
+  // Distribution/accumulation guard — closedH4, not h4 (2026-08-11 audit finding, see the
+  // still-forming-candle comment above): both the swing-high/low read inside isDistributing and
+  // its 60-candle range window should reflect confirmed bars only, not a bar that's still moving.
+  if (isDistributing(closedH4, direction, mid)) {
     const msg =
       direction === 'LONG'
         ? 'DISTRIBUTION: 3 successively lower H4 swing highs with price in the top quarter of its recent range.'
@@ -413,9 +435,13 @@ export function scanPairFromCandles(
 
   // Reachability (2026-07-15 GBP/JPY): a zone price can only reach by breaking the near-term
   // base/ceiling is not a watchable setup — reaching it invalidates the very structure the
-  // trade direction depends on. Hard block, same tier as STRUCTURE.
+  // trade direction depends on. Hard block, same tier as STRUCTURE. closedH4 (not h4) as of
+  // 2026-08-11 — the same still-forming-candle leak: recentBars' "last 12 candles" window should
+  // read confirmed range, not a bar whose high/low is still moving as it prints. Behavior note:
+  // this narrows the window's real-time edge by up to one H4 bar (4h) versus before — a live
+  // intra-candle move into the zone no longer counts as "reached" until that candle closes.
   if (!base.atZoneNow) {
-    const reach = checkZoneReachability(h4, zone, direction)
+    const reach = checkZoneReachability(closedH4, zone, direction)
     if (!reach.reachable) base.reasons.push(`REACHABILITY: ${reach.reason}`)
   }
 
