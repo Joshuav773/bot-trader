@@ -112,7 +112,38 @@ function accountLabel(accountId?: string, meta?: { tradeable?: boolean; agenticC
 interface CachedAccessToken {
   accessToken: string
   expiresAt: number
+  // Stamped whenever THIS EXACT accessToken was last confirmed to actually work against the real
+  // MCP server -- either by an explicit probeTokenValidity() tools/list call (the connector path
+  // below) or implicitly by any successful mcpCall() round trip (see that function's own comment).
+  // Undefined for a token that has never been confirmed since it was cached. This is a SEPARATE
+  // fact from expiresAt: expiresAt says the token has not yet reached its own advertised lifetime;
+  // validatedAt says the server was actually asked, recently, and said yes. See
+  // VALIDATION_FRESHNESS_MS below for why expiresAt alone is not enough.
+  validatedAt?: number
 }
+
+// Robinhood OAuth access tokens carry a long expires_in (~586,000s / ~6.8 days -- confirmed live),
+// but Robinhood REVOKES THE PREVIOUS ACCESS TOKEN the instant any refresh happens, from ANY
+// process sharing this integration's Redis store, not just this one. That gap -- a token can be
+// revoked at any moment, independent of its ~6.8-day expiry clock -- is exactly why expiresAt
+// alone was not enough, and it is what caused a real production incident (2026-08-13/14, and it
+// recurred): getAccessToken() trusted expiresAt alone and kept serving a revoked-but-unexpired
+// token for days. The wrapper tools self-heal (mcpCall retries once on a 401), but the MCP
+// connector (getRobinhoodMcpServer below) hands Anthropic's API a STATIC bearer token at
+// request-build time, with no retry hook on that path -- a stale token there surfaces to the user
+// as a hard 400 ("Authentication error while communicating with MCP server"), which is what
+// happened both times.
+//
+// getRobinhoodMcpServer is called roughly once per user chat message (from runAgentLoop in
+// claude.ts), not per tool call -- so paying one tools/list round trip there is affordable, but
+// paying it on EVERY message is wasteful, and forcing a refresh on every message would be actively
+// harmful (a refresh ROTATES the refresh token and revokes the very access token that triggered
+// this bug class in the first place -- see refreshAccessToken's own comment on rotation churn).
+// 5 minutes is short enough that a revocation from another process gets caught well within one
+// active trading session (versus the ~6.8-day window expiresAt alone allowed), and long enough
+// that a burst of several chat messages in a row costs at most one extra tools/list call, not one
+// per message.
+const VALIDATION_FRESHNESS_MS = 5 * 60_000
 
 // Access-token issuance (one request) and every later MCP call (a separate request, possibly a
 // separate cold Lambda) never share process memory on Vercel -- same reason live-confirm.ts's
@@ -258,7 +289,16 @@ async function refreshAccessToken(): Promise<string> {
 
   const expiresInSec = Number((data as Record<string, unknown>).expires_in ?? 300)
   const expiresInMs = (Number.isFinite(expiresInSec) ? expiresInSec : 300) * 1000
-  const cached: CachedAccessToken = { accessToken, expiresAt: Date.now() + Math.max(0, expiresInMs - TOKEN_EXPIRY_SLACK_MS) }
+  // validatedAt is stamped here, at mint time, rather than left undefined -- a token the OAuth
+  // server just issued in response to THIS process's own request cannot simultaneously be the one
+  // that was revoked (revocation happens to the PREVIOUS token, see VALIDATION_FRESHNESS_MS's
+  // comment above). Treating it as already-validated avoids an immediate, redundant tools/list
+  // probe the instant getRobinhoodMcpServer runs again for the same or next chat message.
+  const cached: CachedAccessToken = {
+    accessToken,
+    expiresAt: Date.now() + Math.max(0, expiresInMs - TOKEN_EXPIRY_SLACK_MS),
+    validatedAt: Date.now(),
+  }
   await tokenStore.save(cached)
   return cached.accessToken
 }
@@ -267,6 +307,89 @@ async function getAccessToken(forceRefresh = false): Promise<string> {
   if (!forceRefresh) {
     const cached = await tokenStore.load()
     if (cached && cached.expiresAt > Date.now()) return cached.accessToken
+  }
+  return refreshAccessToken()
+}
+
+// Records that `token` was just proven to work -- either by an explicit probeTokenValidity() call
+// (getValidatedAccessToken below) or by an ordinary successful mcpCall() round trip (see that
+// function's own comment on why a clean response is itself proof of validity). No-ops if the
+// cached record has since moved on to a different token -- e.g. a concurrent refresh raced this
+// write -- since stamping a token that is no longer the cached one would be actively misleading.
+// Best-effort by design: every caller wraps this in its own try/catch (or otherwise tolerates
+// failure) because a failed cache-warm must never fail the tool call or connector build that
+// earned it.
+async function stampValidated(token: string): Promise<void> {
+  const cached = await tokenStore.load()
+  if (!cached || cached.accessToken !== token) return
+  await tokenStore.save({ ...cached, validatedAt: Date.now() })
+}
+
+// Cheapest authenticated call available against the Robinhood MCP server: a plain JSON-RPC POST
+// with no arguments (`tools/list`) that mutates nothing. Used ONLY to answer "does the server
+// still accept this exact bearer token" -- never to fetch data. Returns 'revoked' ONLY on an
+// explicit 401, since that is the one unambiguous signal this integration has for "the server
+// itself rejected this token." Everything else -- a network exception, a non-2xx/non-401 status
+// (e.g. a Robinhood 5xx) -- is 'unknown': NOT evidence of revocation, and must never be treated as
+// grounds to force a refresh. Mistaking a transient blip for revocation would burn a refresh's
+// rotation churn (see refreshAccessToken's comment) for no reason.
+async function probeTokenValidity(token: string): Promise<'valid' | 'revoked' | 'unknown'> {
+  let res: Response
+  try {
+    res = await fetch(MCP_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++mcpRequestId, method: 'tools/list', params: {} }),
+    })
+  } catch {
+    return 'unknown'
+  }
+  if (res.status === 401) return 'revoked'
+  if (!res.ok) return 'unknown'
+  return 'valid'
+}
+
+// The one place in this file that needs a token PROVEN GOOD, not merely unexpired -- see
+// VALIDATION_FRESHNESS_MS's comment for the full incident this closes. Contrast with plain
+// getAccessToken() above, which every native-tool call (mcpCall) uses: those calls self-heal a
+// revoked token via mcpCall's own 401-retry, so trusting expiresAt there is fine. The MCP
+// connector (getRobinhoodMcpServer) has no such retry hook -- it hands Anthropic's API a STATIC
+// token at request-build time -- so it alone pays for validation up front.
+async function getValidatedAccessToken(): Promise<string> {
+  const cached = await tokenStore.load()
+  if (cached && cached.expiresAt > Date.now()) {
+    if (cached.validatedAt !== undefined && Date.now() - cached.validatedAt < VALIDATION_FRESHNESS_MS) {
+      // Proven good recently -- by a prior probe here, or for free by ordinary wrapper-tool traffic
+      // via mcpCall's own success-stamping. No extra network round trip. This is the common case
+      // for an active multi-message chat session and is what keeps this path cheap.
+      return cached.accessToken
+    }
+    const verdict = await probeTokenValidity(cached.accessToken)
+    if (verdict === 'valid') {
+      try {
+        await stampValidated(cached.accessToken)
+      } catch {
+        // best-effort cache warm -- a failed stamp just means the next call probes again, which is
+        // strictly safe, only slightly less cheap.
+      }
+      return cached.accessToken
+    }
+    if (verdict === 'unknown') {
+      // A network blip or a Robinhood 5xx is NOT evidence of revocation. Forcing a refresh here
+      // would rotate the refresh token and revoke a possibly-still-good access token for no
+      // reason. Hand over the unexpired cached token as before (best effort) -- if it turns out to
+      // actually be revoked, the connector surfaces the same 400 this fix targets, which is no
+      // worse than the pre-fix behavior, whereas refusing outright here would drop the connector
+      // for every message until the token happens to expire on its own.
+      return cached.accessToken
+    }
+    // verdict === 'revoked': exactly the failure mode this function exists for -- unexpired by
+    // expiresAt, but the server itself said 401 just now. Fall through to a forced refresh rather
+    // than trust expiresAt again.
   }
   return refreshAccessToken()
 }
@@ -321,6 +444,18 @@ async function mcpCall(toolName: string, args: Record<string, unknown>): Promise
   const text = await res.text()
   if (!res.ok) {
     throw new Error(`Robinhood MCP ${toolName} ${res.status}: ${text}`)
+  }
+  // A successful round trip is itself proof `token` still works -- whether the server returned a
+  // clean result or its own JSON-RPC/tool-level error (checked below) makes no difference here;
+  // both mean authentication passed and the request was actually processed. Stamping validatedAt
+  // here lets ordinary wrapper-tool traffic (robinhood_get_account, robinhood_get_positions, ...)
+  // keep the MCP-connector path's cache warm FOR FREE -- a chat turn that calls any native tool
+  // never needs getValidatedAccessToken's own explicit tools/list probe at all. Best-effort: a
+  // failure to persist the stamp must never fail the tool call that earned it.
+  try {
+    await stampValidated(token)
+  } catch {
+    // best-effort cache warm; ignore
   }
   const envelope = parseSseOrJsonBody(text)
   if (envelope === undefined) {
@@ -2210,18 +2345,25 @@ export function getRobinhoodMcpToolset(agentId: string): Anthropic.Beta.BetaMCPT
 // logic) -- so building this requires actually fetching a live access token, which is why this
 // function is async and its only caller (runAgentLoop in claude.ts) must be too.
 //
-// Fails soft (undefined) on any provisioning problem -- no creds, wrong agent, or the OAuth fetch
-// itself failing -- rather than throwing. This is read-only market data, not a trading action: the
-// wrapper tools (robinhood_get_account etc.) degrade the same way when creds are absent, and a
-// bad token here should silently drop the market-data toolset for this request, not break the
-// entire chat turn (the beta call still has the GitHub MCP server and every native tool to run
-// without it).
+// Uses getValidatedAccessToken(), not the plain getAccessToken() every native-tool call uses --
+// see that function's own comment, and VALIDATION_FRESHNESS_MS above, for the production incident
+// (2026-08-13/14, recurred) this closes: a token can be revoked at any moment independent of its
+// ~6.8-day expires_in, and unlike mcpCall this path has no 401-retry hook once the token has been
+// handed to Anthropic's API, so it must hand over one already known-good.
+//
+// Fails soft (undefined) on any provisioning problem -- no creds, wrong agent, the OAuth fetch
+// itself failing, or a revoked token whose forced refresh also fails -- rather than throwing. This
+// is read-only market data, not a trading action: the wrapper tools (robinhood_get_account etc.)
+// degrade the same way when creds are absent, and a bad token here should silently drop the
+// market-data toolset for this request (omitting the connector cleanly) rather than ship a
+// known-bad token to Anthropic, or break the entire chat turn (the beta call still has the GitHub
+// MCP server and every native tool to run without it).
 export async function getRobinhoodMcpServer(agentId: string): Promise<Anthropic.Beta.BetaRequestMCPServerURLDefinition | undefined> {
   if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
   if (!hasRobinhoodCreds()) return undefined
   let token: string
   try {
-    token = await getAccessToken()
+    token = await getValidatedAccessToken()
   } catch {
     return undefined
   }

@@ -636,6 +636,192 @@ describe('robinhood', () => {
     })
   })
 
+  // ── MCP connector token re-validation (production incident 2026-08-13/14, RECURRED) ─────────
+  // Robinhood OAuth access tokens carry a long expires_in (~586,000s / ~6.8 days), but Robinhood
+  // revokes the PREVIOUS access token the instant ANY refresh happens -- from any process sharing
+  // this integration's Redis store, not just this one. getAccessToken() used to trust expiresAt
+  // alone, so a revoked-but-unexpired token could be served for days. mcpCall's own 401-retry
+  // masks this for the wrapper tools, but getRobinhoodMcpServer hands Anthropic's API a STATIC
+  // token at request-build time with no retry hook -- a stale token there surfaces to a real user
+  // as a hard 400. This happened twice. getValidatedAccessToken() (exercised only through
+  // getRobinhoodMcpServer, its one caller) is the fix: a cached token is used without a network
+  // call only if it is BOTH unexpired AND was proven to work within the last
+  // VALIDATION_FRESHNESS_MS (5 minutes) -- by an explicit tools/list probe, or for free by any
+  // successful mcpCall.
+  describe('MCP connector token re-validation (getRobinhoodMcpServer, production incident 2026-08-13/14)', () => {
+    // A realistic long expires_in (~6.8 days, the real value cited in the incident) so these tests
+    // can advance system time PAST VALIDATION_FRESHNESS_MS (5 min) without ALSO tripping the
+    // ordinary expiresAt-based refresh path -- the two clocks must be independently
+    // distinguishable for a test to actually exercise validation rather than plain expiry.
+    const LONG_EXPIRES_IN = 586_000
+    const PAST_FRESHNESS = 6 * 60 * 1000 // > VALIDATION_FRESHNESS_MS (5 min), << LONG_EXPIRES_IN
+
+    // Every MCP_URL call this test suite's custom fetch mocks received, decoded to the JSON-RPC
+    // method and bearer token each one actually sent -- assembled AFTER the fact from
+    // fetchMock.mock.calls rather than asserted from inside the mock body itself. The code under
+    // test wraps fetch in try/catch (probeTokenValidity treats any thrown error as 'unknown'), so
+    // an `expect()` thrown from inside the mock would be silently swallowed as an inconclusive
+    // validation result instead of failing the test loudly -- this sidesteps that trap entirely.
+    function mcpUrlCalls(fetchMock: ReturnType<typeof vi.fn>): { method: string; auth: string }[] {
+      return (fetchMock.mock.calls as [string, RequestInit?][])
+        .filter(([url]) => String(url) === MCP_URL)
+        .map(([, init]) => ({
+          method: (JSON.parse(String(init?.body)) as { method?: string }).method ?? '',
+          auth: String((init?.headers as Record<string, string> | undefined)?.Authorization ?? ''),
+        }))
+    }
+
+    beforeEach(() => {
+      vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', 'fake-refresh-token')
+    })
+
+    it('a cached token that is unexpired but REVOKED (validation 401) is refreshed, and the connector receives the NEW token, not the revoked one', async () => {
+      const accessTokens = ['revoked-access-token', 'fresh-access-token']
+      let tokenCallIndex = 0
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url)
+        if (u === TOKEN_URL) {
+          const token = accessTokens[Math.min(tokenCallIndex, accessTokens.length - 1)]
+          tokenCallIndex++
+          return jsonResponse(200, { access_token: token, expires_in: LONG_EXPIRES_IN })
+        }
+        if (u === MCP_URL) {
+          const auth = String((init?.headers as Record<string, string> | undefined)?.Authorization ?? '')
+          // The revoked token gets a 401; anything else (i.e. the freshly refreshed replacement)
+          // is accepted -- mirrors the real production failure exactly: the OLD token is the one
+          // Robinhood's server rejects.
+          if (auth === 'Bearer revoked-access-token') return jsonResponse(401, { error: 'token revoked' })
+          return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { tools: [] } })
+        }
+        throw new Error(`unexpected URL ${u}`)
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      // First call: no cache yet -- mints 'revoked-access-token' directly via a plain refresh (an
+      // unseen token needs no probe; see getValidatedAccessToken's !cached branch).
+      const first = await rh.getRobinhoodMcpServer('options-trader')
+      expect(first!.authorization_token).toBe('revoked-access-token')
+
+      // Simulate a revocation that happened elsewhere (another process shares this store, per the
+      // incident) by moving past VALIDATION_FRESHNESS_MS -- LONG_EXPIRES_IN keeps expiresAt itself
+      // still far in the future, so only the validation path can be what catches this.
+      vi.setSystemTime(new Date(SAFE_TIME.getTime() + PAST_FRESHNESS))
+
+      const second = await rh.getRobinhoodMcpServer('options-trader')
+      expect(second).toBeDefined()
+      expect(second!.authorization_token).toBe('fresh-access-token')
+      expect(second!.authorization_token).not.toBe('revoked-access-token') // the regression this fix targets
+
+      // The probe used the cheap tools/list call, not a data-fetching tools/call.
+      const calls = mcpUrlCalls(fetchMock)
+      expect(calls.length).toBeGreaterThan(0)
+      expect(calls.every((c) => c.method === 'tools/list')).toBe(true)
+    })
+
+    it('a cached token that is unexpired and recently validated is used WITHOUT any extra network call', async () => {
+      vi.stubGlobal('fetch', mockRobinhoodFetch({ tokenResponses: [{ access_token: 'access-1', expires_in: LONG_EXPIRES_IN }] }))
+      const first = await rh.getRobinhoodMcpServer('options-trader')
+      expect(first!.authorization_token).toBe('access-1')
+
+      // Well within VALIDATION_FRESHNESS_MS -- refreshAccessToken stamps validatedAt at mint time,
+      // so this should hit the "recently validated" fast path with zero further network calls.
+      vi.setSystemTime(new Date(SAFE_TIME.getTime() + 60 * 1000))
+
+      const throwingFetch = vi.fn(() => {
+        throw new Error('should not be called -- token was recently validated, no round trip needed')
+      })
+      vi.stubGlobal('fetch', throwingFetch)
+
+      const second = await rh.getRobinhoodMcpServer('options-trader')
+      expect(second!.authorization_token).toBe('access-1')
+      expect(throwingFetch).not.toHaveBeenCalled() // proves no per-message round trip was introduced
+    })
+
+    it('validation failing with a non-401 (e.g. 503) does NOT trigger a refresh', async () => {
+      let tokenCallCount = 0
+      const fetchMock = vi.fn(async (url: string) => {
+        const u = String(url)
+        if (u === TOKEN_URL) {
+          tokenCallCount++
+          return jsonResponse(200, { access_token: 'access-1', expires_in: LONG_EXPIRES_IN })
+        }
+        if (u === MCP_URL) return jsonResponse(503, 'robinhood is down')
+        throw new Error(`unexpected URL ${u}`)
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const first = await rh.getRobinhoodMcpServer('options-trader')
+      expect(first!.authorization_token).toBe('access-1')
+      expect(tokenCallCount).toBe(1)
+
+      vi.setSystemTime(new Date(SAFE_TIME.getTime() + PAST_FRESHNESS))
+
+      const second = await rh.getRobinhoodMcpServer('options-trader')
+      expect(second).toBeDefined()
+      expect(second!.authorization_token).toBe('access-1') // same token -- never refreshed
+      expect(tokenCallCount).toBe(1) // a 503 must not be mistaken for revocation and force a refresh
+
+      const calls = mcpUrlCalls(fetchMock)
+      expect(calls.length).toBeGreaterThan(0)
+      expect(calls.every((c) => c.method === 'tools/list')).toBe(true)
+    })
+
+    it('refresh failing after a revoked token returns undefined (connector omitted, no bad token shipped)', async () => {
+      const fetchMock = vi.fn(async (url: string) => {
+        const u = String(url)
+        if (u === TOKEN_URL) return jsonResponse(200, { access_token: 'revoked-access-token', expires_in: LONG_EXPIRES_IN })
+        if (u === MCP_URL) return jsonResponse(401, { error: 'token revoked' })
+        throw new Error(`unexpected URL ${u}`)
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const first = await rh.getRobinhoodMcpServer('options-trader')
+      expect(first!.authorization_token).toBe('revoked-access-token')
+
+      vi.setSystemTime(new Date(SAFE_TIME.getTime() + PAST_FRESHNESS))
+
+      // From here on, the OAuth endpoint is also down -- the forced refresh triggered by the 401
+      // probe above cannot obtain a replacement token either.
+      const brokenFetch = vi.fn(async (url: string) => {
+        const u = String(url)
+        if (u === TOKEN_URL) return jsonResponse(500, 'oauth endpoint down')
+        if (u === MCP_URL) return jsonResponse(401, { error: 'token revoked' })
+        throw new Error(`unexpected URL ${u}`)
+      })
+      vi.stubGlobal('fetch', brokenFetch)
+
+      const second = await rh.getRobinhoodMcpServer('options-trader')
+      expect(second).toBeUndefined() // never ships the revoked token; fails soft rather than throwing
+    })
+
+    it('a successful mcpCall (ordinary wrapper-tool traffic) stamps validatedAt too, keeping the connector warm for free', async () => {
+      vi.stubGlobal('fetch', mockRobinhoodFetch({ equity: 10000, tokenResponses: [{ access_token: 'access-1', expires_in: LONG_EXPIRES_IN }] }))
+      const first = await rh.getRobinhoodMcpServer('options-trader')
+      expect(first!.authorization_token).toBe('access-1')
+
+      // Move past VALIDATION_FRESHNESS_MS so the mint-time stamp alone would no longer cover a
+      // connector call on its own -- isolates the effect under test to mcpCall's OWN stamping,
+      // not the refresh-time stamp from the first call above.
+      vi.setSystemTime(new Date(SAFE_TIME.getTime() + PAST_FRESHNESS))
+
+      // Ordinary wrapper-tool traffic, routed through mcpCall -- which (per this fix) stamps
+      // validatedAt on every successful round trip against the same cached 'access-1' token.
+      const wrapperResult = await rh.executeRobinhoodTool('robinhood_get_account', {})
+      expect(wrapperResult.is_error).toBeFalsy()
+
+      // Immediately after, the connector should find a freshly-stamped token and skip its own
+      // probe entirely.
+      const throwingFetch = vi.fn(() => {
+        throw new Error('should not be called -- mcpCall already re-validated this token')
+      })
+      vi.stubGlobal('fetch', throwingFetch)
+
+      const second = await rh.getRobinhoodMcpServer('options-trader')
+      expect(second!.authorization_token).toBe('access-1')
+      expect(throwingFetch).not.toHaveBeenCalled()
+    })
+  })
+
   // ── executeRobinhoodTool — robinhood_place_order ──────────────────────
 
   describe('executeRobinhoodTool — robinhood_place_order', () => {

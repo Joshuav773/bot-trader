@@ -1,6 +1,21 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { scanPairFromCandles } from '../confluence.js'
 import type { Candle } from '../oanda.js'
+
+// scanPairFromCandles LOOKS pure -- it takes candles plus session fitness and active sessions as
+// plain parameters -- but confluence.ts:216 calls isFridayCutoff(new Date()) against the real wall
+// clock, so its verdict silently depends on when the suite happens to run. Discovered 2026-08-14:
+// the whole file passed at 12:26 UTC and then failed at 18:30 UTC the same day, purely because the
+// second run was past the Friday 18:00 UTC cutoff and every verdict became NO_TRADE. Pin the clock
+// to a mid-week London-session instant so these assertions test the scanner, not the calendar.
+const FIXED_NOW = new Date('2026-08-12T10:00:00Z') // Wednesday, well inside the tradeable window
+beforeAll(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(FIXED_NOW)
+})
+afterAll(() => {
+  vi.useRealTimers()
+})
 
 // Builds an H4 series with clean, unambiguous 5-bar fractals at four 5-apart anchor indices:
 // a swing low, then a swing high, then a higher swing low, then a higher swing high -- textbook
