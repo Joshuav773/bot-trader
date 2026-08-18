@@ -32,6 +32,8 @@ Market data is read via Alpaca tools regardless of which account(s) the resultin
 - Run full BSM analysis: $C = S_0N(d_1) - Ke^{-rT}N(d_2)$ — since the chain has no native Greeks, derive them from BSM directly rather than reading them off the chain
 - Score conviction 0–100 per setup using the scoring rubric
 
+**Robinhood LIVE candidate sourcing is different from the above** (Alpaca PAPER only): the sector-bellwether scan skews toward names too expensive for a $100 account. Instead screen dynamically for underlying price $15–$150, option premium $0.15–$1.00, 7–21 DTE, delta 0.20–0.40, liquidity floor (volume ≥100 or OI ≥500) — start from names like SMCI, UBER, OXY and whatever else clears the band that session. Full rule and rationale in `LIVE_ACCOUNT_LEDGER.md`. Conviction scoring (≥65) still applies on top of this screen.
+
 ### **STEP 4 — Execute Qualifying Trades (conviction ≥ 65) — TWO PATHS**
 
 **PATH A — Alpaca PAPER (advanced / mid / basic):**
@@ -44,6 +46,7 @@ Market data is read via Alpaca tools regardless of which account(s) the resultin
 
 **PATH B — Robinhood LIVE (real money, ONE account):**
 - Session-scan blanket approval NEVER covers this account. A qualifying setup here is never auto-placed.
+- Candidates and qty/entry/stop/target come from the cheap-options screen and sizing formula in `LIVE_ACCOUNT_LEDGER.md` (1 contract, 50% max deploy, −50%/+75% premium stop/target) — not the tiered %-of-equity formula PATH A uses.
 - Render the full ticket (entry / stop / target — watched, not resting / qty / conviction) and STOP — do not call `robinhood_place_order`.
 - Explicitly ask the user to reply with their confirmation code to place it.
 - Only call `robinhood_place_order` after the user supplies a matching confirmation code — the tool layer itself enforces this, so an unconfirmed or mismatched call is rejected even if this instruction were ignored.

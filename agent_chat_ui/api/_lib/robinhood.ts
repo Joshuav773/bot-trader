@@ -1557,6 +1557,52 @@ interface ResolvedOptionInstrument {
   chainSymbol: string
 }
 
+// Diagnostic-only, read-only re-query fired solely to enrich a zero-match error -- never affects
+// order placement. Drops the strike_price filter (the one dimension most likely to be the actual
+// mismatch, e.g. a strike that simply isn't listed) so the caller sees what strikes ARE tradable
+// for that underlying/expiration/type instead of a bare "found nothing". If this re-query itself
+// fails, that's reported inline rather than thrown -- a diagnostic failure must never mask or
+// replace the original resolution error.
+async function describeAvailableStrikes(parsed: ParsedOccSymbol): Promise<string> {
+  try {
+    const raw = await mcpCall('get_option_instruments', {
+      chain_symbol: parsed.underlying,
+      expiration_dates: parsed.expirationDate,
+      type: parsed.optionType,
+      tradability: 'tradable',
+    })
+    const instruments = extractOptionInstruments(raw)
+    if (instruments.length === 0) {
+      return `Diagnostic: zero tradable ${parsed.optionType} instruments at all for ${parsed.underlying} expiring ` +
+        `${parsed.expirationDate} -- that expiration may not be listed/tradable on Robinhood, independent of strike.`
+    }
+    const strikes = instruments
+      .map((i) => (typeof i.strike_price === 'string' ? Number(i.strike_price) : undefined))
+      .filter((n): n is number => n !== undefined && Number.isFinite(n))
+      .sort((a, b) => a - b)
+    const target = Number(parsed.strikePrice)
+    const nearest = [...strikes].sort((a, b) => Math.abs(a - target) - Math.abs(b - target)).slice(0, 8).sort((a, b) => a - b)
+    return `Diagnostic: ${instruments.length} tradable ${parsed.optionType} instrument(s) exist for ${parsed.underlying} ` +
+      `${parsed.expirationDate}; nearest listed strikes to ${parsed.strikePrice}: [${nearest.join(', ')}].`
+  } catch (err) {
+    return `Diagnostic re-query also failed: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+// Same diagnostic intent as describeAvailableStrikes, for the opposite failure mode: instead of
+// too few matches, too many. Surfaces the fields most likely to distinguish otherwise-identical-
+// looking instruments (state/tradability/chain_id/multiplier) so a real duplicate-listing cause is
+// visible instead of just a count.
+function describeDuplicateInstruments(instruments: Record<string, unknown>[]): string {
+  const rows = instruments.map((inst, idx) => {
+    const fields = ['id', 'state', 'tradability', 'chain_id', 'trade_value_multiplier', 'underlying_type']
+      .map((key) => `${key}=${JSON.stringify(inst[key])}`)
+      .join(', ')
+    return `  [${idx}] ${fields}`
+  })
+  return `Diagnostic -- matched instruments:\n${rows.join('\n')}`
+}
+
 // OCC -> option_id resolution. The integration carries a bare OCC symbol end to end (it is the only
 // representation available for an option at all in the tool inputs this app defines), but
 // place_option_order/review_option_order address a contract exclusively by this instrument UUID --
@@ -1588,16 +1634,17 @@ async function resolveOptionInstrument(occSymbol: string, cache: Map<string, Res
   const instruments = extractOptionInstruments(raw)
 
   if (instruments.length === 0) {
+    const detail = await describeAvailableStrikes(parsed)
     throw new Error(
       `No tradable Robinhood option instrument matches ${occSymbol} (chain_symbol=${parsed.underlying}, ` +
         `expiration=${parsed.expirationDate}, strike=${parsed.strikePrice}, type=${parsed.optionType}) -- refusing ` +
-        'to guess. The order was not placed.',
+        `to guess. The order was not placed. ${detail}`,
     )
   }
   if (instruments.length > 1) {
     throw new Error(
       `${instruments.length} tradable Robinhood option instruments matched ${occSymbol} -- ambiguous, refusing to ` +
-        'guess which contract to trade. The order was not placed.',
+        `guess which contract to trade. The order was not placed. ${describeDuplicateInstruments(instruments)}`,
     )
   }
 

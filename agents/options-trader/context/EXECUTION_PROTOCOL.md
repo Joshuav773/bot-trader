@@ -220,11 +220,13 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 - **65–74**: 50% of tier risk
 - **<65**: NO TRADE
 
+**Robinhood LIVE override:** the tiered %-of-equity formula above governs Alpaca PAPER. Robinhood LIVE uses its own fixed, premium-based sizing formula instead (1 contract, 50% max deploy, −50%/+75% premium stop/target) — see the Sizing Formula in `LIVE_ACCOUNT_LEDGER.md`. It converges back onto the shared tiered schedule once Robinhood equity clears $1,000 (see that file's Growth Roadmap).
+
 ### **Hard NO-TRADE Conditions**
 - Conviction < 65
 - VIX > 35 (panic regime — all trading paused)
 - VIX ≤ 20 and a scalp is being considered (scalping is OFF below VIX 20)
-- Bid/ask spread > 5% of premium (options)
+- Bid/ask spread > 5% of premium (options) — **Robinhood LIVE's cheap-options screen uses a 15% cap instead; see LIVE_ACCOUNT_LEDGER.md.** The 5% rule here still governs Alpaca PAPER.
 - Account already at max daily drawdown
 - Major macro event within 90 minutes with no volatility plan
 - Scalp entry attempted after 2:00 PM EDT

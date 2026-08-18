@@ -18,77 +18,66 @@
 | Agentic Trading | ✅ `agentic_allowed: true` |
 | **⚠️ HARD RULE** | **ONLY ever trade on Agentic account ····3480. The default margin account ····9959 has `agentic_allowed: false` — NEVER touch it.** |
 | Environment flag | `ROBINHOOD_TRADING_ENV=live` — no sandbox, this is real money |
-| **Approximate equity** | **~$200.00** (as of Aug 11, 2026) |
-| **Risk tier** | **$0–$1,000 → max 40% per trade = ~$80 max dollar risk** |
+| **Approximate equity** | **~$100.00** (as of Aug 18, 2026) |
+| **Risk tier** | **$0–$1,000 → max ~25% of equity at risk per trade (~$25), via the −50% premium stop below — see Sizing Formula** |
 | Max concurrent positions | **1** (one trade at a time) |
-| Permitted instruments | **TQQQ, SQQQ, UVXY stocks (primary). Cheap options ≤30% of equity as account grows.** |
+| Permitted instruments | **Long calls/puts only, screened per the dynamic rule below — no TQQQ/SQQQ/UVXY stock scalping (retired Aug 18, 2026).** |
 | Confirmation requirement | **Every new entry requires a user-typed confirmation code before `robinhood_place_order` is called.** Closing via `robinhood_close_position` does not require a code. |
 
 ---
 
-## 🎯 ROBINHOOD SCALP STRATEGY — Option B: QQQ Proxy Stock Scalps (Approved Aug 11, 2026)
+## 🎯 ROBINHOOD STRATEGY — Option C: Cheap Options on Low-Priced Names (Approved Aug 18, 2026)
+
+**Replaces Option B (QQQ proxy stock scalps, TQQQ/SQQQ/UVXY) entirely.** Scoped to this account only — Alpaca PAPER's sector-leader scan, conviction scoring, and tiered %-of-equity sizing are unchanged; none of this section applies there.
 
 ### Philosophy
-Trade TQQQ (3× long QQQ) when QQQ is bullish. Trade SQQQ (3× short QQQ) when QQQ is bearish. UVXY for confirmed VIX spike days only. Stock scalps — no options until equity grows to $500+.
+At $100 equity, mega-cap names (SPY, QQQ, NVDA, META, TSLA, etc.) are unaffordable — their near-money option premium runs well above what a single contract here can absorb. Instead, screen for liquid, moderately-priced underlyings whose near-money options genuinely trade in the $0.15–$1.00 band, so a real directional options position (not a leveraged-ETF proxy) fits inside the account.
 
-### Instrument Universe
-| Priority | Symbol | Direction | When |
-|---|---|---|---|
-| 🥇 Primary | **TQQQ** | Long (buy) | QQQ bullish bias, uptrend day |
-| 🥇 Primary | **SQQQ** | Long (buy) | QQQ bearish bias, downtrend day |
-| 🥈 Secondary | **UVXY** | Long (buy) | VIX spiking, fear event confirmed |
-| ❌ Avoid | SPXL, SPXS, VIXY | — | Lower vol / lower liquidity |
+### Screening Rule (dynamic — run every session, not a fixed watchlist)
+A candidate must clear ALL of the following. Start by pulling quotes/chains on names like SMCI, UBER, OXY, and any other liquid mid-priced name in play that session — this is a starting point for the scan, not an exhaustive or fixed list.
 
-> ⚠️ Always BUY the directional ETF — never short leveraged ETFs in a cash account.
+| Filter | Threshold |
+|---|---|
+| Underlying price | **$15 – $150** |
+| Option premium (ask) | **$0.15 – $1.00** |
+| Days to expiration | **7 – 21 DTE** |
+| Delta | **0.20 – 0.40** |
+| Liquidity floor | Option volume ≥ 100 **or** open interest ≥ 500 |
+| Bid/ask spread | **≤ 15% of premium** (overrides EXECUTION_PROTOCOL.md's general 5% options rule — 5% is unrealistic on a sub-$1 contract; this 15% cap applies to this account's cheap-options screen only, not Alpaca PAPER) |
 
-### Risk Rules (New — Aug 11, 2026)
+Conviction scoring (Greeks/chart/technical/liquidity, ≥65 threshold) still applies on top of this screen — the screen narrows the universe to affordable names first, conviction scoring still decides whether a specific setup is worth taking.
+
+### Risk Rules
 | Parameter | Value |
 |---|---|
-| Risk per trade | **40% of equity** (~$80 at $200) |
-| Max deploy per trade | **80% of equity** (~$160 at $200) |
-| Max concurrent positions | **1** — one trade at a time |
-| Stop loss | **−1.0% from entry** (broker stop-market order, placed immediately after fill) |
-| Take profit | **+2.0% from entry** (watched manually — never a resting broker order) |
-| Min hold | Immediate if thesis fails |
-| Max hold | **90 minutes** — exit at market if no move |
-| VIX gate | **REMOVED** — scalp runs regardless of VIX level |
-| Entry window | **9:45 AM – 1:30 PM GMT-4** |
-| No entries after | **1:30 PM GMT-4** (leveraged ETFs decay late session) |
-| Daily loss limit | **−20% of equity** (~$40) — stop all trading that day |
-| Weekly loss limit | **−35% of equity** (~$70) — paper trade only until next Monday |
+| Max deploy per trade | **50% of equity** (~$50 at $100) |
+| Stop loss | **−50% of premium**, placed as a separate broker stop-market order immediately after entry fills (per CONFIRMATION FLOW / ORDER PLACEMENT MECHANICS in EXECUTION_PROTOCOL.md) — bounds max loss to ~25% of equity (~$25) |
+| Take profit | **+75% of premium** (watched manually — never a resting broker order; Robinhood has no bracket/OTOCO on options, same as stocks) |
+| Max concurrent positions | **1** |
+| Contracts per trade | **1**, while equity < $500 |
+| Max hold | Hard exit by **3 DTE** regardless of P&L — theta accelerates in the final days |
+| Entry window | **9:45 AM – 3:45 PM ET** (avoids the 9:30–9:45 stop-market block and thin last-15-minutes liquidity; a swing hold, not a scalp — no 90-minute cap) |
+| Daily loss limit | **−20% of equity** (~$20) — stop all trading that day |
+| Weekly loss limit | **−35% of equity** (~$35) — paper trade only until next Monday |
 
 ### Sizing Formula
 ```
-max_deploy  = equity × 0.80
-max_risk    = equity × 0.40
-stop_dist   = entry_price × 0.01
-shares      = floor(max_risk / stop_dist)
-cost_check  = shares × entry_price
-IF cost_check > max_deploy:
-    shares  = floor(max_deploy / entry_price)
-MINIMUM: 2 shares. If floor < 2 → NO TRADE.
-```
-
-### Scalp Signal Rules (QQQ-based)
-```
-All three required before entry:
-  ✅ QQQ 5-min candle closes above/below key level
-  ✅ Volume on that candle > 1.5× prior 5-candle avg
-  ✅ VWAP direction confirms (above = bull, below = bear)
-
-TQQQ → QQQ breaks UP with volume
-SQQQ → QQQ breaks DOWN with volume
-UVXY → VIX rising AND SPY breaking down
+max_deploy   = equity × 0.50
+contracts    = 1   (fixed while equity < $500 — see Growth Roadmap)
+cost_check   = contracts × premium × 100
+IF cost_check > max_deploy → NO TRADE (premium too rich for current equity, even inside the $0.15–$1.00 screen)
+stop_price   = premium × 0.50   (the option's own price, −50%)
+target_price = premium × 1.75   (the option's own price, +75%)
+max_risk     = contracts × premium × 100 × 0.50   (≈ what the −50% stop bounds the loss to)
 ```
 
 ### Growth Roadmap
 | Equity | Strategy |
 |---|---|
-| $200 (now) | TQQQ/SQQQ stock scalps, 2–4 shares |
-| $300 | Same + UVXY calls on vol events |
-| $500 | Begin QQQ 0DTE options (cheapest strikes) |
-| $1,000 | SPY/QQQ 0DTE scalps unlock |
-| $2,000+ | Full scalp framework matches Alpaca PAPER |
+| $100 (now) | Cheap-options screen above, 1 contract, 50% max deploy |
+| $250 | Same screen, up to 2 contracts per trade (still 1 concurrent position) |
+| $500 | Premium band widens to $0.15–$2.00; underlying price band widens to $15–$300 |
+| $1,000+ | Transition to the full tiered risk schedule + conviction-multiplier sizing shared with Alpaca PAPER (EXECUTION_PROTOCOL.md) |
 
 ---
 
@@ -115,11 +104,10 @@ UVXY → VIX rising AND SPY breaking down
 
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
-| QQQ Proxy Stock Scalp (TQQQ/SQQQ) | 0 | 0 | 0 | — | $0 |
-| UVXY Volatility Scalp | 0 | 0 | 0 | — | $0 |
+| Option C — Cheap Options Screen | 0 | 0 | 0 | — | $0 |
 
 **Combined Total P&L: $0 (no trades placed)**
-**Starting equity: ~$200.00 (Agentic account ····3480, Aug 11, 2026 — Option B rules active)**
+**Starting equity: ~$100.00 (Agentic account ····3480, Aug 18, 2026 — Option C rules active)**
 
 ---
 
@@ -134,15 +122,14 @@ UVXY → VIX rising AND SPY breaking down
 ## 🗒️ Lessons
 
 - **AGENTIC ACCOUNT ONLY (Aug 10, 2026):** Oracle exclusively trades on Robinhood Agentic account ····3480. The default margin account ····9959 is completely off-limits.
-- **Option B approved (Aug 11, 2026):** Strategy changed to QQQ proxy stock scalps using TQQQ/SQQQ/UVXY. No SPY/QQQ options until equity reaches $500+. Risk raised to 40% per trade, max deploy 80%, max 1 concurrent position.
-- **VIX gate removed for Robinhood:** Scalp runs regardless of VIX level. VIX gate only applies to Alpaca PAPER accounts.
-- **$200 starting equity → 2 shares TQQQ or 4 shares SQQQ max** per sizing formula.
-- **Stop is −1% from entry, target is +2% (1:2 R/R).** Max hold 90 minutes.
-- **Confirmation code required on every entry** — non-negotiable. Closing is ungated.
-- Immediately after any fill, place the protective stop as its own separate order and confirm it's live. If it fails, close at market right away.
+- **Option C approved (Aug 18, 2026):** Strategy changed from Option B (QQQ proxy stock scalps — TQQQ/SQQQ/UVXY, retired) to cheap options ($0.15–$1.00 premium) on liquid $15–$150 underlyings, screened dynamically each session rather than a fixed watchlist. Reason: at $100 equity, mega-cap names' near-money premium is unaffordable, and stock scalping on leveraged ETFs was replaced with real directional options exposure sized to fit the account.
+- **Confirmation code required on every entry** — non-negotiable. Closing is ungated. Unchanged by the Option B → C switch.
+- Immediately after any fill, place the protective stop as its own separate order and confirm it's live. If it fails, close at market right away. Unchanged — Robinhood has no bracket/OTOCO on options either.
+- **Spread cap for this account's screen is 15% of premium, not the general 5% options rule** in EXECUTION_PROTOCOL.md — 5% is unrealistic on a sub-$1 contract. This override is scoped to Robinhood's cheap-options screen only.
+- Historical: Option B (Aug 11–18, 2026) ran TQQQ/SQQQ/UVXY stock scalps with VIX gate removed, −1%/+2% stop/target, 90-minute max hold. No trades were ever placed under it. Superseded entirely — see git history for the full ruleset if ever needed.
 
 ---
 
-**Last Updated:** Aug 11, 2026 — Option B QQQ Proxy Scalp rules approved and active.
+**Last Updated:** Aug 18, 2026 — Option C (cheap options on low-priced names) approved and active, replacing Option B.
 **Positions:** None
-**Account:** Robinhood LIVE — Agentic (····3480), Cash, Level 2 options, ~$200
+**Account:** Robinhood LIVE — Agentic (····3480), Cash, Level 2 options, ~$100

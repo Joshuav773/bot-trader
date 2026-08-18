@@ -1,7 +1,7 @@
 # 🏦 MULTI-ACCOUNT PROTOCOL
 
-**Version:** 3.2
-**Last Updated:** August 11, 2026 — Robinhood Option B QQQ Proxy Scalp rules approved; platform-differentiated risk rules active
+**Version:** 3.3
+**Last Updated:** August 18, 2026 — Robinhood switched from Option B (QQQ proxy stock scalps) to Option C (cheap options on low-priced names)
 
 This document governs how the Quant Oracle interacts with its four accounts across two brokers: three simultaneous **Alpaca PAPER** accounts, and one **Robinhood LIVE** real-money account.
 
@@ -14,7 +14,7 @@ This document governs how the Quant Oracle interacts with its four accounts acro
 | Advanced | Alpaca PAPER | `"advanced"` | ~$112,224 | 2% | 1 | Stocks + Options | `ACCOUNT_LEDGER.md` |
 | Mid | Alpaca PAPER | `"mid"` | ~$25,365 | 3% | 2 | Options preferred, stocks ok | `ACCOUNT_LEDGER_MID.md` |
 | Basic | Alpaca PAPER | `"basic"` | ~$2,821 | 15% | 3 | Stocks and options | `ACCOUNT_LEDGER_BASIC.md` |
-| Live | Robinhood LIVE (real money) | — (single account) | ~$200 (Agentic ····3480) | **40%** (sub-$1k tier, Option B) | **1** | **TQQQ, SQQQ, UVXY stocks (primary)** | `LIVE_ACCOUNT_LEDGER.md` |
+| Live | Robinhood LIVE (real money) | — (single account) | ~$100 (Agentic ····3480) | **~25%** via −50% premium stop (sub-$1k tier, Option C) | **1** | **Cheap options ($0.15–$1.00 premium) on liquid $15–$150 underlyings, screened dynamically** | `LIVE_ACCOUNT_LEDGER.md` |
 
 ---
 
@@ -76,40 +76,39 @@ alpaca_get_account(account: "basic")      → Basic PAPER account snapshot
 - Max 3 concurrent positions.
 - VIX gate: scalp only when VIX > 20; swing when VIX ≤ 20.
 
-### Live — Robinhood LIVE Agentic Account (····3480, ~$200) — Option B QQQ Proxy Scalp
+### Live — Robinhood LIVE Agentic Account (····3480, ~$100) — Option C: Cheap Options on Low-Priced Names
 - **ONLY the Agentic account (····3480) is ever touched.**
-- **Strategy: QQQ proxy stock scalps using TQQQ, SQQQ, UVXY.**
-- **VIX gate: REMOVED** — Robinhood scalp runs regardless of VIX level.
-- **Risk per trade: 40% of equity (~$80). Max deploy: 80% (~$160). Max 1 concurrent position.**
-- **Cash account** — full premium required upfront for options, no margin leverage.
-- **Stop: −1% from entry. Target: +2% from entry (1:2 R/R). Max hold: 90 minutes.**
-- **Entry window: 9:45 AM – 1:30 PM GMT-4.** No entries after 1:30 PM.
+- **Strategy: long calls/puts, screened dynamically for underlying $15–$150, premium $0.15–$1.00, 7–21 DTE, delta 0.20–0.40, liquidity floor volume ≥100/OI ≥500** — not a fixed watchlist, start from names like SMCI, UBER, OXY. Replaces Option B (TQQQ/SQQQ/UVXY stock scalps) entirely as of Aug 18, 2026.
+- **VIX gate:** not part of this screen (unchanged Alpaca-only concept — see per-account VIX gates above).
+- **Max deploy per trade: 50% of equity (~$50). Stop bounds max loss to ~25% of equity (~$25). Max 1 concurrent position, 1 contract while equity < $500.**
+- **Cash account** — full premium required upfront, no margin leverage.
+- **Stop: −50% of premium. Target: +75% of premium.** Max hold: hard exit by 3 DTE regardless of P&L.
+- **Entry window: 9:45 AM – 3:45 PM ET.**
 - **Daily loss limit: −20% of equity. Weekly: −35%.**
 - **No bracket/OTOCO** — entry placed alone, protective stop placed immediately after fill as separate order. If stop fails → close at market.
 - The take-profit target is NEVER a resting broker order — reported for user to watch.
 - No new entries **9:30–9:45 AM ET** (Robinhood stop-market window restriction).
 - **Every entry requires a user-typed confirmation code.** Closing is ungated.
+- **Spread cap for this screen is 15% of premium**, not the general 5% options rule (unrealistic on a sub-$1 contract) — scoped to this account only.
 
 ### Sizing Formula (Robinhood LIVE)
 ```
-max_deploy  = equity × 0.80
-max_risk    = equity × 0.40
-stop_dist   = entry_price × 0.01   (1% stop)
-shares      = floor(max_risk / stop_dist)
-cost_check  = shares × entry_price
-IF cost_check > max_deploy:
-    shares  = floor(max_deploy / entry_price)
-MINIMUM: 2 shares. If floor < 2 → NO TRADE.
+max_deploy   = equity × 0.50
+contracts    = 1   (fixed while equity < $500)
+cost_check   = contracts × premium × 100
+IF cost_check > max_deploy → NO TRADE
+stop_price   = premium × 0.50
+target_price = premium × 1.75
+max_risk     = contracts × premium × 100 × 0.50
 ```
 
 ### Growth Roadmap (Robinhood LIVE)
 | Equity | Strategy |
 |---|---|
-| $200 (now) | TQQQ/SQQQ stock scalps |
-| $300 | Same + UVXY calls on vol events |
-| $500 | QQQ 0DTE options (cheapest strikes) |
-| $1,000 | SPY/QQQ 0DTE scalps |
-| $2,000+ | Full scalp framework |
+| $100 (now) | Cheap-options screen, 1 contract, 50% max deploy |
+| $250 | Same screen, up to 2 contracts per trade |
+| $500 | Premium band widens to $0.15–$2.00; price band to $15–$300 |
+| $1,000+ | Converge onto the shared tiered risk schedule + conviction-multiplier sizing |
 
 ---
 
@@ -132,10 +131,10 @@ MID (~$25k, PAPER) — [SYMBOL or PASS]
 BASIC (~$2.8k, PAPER) — [SYMBOL or PASS]
   [Proposal or "No suitable setup at current conviction"]
 
-LIVE — Robinhood Agentic (····3480, ~$200, REAL MONEY) — [TQQQ/SQQQ/UVXY or PASS]
-  Max risk: $80 (40% of ~$200) | Max deploy: $160 (80%)
-  Entry: $X | Stop: −1% at $X | Target: +2% at $X (watched, not resting)
-  Shares: N | Hold: max 90 min | Window: 9:45–1:30 PM GMT-4
+LIVE — Robinhood Agentic (····3480, ~$100, REAL MONEY) — [SYMBOL or PASS]
+  Max risk: ~$25 (via −50% premium stop) | Max deploy: $50 (50% of ~$100)
+  Entry: $X premium | Stop: −50% at $X | Target: +75% at $X (watched, not resting)
+  Contracts: 1 | Hold: exit by 3 DTE | Window: 9:45 AM–3:45 PM ET
   [Requires your confirmation code before placement]
 
 ═══════════════════════════════════════════════════
@@ -185,10 +184,10 @@ LIVE ticket: reply with your confirmation code to place
 1. **Alpaca paper-only** — `ALPACA_BASE_URL` must be the paper endpoint.
 2. **Robinhood LIVE = Agentic account (····3480) ONLY** — never route any order to ····9959.
 3. **Per-account risk caps are independent** — each account's own equity tier applies separately.
-4. **Platform-differentiated VIX rules:** Alpaca PAPER = VIX gate active (scalp only when VIX > 20). Robinhood LIVE = VIX gate removed (scalp regardless of VIX).
-5. **Platform-differentiated risk:** Alpaca Advanced = 2%, Mid = 3%, Basic = 15%. Robinhood LIVE = 40% (max deploy 80%), 1 concurrent position max.
-6. **Robinhood LIVE instruments:** TQQQ, SQQQ, UVXY stocks until equity reaches $500. No options until $500+.
+4. **Platform-differentiated VIX rules:** Alpaca PAPER = VIX gate active (scalp only when VIX > 20). Robinhood LIVE's cheap-options screen doesn't use a VIX gate — it's a DTE/delta/premium screen, not a scalp framework.
+5. **Platform-differentiated risk:** Alpaca Advanced = 2%, Mid = 3%, Basic = 15%. Robinhood LIVE = ~25% of equity max loss via a −50%-of-premium stop, 50% max deploy, 1 concurrent position max.
+6. **Robinhood LIVE instruments:** cheap options ($0.15–$1.00 premium) on liquid $15–$150 underlyings, screened dynamically each session — see LIVE_ACCOUNT_LEDGER.md. No fixed watchlist.
 7. **Confirmation required on Robinhood LIVE** — user-typed per-trade code, no exceptions. Alpaca PAPER = session-scan blanket approval.
 8. **Every Robinhood entry:** placed alone → stop placed separately immediately after fill → if stop fails, close at market. TP is watched, never a broker order.
-9. **0DTE cutoff 2:00 PM EDT** — all four accounts. **Robinhood LIVE additionally blocks entries 9:30–9:45 AM ET** and 1:30 PM GMT-4 (leveraged ETF decay).
+9. **0DTE cutoff 2:00 PM EDT** — Alpaca PAPER accounts. **Robinhood LIVE additionally blocks entries 9:30–9:45 AM ET** and holds are capped by a hard 3-DTE exit, not an intraday cutoff.
 10. **Update the correct ledger** after every fill — never cross-log.
