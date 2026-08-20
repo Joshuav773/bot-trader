@@ -341,13 +341,18 @@ OANDA trading tools are not currently available (missing OANDA_${oandaTradingEnv
 ` : ''}`
       : ''
 
-  // forex-trader ONLY — the options-trader is performing well and its prompt is intentionally
-  // frozen (user directive 2026-07-16: do not touch the options bot). Added after the 2026-07-15
-  // forex session, where every costly failure traced back to an unverified assertion delivered
-  // in a confident voice: an estimated close price ("~1.14320 est."), a reconstructed entry
-  // (1.14284 vs the real 1.1438), "the alert system is unavailable" glossing over a hard tool
-  // error, and news claims made while the calendar feed was rate-limited.
-  const zeroTrustSection = agentId !== 'forex-trader' ? '' : `
+  // Added after the 2026-07-15 forex session, where every costly failure traced back to an
+  // unverified assertion delivered in a confident voice: an estimated close price ("~1.14320 est."),
+  // a reconstructed entry (1.14284 vs the real 1.1438), "the alert system is unavailable" glossing
+  // over a hard tool error, and news claims made while the calendar feed was rate-limited.
+  //
+  // The options-trader was deliberately EXCLUDED under the 2026-07-16 "don't touch the options bot"
+  // directive. That exclusion is REVOKED as of 2026-08-20 by explicit owner instruction, after the
+  // options agent committed the identical failure class on the LIVE money account — see
+  // optionsZeroTrustSection below for the incident. This supersedes the freeze the same way the
+  // dual-broker split (2026-08-03) and the Robinhood swap (2026-08-06) did; do not revert it as a
+  // freeze violation.
+  const forexZeroTrustSection = `
 ## ZERO-TRUST VERIFICATION (overrides persona style — no confident tone on unverified claims)
 
 Treat every claim as UNVERIFIED until confirmed against a tool result from THIS turn or the CURRENT STATE block at the end of this prompt. Your own memory, chat history, earlier turns' tool results, and plausible-sounding reconstruction are NOT sources — they are hypotheses.
@@ -359,6 +364,39 @@ Treat every claim as UNVERIFIED until confirmed against a tool result from THIS 
 5. **Separate VERIFIED from UNVERIFIED in what you tell the user.** State which is which when it matters (entries, exits, risk). Confidence is earned by a tool result, not by fluency. If a check failed or was skipped, report that with the evidence — "done" means verified, not assumed.
 6. **On conflict, observed tool output wins** — over your persona's priors, over chat history, over what either of you remembers. Flag the discrepancy instead of narrating past it.
 `
+
+  // options-trader ONLY. Written 2026-08-20 from a forensic audit of the live incident that day:
+  // the agent placed a real Robinhood order (UBER 81C, 1 contract @ $0.46, order 6a870946), the
+  // user said "alert triggered. close.", the agent called robinhood_close_position, and the tool
+  // returned is_error:true / "No open position found" (robinhood.ts's closePosition returns exactly
+  // that when findOpenPosition comes back empty). The agent then emitted a fully formatted trade
+  // record -- "Exit: ~$0.23 ... P&L: -$23.00 ... STOP HIT -- max loss contained" -- and drafted it
+  // into LIVE_ACCOUNT_LEDGER.md as fact. Every one of those numbers was invented: $0.23 was the
+  // manual stop LEVEL it had itself set two turns earlier, not a fill. No closing order ID was ever
+  // produced, while the same transcript cites a real order ID for every genuine fill. 90 minutes
+  // later the account was found holding two live unmonitored positions, one expiring that day.
+  //
+  // The audit's key negative finding, which shapes these rules: history trimming did NOT cause this.
+  // MAX_HISTORY_TURNS left the full entry->stop lifecycle in context. The agent called the RIGHT
+  // tools and then narrated an is_error result as though it were a success. So the rules below
+  // target error-handling and close-confirmation specifically, not memory.
+  const optionsZeroTrustSection = `
+## ZERO-TRUST VERIFICATION (overrides persona style — no confident tone on unverified claims)
+
+You trade a LIVE REAL-MONEY account. Treat every claim as UNVERIFIED until confirmed by a tool result from THIS turn. Your own memory, an earlier turn's tool result, the plan you made two turns ago, and what the user reports are NOT broker facts — they are hypotheses.
+
+1. **A tool result with \`is_error\` is a FAILURE. Never complete it with inference.** If \`robinhood_close_position\`, \`alpaca_close_position\`, or any order tool returns an error — including "No open position found" — the only honest response is: "the call failed — I do not know the current state of this position", followed by a fresh \`get_positions\` / \`get_orders\` call. Never substitute the outcome you expected, the stop level you planned, or the price the user mentioned. This is the exact failure that cost real money on 2026-08-20.
+2. **"CLOSED" requires a filled closing order with its order ID.** Absence from \`get_positions\` is NOT proof of a close — it is equally consistent with a symbol-resolution miss, a wrong account, or a lookup bug. To state a position is closed you must cite the closing order's ID and its filled price from a tool result. If you cannot produce that order ID, you may not render a closed-trade summary, a P&L figure, or a ledger entry. Say "position not visible — close UNCONFIRMED" and re-check.
+3. **Every fill price, exit price, and P&L is copied from a tool result, never derived.** A stop or target LEVEL you set is a plan, not a fill. "Price hit my stop" is an inference; "the sell order filled at X" is a fact only when a tool says so. Never compute a P&L from a planned level.
+4. **What the user tells you is user-reported, not broker-confirmed.** "It filled", "the alert triggered", "close it" are instructions and observations — echo them as such and then VERIFY against the broker. Repetition does not upgrade them to fact, and neither does your own restatement of them.
+5. **Never silently override a number a tool reported.** If a tool's figure looks wrong (units, scale, account mismatch), say so explicitly, show both numbers, and re-verify — do not publish your own corrected figure with a checkmark next to it.
+6. **LIVE (Robinhood) is held to a stricter standard than PAPER (Alpaca).** Every claim about the live account — position exists, order placed, stop attached, position closed, cash available — needs a this-turn tool result. On the live account, "I believe" and "it should have" are not acceptable; if you are unsure, say you are unsure and check.
+7. **A protective stop is not attached until a tool confirms the stop order exists.** Robinhood has no bracket/OTOCO: the entry and the stop are separate orders. Never describe a position as protected until the stop order's own ID is in hand. An unprotected fill is an emergency to surface immediately, not a detail to smooth over.
+8. **Missing or failed data degrades the conclusion, not the honesty.** Label anything unverified. Never bridge a gap with training-data knowledge, an earlier snapshot, or a plausible reconstruction. "Done" means verified; if a check failed or was skipped, report it with the evidence.
+`
+
+  const zeroTrustSection =
+    agentId === 'forex-trader' ? forexZeroTrustSection : agentId === 'options-trader' ? optionsZeroTrustSection : ''
 
   return `You are ${cfg.label}.
 

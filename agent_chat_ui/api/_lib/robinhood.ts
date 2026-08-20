@@ -2163,16 +2163,37 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
     // successor to Tradier's reject-without-both-exits rule, adapted for a broker where the
     // entry cannot be undone after the fact.
     try {
-      await submitBrokerOrder(
+      const closeResult = await submitBrokerOrder(
         { symbol, isOption, quantity: qty, side: exitSide, orderType: 'market', optionId, chainSymbol, underlyingType, positionEffect: 'close' },
         accountId,
         randomUUID(),
       )
+      // CONFIRM THE CLOSE ACTUALLY FILLED (2026-08-20). This previously returned "the position was
+      // immediately closed at market" the moment submitBrokerOrder resolved -- i.e. on the broker
+      // ACCEPTING the order, not on it EXECUTING it. The entry path above has always confirmed via
+      // pollUntilFilled; this emergency path never did, so an accepted-then-rejected or still-pending
+      // market close was handed to the model as a completed close, which it then relays to the owner
+      // as fact about a REAL MONEY position. Found by a ground-truth broker audit after the
+      // 2026-08-20 live incident: a UBER 81C position was reported closed and "contained" at the
+      // -50% stop but actually ran to -76% before a human closed it manually in the app, and no
+      // stop_market order was ever visible anywhere in that account's 74-order history.
+      const closeFill = await pollUntilFilled(closeResult.orderId, isOption, accountId)
+      if (closeFill.filled) {
+        return respond(
+          `STOP PLACEMENT FAILED after ${STOP_PLACEMENT_RETRIES} attempts (${lastStopError}). Entry ${entryResult.orderId} ` +
+            `FILLED ${directionLabel} ${qty}x ${symbol} with NO protective stop, so the position was immediately closed ` +
+            `at market (close order ${closeResult.orderId}, CONFIRMED filled` +
+            `${closeFill.fillPrice !== undefined ? ` at ~$${closeFill.fillPrice}` : ''}). This trade did not execute as ` +
+            'intended -- check the fill and close prices.',
+          true,
+        )
+      }
       return respond(
-        `STOP PLACEMENT FAILED after ${STOP_PLACEMENT_RETRIES} attempts (${lastStopError}). Entry ${entryResult.orderId} ` +
-          `FILLED ${directionLabel} ${qty}x ${symbol} with NO protective stop, so the position was immediately closed ` +
-          'at market instead of being left naked. This trade did not execute as intended -- check the fill and close ' +
-          'prices.',
+        `MANUAL INTERVENTION REQUIRED. Entry ${entryResult.orderId} FILLED ${directionLabel} ${qty}x ${symbol} with NO ` +
+          `stop (${STOP_PLACEMENT_RETRIES} attempts failed, last error: ${lastStopError}). An emergency market close was ` +
+          `submitted (order ${closeResult.orderId}) but is NOT CONFIRMED FILLED -- last observed status "${closeFill.status}". ` +
+          'DO NOT report this position as closed. Open the Robinhood app right now, verify whether it is still open, and ' +
+          'close it manually if so.',
         true,
       )
     } catch (closeErr) {
