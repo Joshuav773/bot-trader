@@ -6,7 +6,7 @@ import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, ty
 import { checkZoneChopDecay, checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, structureDirection, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
-import { findBosSetup, type BosSetup } from './bos.js'
+import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, type BosSetup } from './bos.js'
 import { findXabcdPatterns, type HarmonicPattern } from './harmonics.js'
 import { formatConviction, gradeSetup, type ConvictionGrade } from './conviction.js'
 import { checkMomentumContradiction } from './indicators.js'
@@ -247,7 +247,10 @@ export function scanPairFromCandles(
   // Intraday (H1) BOS first-entry detection — same function as the H4 case above, fed H1 candles
   // instead. Independent of the H4 bosSetup: both can fire simultaneously on different structure.
   const closedH1 = h1.filter((c) => c.complete !== false)
-  const bosIntraday = findBosSetup(pair, closedH1.slice(-150))
+  // INTRADAY_ATR_STOP_FLOOR: intraday-only, see bos.ts's stop-derivation note. Must stay in sync
+  // with validate-bos-intraday.ts, which re-detects server-side and would reject every ticket this
+  // produces if the two used different floors.
+  const bosIntraday = findBosSetup(pair, closedH1.slice(-150), { atrStopFloorMult: INTRADAY_ATR_STOP_FLOOR })
   if (bosIntraday) {
     base.bosSetupIntraday = bosIntraday
     base.reasons.push(

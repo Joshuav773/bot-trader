@@ -243,6 +243,63 @@ describe('detectBos -- downtrend break (-> LONG), mirror', () => {
   })
 })
 
+// ATR STOP FLOOR (2026-08-20) -- opt-in, intraday-only. The critical invariant is that omitting
+// opts reproduces the pre-change stop byte-for-byte, since every H4 caller omits it and the
+// measurement found the floor makes H4 WORSE (baseline +0.054R -> -0.007R at 2.0x).
+describe('findFirstEntryAfterBos -- ATR stop floor', () => {
+  it('leaves the stop byte-identical when no options are passed (H4 path must not change)', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    const withoutOpts = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
+    const withEmptyOpts = findFirstEntryAfterBos(candles, bos, 'EUR_USD', {}) as BosSetup
+    const withZero = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 0 }) as BosSetup
+    expect(withEmptyOpts.stop).toBe(withoutOpts.stop)
+    expect(withZero.stop).toBe(withoutOpts.stop)
+    // and the structural stop is still exactly swing + buffer
+    expect(withoutOpts.stop).toBeCloseTo(1.1252, 6)
+  })
+
+  it('widens the stop to the ATR floor when the structural stop is tighter, leaving entry and targets untouched', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    const base = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
+    // A deliberately large multiple guarantees the floor binds on this fixture regardless of its
+    // exact ATR, which is what we want to assert -- the mechanism, not a magic number.
+    const floored = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 50 }) as BosSetup
+    expect(Math.abs(floored.stop - floored.entry)).toBeGreaterThan(Math.abs(base.stop - base.entry))
+    expect(floored.stop).toBeGreaterThan(base.stop) // SHORT: stop sits above entry, floor pushes it further up
+    expect(floored.entry).toBe(base.entry)
+    expect(floored.targets).toEqual(base.targets)
+  })
+
+  it('does NOT tighten a stop that is already wider than the floor', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    const base = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
+    const tinyFloor = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 0.001 }) as BosSetup
+    expect(tinyFloor.stop).toBe(base.stop)
+  })
+
+  it('applies the floor on the LONG side in the opposite direction', () => {
+    const candles = downtrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    const base = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
+    expect(base.direction).toBe('LONG')
+    const floored = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 50 }) as BosSetup
+    expect(floored.stop).toBeLessThan(base.stop) // LONG: stop below entry, floor pushes it further down
+    expect(Math.abs(floored.stop - floored.entry)).toBeGreaterThan(Math.abs(base.stop - base.entry))
+    expect(floored.entry).toBe(base.entry)
+  })
+
+  it('findBosSetup threads the option through to the entry derivation', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const base = findBosSetup('EUR_USD', candles) as BosSetup
+    const floored = findBosSetup('EUR_USD', candles, { atrStopFloorMult: 50 }) as BosSetup
+    expect(floored.stop).not.toBe(base.stop)
+    expect(floored.entry).toBe(base.entry)
+  })
+})
+
 describe('findFirstEntryAfterBos -- SHORT (first Lower High after BOS)', () => {
   it('computes entry/stop/targets from the first confirmed swing high after the break', () => {
     const candles = uptrendBosAndEntryCandles()
