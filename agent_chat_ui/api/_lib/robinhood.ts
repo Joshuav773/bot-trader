@@ -2106,15 +2106,33 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
         true,
       )
     }
-    // Not filled, but not dead either -- there is no naked exposure to protect yet. This
-    // integration does not run a background worker to attach a stop automatically if the order
-    // fills after this call returns, which is a real, disclosed limitation (unlike Tradier's
-    // atomic OTOCO, nothing here watches an order across requests).
+    // Not filled within the poll window, but NOT dead -- the order is still live at the broker and
+    // can fill at any moment, with no stop attached and nothing watching it across requests.
+    //
+    // 2026-08-20: this previously returned is_error:false with the reassuring line "No protective
+    // stop is needed until it fills", which was wrong in the way that matters. A resting entry that
+    // may fill unattended IS pending naked exposure, not a non-event, and a success-flavoured result
+    // let the model treat the call as done and move on. Ground-truth audit of the 2026-08-20 UBER
+    // 81C incident found exactly this shape: a $0.46 limit entry, ZERO stop_market orders anywhere
+    // in that account's 74-order history, and no emergency close either -- because the function
+    // returned here, before the stop-placement block below was ever reached. The order filled at
+    // 14:03:55Z, ran unprotected, and was closed by hand at -76% (vs the strategy's -50% cap).
+    //
+    // The burden this hands back ("attach a stop by hand if it fills later") was never discharged
+    // in that incident and cannot be relied on, so the result is now an ERROR: the model must
+    // surface it, must not report the trade as placed-and-protected, and must resolve it before
+    // moving on. Cancelling the resting order here instead would be stronger still -- no fill means
+    // no exposure -- but that races an in-flight fill and needs its own design pass; flagged rather
+    // than done silently.
     return respond(
-      `Entry order ${entryResult.orderId} submitted, still "${fillResult.status}" after ${FILL_POLL_ATTEMPTS} checks -- ` +
-        'not yet filled. No protective stop is needed until it fills. Re-check with robinhood_get_orders and attach ' +
-        `a stop by hand if it fills later. Take-profit target $${takeProfitPrice} is informational only.${reviewNote}`,
-      false,
+      `UNPROTECTED EXPOSURE RISK -- entry order ${entryResult.orderId} was submitted and is STILL LIVE at the broker ` +
+        `("${fillResult.status}" after ${FILL_POLL_ATTEMPTS} checks). It was NOT filled within the poll window, so NO ` +
+        'protective stop was placed, and nothing watches this order across requests -- if it fills after this call ' +
+        'returns you will hold a real position with no stop. Do NOT report this as a completed or protected trade. ' +
+        `Resolve it NOW: either cancel it (robinhood_cancel_order ${entryResult.orderId}) or re-check ` +
+        'robinhood_get_orders and, if it filled, attach a stop immediately (or close the position). Take-profit ' +
+        `target $${takeProfitPrice} is informational only.${reviewNote}`,
+      true,
     )
   }
 

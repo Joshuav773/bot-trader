@@ -1113,6 +1113,48 @@ describe('robinhood', () => {
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
+    // 2026-08-20 incident: a $0.46 limit entry that did not fill inside the poll window returned
+    // is_error:false with "No protective stop is needed until it fills", so the model treated the
+    // call as done. The order filled moments later with NO stop (verified: zero stop_market orders
+    // in that account's entire 74-order history) and ran to -76% against a -50% cap. A resting
+    // entry that can fill unattended is PENDING NAKED EXPOSURE, so this path must be an error.
+    it('⭐ CRITICAL: an entry still live but unfilled after the poll window returns is_error: true and never claims protection', async () => {
+      // This suite's beforeEach installs fake timers. Every other placeOrder test mocks an
+      // immediately-filled order, so pollUntilFilled returns on its FIRST attempt and never reaches
+      // `await sleep(...)`. This test is the first to exercise the PENDING path, which does sleep --
+      // and under fake timers that promise never resolves, hanging the test regardless of timeout.
+      // Real timers here; the suite's afterEach restores fake ones.
+      vi.useRealTimers()
+      const fetchMock = mockRobinhoodFetch({
+        equity: 10000,
+        // Order exists but stays pending -- not filled, not terminal.
+        equityOrders: [{ id: 'order-pending', status: 'pending' }],
+        onPlaceOrder: () => ({ id: 'order-pending', status: 'pending' }),
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { result } = await placeLive(baseOrder)
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/UNPROTECTED EXPOSURE RISK/)
+      expect(result.content).toMatch(/STILL LIVE at the broker/)
+      // Must tell the model to resolve it rather than implying the work is covered.
+      expect(result.content).toMatch(/Do NOT report this as a completed or protected trade/)
+      expect(result.content).toMatch(/robinhood_cancel_order/)
+      // The old reassurance must not come back.
+      expect(result.content).not.toMatch(/No protective stop is needed/)
+
+      // No stop was placed (correctly -- there is no confirmed fill to protect), and critically no
+      // emergency close either, since that branch is downstream of a confirmed fill.
+      const types = orderPlacementCalls(fetchMock).map(orderTypeOf)
+      expect(types.filter((t) => t === 'stop_market')).toHaveLength(0)
+      expect(types.filter((t) => t === 'market')).toHaveLength(0)
+      // Explicit timeout: unlike every other placeOrder test here (which mocks an immediately
+      // filled order and returns on the first poll), this one deliberately exercises the pending
+      // path, so it sits through all FILL_POLL_ATTEMPTS x FILL_POLL_DELAY_MS of real sleeping on
+      // top of the two-step live-confirm flow -- comfortably past vitest's 5s default.
+    }, 20000)
+
     it('⭐ CRITICAL: stop placement failure after a filled entry triggers the close-at-market fallback and returns is_error: true', async () => {
       const fetchMock = mockRobinhoodFetch({
         equity: 10000,
