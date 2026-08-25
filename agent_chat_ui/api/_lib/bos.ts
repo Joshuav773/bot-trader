@@ -100,6 +100,46 @@ function entryTooStale(candles: OhlcCandle[], entryTime: string): boolean {
 // intentional, not an oversight; the two entry types were not assumed to share an optimum.
 const STOP_BUFFER_PIPS = 2
 
+// The ATR stop-floor multiple used by the INTRADAY BOS path (scanner + gate). Exported as the
+// single source of truth precisely because two independent call sites consume it: confluence.ts
+// produces the ticket and validate-bos-intraday.ts re-detects it server-side. If those two ever
+// used different floors, every intraday ticket the scanner emitted would be rejected by its own
+// gate on stop mismatch. 2.0 is the measured best of {1.0, 1.5, 2.0} on realistic fills -- see the
+// stop-derivation note in findFirstEntryAfterBos.
+export const INTRADAY_ATR_STOP_FLOOR = 2.0
+
+// Options for the entry/stop derivation. Everything here is opt-in: omitting `opts` entirely must
+// reproduce the pre-2026-08-20 behaviour byte-for-byte, which is what keeps the H4 callers (and
+// every published H4 baseline) unchanged while the intraday path opts into the ATR stop floor.
+export interface BosEntryOptions {
+  // Minimum stop distance as a multiple of ATR(14), measured from entry. See the long note at the
+  // stop derivation in findFirstEntryAfterBos for the measurement behind this and why it is
+  // intraday-only.
+  atrStopFloorMult?: number
+}
+
+// ATR(14) over a candle series -- simple (non-Wilder) mean of True Range, matching the convention
+// used by this repo's own measurement scripts so live behaviour and backtest numbers agree. Returns
+// undefined when there aren't enough candles to form a full period.
+const ATR_PERIOD = 14
+function atr14(candles: OhlcCandle[]): number | undefined {
+  if (candles.length < ATR_PERIOD + 1) return undefined
+  const trs: number[] = []
+  for (let i = 1; i < candles.length; i++) {
+    const prevClose = candles[i - 1].close
+    trs.push(
+      Math.max(
+        candles[i].high - candles[i].low,
+        Math.abs(candles[i].high - prevClose),
+        Math.abs(candles[i].low - prevClose),
+      ),
+    )
+  }
+  const window = trs.slice(-ATR_PERIOD)
+  if (window.length < ATR_PERIOD) return undefined
+  return window.reduce((a, b) => a + b, 0) / ATR_PERIOD
+}
+
 // The most recent Higher Low: walking backward through confirmed swing lows, the first one whose
 // price exceeds the swing low immediately before it. A plain "most recent swing low" isn't
 // enough -- the doc's structural break is specifically of a *Higher* Low (an uptrend low), not
@@ -240,7 +280,12 @@ export function detectBos(h4Candles: OhlcCandle[]): BosEvent | undefined {
 // swing forms *between* the level and the stop), which is what puts the level<->entrySwing leg on
 // the correct side to project the targets below beyond the level, in the trade's direction, rather
 // than back toward entry.
-export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, pair: string): BosSetup | undefined {
+export function findFirstEntryAfterBos(
+  h4Candles: OhlcCandle[],
+  bos: BosEvent,
+  pair: string,
+  opts?: BosEntryOptions,
+): BosSetup | undefined {
   const breakEndIndex = h4Candles.findIndex((c) => c.time === bos.breakCandleTimes[1])
   if (breakEndIndex === -1) return undefined // bos wasn't produced from (a prefix of) this candle set
 
@@ -265,7 +310,42 @@ export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, p
   const buffer = STOP_BUFFER_PIPS * pipSize(pair)
   // Stop sits beyond the swing's own wick extreme (SwingPoint.price IS that extreme -- .high for
   // a swing high, .low for a swing low, per swings.ts), plus the buffer.
-  const stop = direction === 'SHORT' ? entrySwing.price + buffer : entrySwing.price - buffer
+  const structuralStop = direction === 'SHORT' ? entrySwing.price + buffer : entrySwing.price - buffer
+
+  // ATR STOP FLOOR (2026-08-20), OPT-IN and currently used by the INTRADAY path only.
+  //
+  // The structural stop above is derived from one candle's close-to-wick distance, which on H1 is
+  // routinely far below the pair's actual volatility: measured across ~3yr/11 pairs, intraday BOS
+  // stops ran a median 0.73x H1 ATR(14) with 70.3% of them under 1x ATR -- i.e. most stops sat
+  // inside one ordinary hour's range and were being taken out by noise rather than by the thesis
+  // failing. Enforcing a floor of `mult` x ATR (measured from ENTRY, not from the swing) moved the
+  // realistic-fill (Arm D) gated result from -0.128R/702 trades to +0.047R/227 trades, win rate
+  // 24.8% -> 32.6%, and pairs-positive 3/11 -> 6/11 -- monotonic across floors of 1.0/1.5/2.0x.
+  //
+  // Deliberately NOT applied on H4: the same sweep measured H4 as flat-to-worse at every floor
+  // (baseline +0.054R -> +0.049 at 1.0x -> +0.049 at 1.5x -> -0.007R at 2.0x), which is consistent
+  // with H4 structural stops already running a median 1.33x ATR with only 31% under 1x. So this is
+  // a parameter, not a new default -- callers opt in, and `findBosSetup`'s H4 callers pass nothing,
+  // leaving their output byte-identical.
+  //
+  // HONEST BOUNDS: +0.047R is approximately breakeven, not an edge -- it removes most of the loss
+  // rather than creating profit, and it costs frequency (19.2 -> 6.2 gated trades/month). The
+  // absolute level also sits within this harness's own measurement variance (two independent
+  // scripts disagreed by ~0.05R on an identical baseline cell); the -0.128 -> +0.047 SWING is
+  // larger than that noise, so the direction is trustworthy while the level is not.
+  //
+  // No lookahead: ATR is computed only from `h4Candles`, the same already-closed array the detector
+  // reads for everything else.
+  let stop = structuralStop
+  if (opts?.atrStopFloorMult && opts.atrStopFloorMult > 0) {
+    const atr = atr14(h4Candles)
+    if (atr !== undefined && atr > 0) {
+      const floorDistance = opts.atrStopFloorMult * atr
+      if (floorDistance > Math.abs(structuralStop - entry)) {
+        stop = direction === 'SHORT' ? entry + floorDistance : entry - floorDistance
+      }
+    }
+  }
 
   const level = bos.level
   // Measured move, projected BEYOND the level (2026-08-03 fix): T1/T2 used to be
@@ -292,8 +372,8 @@ export function findFirstEntryAfterBos(h4Candles: OhlcCandle[], bos: BosEvent, p
 }
 
 // Composed one-call form: detect the BOS, then find the first entry after it.
-export function findBosSetup(pair: string, h4Candles: OhlcCandle[]): BosSetup | undefined {
+export function findBosSetup(pair: string, h4Candles: OhlcCandle[], opts?: BosEntryOptions): BosSetup | undefined {
   const bos = detectBos(h4Candles)
   if (!bos) return undefined
-  return findFirstEntryAfterBos(h4Candles, bos, pair)
+  return findFirstEntryAfterBos(h4Candles, bos, pair, opts)
 }

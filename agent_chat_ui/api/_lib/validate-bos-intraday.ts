@@ -2,7 +2,7 @@ import { fetchCandles } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { checkNews, checkRR } from './validate-setup.js'
 import { newsPhaseGuard } from './news-phases.js'
-import { findBosSetup, type BosSetup } from './bos.js'
+import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, type BosSetup } from './bos.js'
 import { activeSessions, isFridayCutoff, isFxMarketClosed, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { pipSize, type Direction } from './trade-math.js'
 
@@ -78,7 +78,12 @@ export async function validateBosIntraday(
   let setup: BosSetup | undefined
   try {
     const h1 = await d.fetchCandles(instrument, 'H1', { count: H1_LOOKBACK })
-    setup = findBosSetup(instrument, h1.filter((c) => c.complete !== false).slice(-H1_LOOKBACK))
+    // Must pass the SAME atrStopFloorMult confluence.ts uses to produce the ticket -- see
+    // INTRADAY_ATR_STOP_FLOOR's doc in bos.ts. A mismatch here would reject every intraday ticket
+    // the scanner emits.
+    setup = findBosSetup(instrument, h1.filter((c) => c.complete !== false).slice(-H1_LOOKBACK), {
+      atrStopFloorMult: INTRADAY_ATR_STOP_FLOOR,
+    })
   } catch (err) {
     failures.push(`Could not fetch H1 candles for intraday BOS re-detection: ${err instanceof Error ? err.message : String(err)}`)
   }

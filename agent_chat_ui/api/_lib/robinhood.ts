@@ -2283,15 +2283,33 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
         true,
       )
     }
-    // Not filled, but not dead either -- there is no naked exposure to protect yet. This
-    // integration does not run a background worker to attach a stop automatically if the order
-    // fills after this call returns, which is a real, disclosed limitation (unlike Tradier's
-    // atomic OTOCO, nothing here watches an order across requests).
+    // Not filled within the poll window, but NOT dead -- the order is still live at the broker and
+    // can fill at any moment, with no stop attached and nothing watching it across requests.
+    //
+    // 2026-08-20: this previously returned is_error:false with the reassuring line "No protective
+    // stop is needed until it fills", which was wrong in the way that matters. A resting entry that
+    // may fill unattended IS pending naked exposure, not a non-event, and a success-flavoured result
+    // let the model treat the call as done and move on. Ground-truth audit of the 2026-08-20 UBER
+    // 81C incident found exactly this shape: a $0.46 limit entry, ZERO stop_market orders anywhere
+    // in that account's 74-order history, and no emergency close either -- because the function
+    // returned here, before the stop-placement block below was ever reached. The order filled at
+    // 14:03:55Z, ran unprotected, and was closed by hand at -76% (vs the strategy's -50% cap).
+    //
+    // The burden this hands back ("attach a stop by hand if it fills later") was never discharged
+    // in that incident and cannot be relied on, so the result is now an ERROR: the model must
+    // surface it, must not report the trade as placed-and-protected, and must resolve it before
+    // moving on. Cancelling the resting order here instead would be stronger still -- no fill means
+    // no exposure -- but that races an in-flight fill and needs its own design pass; flagged rather
+    // than done silently.
     return respond(
-      `Entry order ${entryResult.orderId} submitted, still "${fillResult.status}" after ${FILL_POLL_ATTEMPTS} checks -- ` +
-        'not yet filled. No protective stop is needed until it fills. Re-check with robinhood_get_orders and attach ' +
-        `a stop by hand if it fills later. Take-profit target $${takeProfitPrice} is informational only.${reviewNote}`,
-      false,
+      `UNPROTECTED EXPOSURE RISK -- entry order ${entryResult.orderId} was submitted and is STILL LIVE at the broker ` +
+        `("${fillResult.status}" after ${FILL_POLL_ATTEMPTS} checks). It was NOT filled within the poll window, so NO ` +
+        'protective stop was placed, and nothing watches this order across requests -- if it fills after this call ' +
+        'returns you will hold a real position with no stop. Do NOT report this as a completed or protected trade. ' +
+        `Resolve it NOW: either cancel it (robinhood_cancel_order ${entryResult.orderId}) or re-check ` +
+        'robinhood_get_orders and, if it filled, attach a stop immediately (or close the position). Take-profit ' +
+        `target $${takeProfitPrice} is informational only.${reviewNote}`,
+      true,
     )
   }
 
@@ -2340,16 +2358,37 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
     // successor to Tradier's reject-without-both-exits rule, adapted for a broker where the
     // entry cannot be undone after the fact.
     try {
-      await submitBrokerOrder(
+      const closeResult = await submitBrokerOrder(
         { symbol, isOption, quantity: qty, side: exitSide, orderType: 'market', optionId, chainSymbol, underlyingType, positionEffect: 'close' },
         accountId,
         randomUUID(),
       )
+      // CONFIRM THE CLOSE ACTUALLY FILLED (2026-08-20). This previously returned "the position was
+      // immediately closed at market" the moment submitBrokerOrder resolved -- i.e. on the broker
+      // ACCEPTING the order, not on it EXECUTING it. The entry path above has always confirmed via
+      // pollUntilFilled; this emergency path never did, so an accepted-then-rejected or still-pending
+      // market close was handed to the model as a completed close, which it then relays to the owner
+      // as fact about a REAL MONEY position. Found by a ground-truth broker audit after the
+      // 2026-08-20 live incident: a UBER 81C position was reported closed and "contained" at the
+      // -50% stop but actually ran to -76% before a human closed it manually in the app, and no
+      // stop_market order was ever visible anywhere in that account's 74-order history.
+      const closeFill = await pollUntilFilled(closeResult.orderId, isOption, accountId)
+      if (closeFill.filled) {
+        return respond(
+          `STOP PLACEMENT FAILED after ${STOP_PLACEMENT_RETRIES} attempts (${lastStopError}). Entry ${entryResult.orderId} ` +
+            `FILLED ${directionLabel} ${qty}x ${symbol} with NO protective stop, so the position was immediately closed ` +
+            `at market (close order ${closeResult.orderId}, CONFIRMED filled` +
+            `${closeFill.fillPrice !== undefined ? ` at ~$${closeFill.fillPrice}` : ''}). This trade did not execute as ` +
+            'intended -- check the fill and close prices.',
+          true,
+        )
+      }
       return respond(
-        `STOP PLACEMENT FAILED after ${STOP_PLACEMENT_RETRIES} attempts (${lastStopError}). Entry ${entryResult.orderId} ` +
-          `FILLED ${directionLabel} ${qty}x ${symbol} with NO protective stop, so the position was immediately closed ` +
-          'at market instead of being left naked. This trade did not execute as intended -- check the fill and close ' +
-          'prices.',
+        `MANUAL INTERVENTION REQUIRED. Entry ${entryResult.orderId} FILLED ${directionLabel} ${qty}x ${symbol} with NO ` +
+          `stop (${STOP_PLACEMENT_RETRIES} attempts failed, last error: ${lastStopError}). An emergency market close was ` +
+          `submitted (order ${closeResult.orderId}) but is NOT CONFIRMED FILLED -- last observed status "${closeFill.status}". ` +
+          'DO NOT report this position as closed. Open the Robinhood app right now, verify whether it is still open, and ' +
+          'close it manually if so.',
         true,
       )
     } catch (closeErr) {
