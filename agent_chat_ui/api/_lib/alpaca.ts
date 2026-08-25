@@ -211,6 +211,28 @@ export const ALPACA_TOOLS: Anthropic.Tool[] = [
     },
   },
   {
+    name: 'alpaca_get_sector_performance',
+    description:
+      'Ranks the 11 SPDR sector ETFs (XLK Technology, XLF Financials, XLE Energy, XLV Health Care, XLY Consumer ' +
+      'Discretionary, XLP Consumer Staples, XLI Industrials, XLB Materials, XLC Communication Services, XLU Utilities, ' +
+      'XLRE Real Estate) by real % price change over a recent lookback window, hottest to coldest. Computed server-side ' +
+      'from actual daily OHLCV bars — never estimate or guess which sector is "hot" or "cold" from memory or training ' +
+      'data, always call this first. Use the ranking to steer candidate sourcing: prefer call candidates from ' +
+      'top-ranked (hot) sectors and put candidates from bottom-ranked (cold) sectors — a soft preference for prioritizing ' +
+      'among names that already clear the rest of a screen, not a hard reject on its own.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        ...ACCOUNT_PARAM,
+        lookback_days: {
+          type: 'number',
+          description: 'Number of trading days to measure % change over. Default 5 (one trading week). Max 30.',
+        },
+      },
+      required: [],
+    },
+  },
+  {
     name: 'alpaca_place_order',
     description:
       'Open a NEW position (long or short). ONLY call this AFTER the user has explicitly approved the trade. ' +
@@ -373,6 +395,13 @@ export async function executeAlpacaTool(
         const data = await alpacaFetch(DATA_BASE, `/v1beta1/options/snapshots/${encodeURIComponent(underlying)}${expQuery}`)
         return { content: prefix(JSON.stringify(data, null, 2)) }
       }
+      case 'alpaca_get_sector_performance': {
+        const rawLookback = Number(input.lookback_days)
+        const lookbackDays = Number.isFinite(rawLookback) ? Math.min(Math.max(Math.trunc(rawLookback), 1), 30) : 5
+        const barsBySymbol = await fetchSectorBars(lookbackDays)
+        const ranked = rankSectorBars(barsBySymbol)
+        return { content: prefix(formatSectorPerformance(ranked, lookbackDays)) }
+      }
       case 'alpaca_place_order': {
         const result = await placeOrder(input, account)
         return { ...result, content: prefix(result.content) }
@@ -394,6 +423,79 @@ export async function executeAlpacaTool(
     const message = err instanceof Error ? err.message : String(err)
     return { content: `${label} Alpaca error: ${message}`, is_error: true }
   }
+}
+
+// ── Sector performance (deterministic — never narrated by the model) ──────
+// Mirrors the codebase-wide convention (trade-math.ts, confluence.ts, option-spreads.ts): the
+// model reads a server-computed ranking, it never estimates "which sector is hot" itself.
+
+export const SECTOR_ETFS: { symbol: string; sector: string }[] = [
+  { symbol: 'XLK', sector: 'Technology' },
+  { symbol: 'XLF', sector: 'Financials' },
+  { symbol: 'XLE', sector: 'Energy' },
+  { symbol: 'XLV', sector: 'Health Care' },
+  { symbol: 'XLY', sector: 'Consumer Discretionary' },
+  { symbol: 'XLP', sector: 'Consumer Staples' },
+  { symbol: 'XLI', sector: 'Industrials' },
+  { symbol: 'XLB', sector: 'Materials' },
+  { symbol: 'XLC', sector: 'Communication Services' },
+  { symbol: 'XLU', sector: 'Utilities' },
+  { symbol: 'XLRE', sector: 'Real Estate' },
+]
+
+interface SectorBar {
+  c: number
+}
+
+export interface SectorRank {
+  symbol: string
+  sector: string
+  pctChange: number | null
+  barsUsed: number
+}
+
+// Pure — takes already-fetched bars, computes % change from the oldest to the newest close per
+// symbol, and sorts hottest to coldest. A symbol with fewer than 2 bars (new listing, data gap,
+// bad response) gets pctChange: null and sorts to the bottom rather than being guessed at.
+export function rankSectorBars(barsBySymbol: Record<string, SectorBar[]>): SectorRank[] {
+  const ranked = SECTOR_ETFS.map(({ symbol, sector }): SectorRank => {
+    const bars = barsBySymbol[symbol] ?? []
+    if (bars.length < 2) return { symbol, sector, pctChange: null, barsUsed: bars.length }
+    const first = bars[0].c
+    const last = bars[bars.length - 1].c
+    if (!(first > 0)) return { symbol, sector, pctChange: null, barsUsed: bars.length }
+    return { symbol, sector, pctChange: ((last - first) / first) * 100, barsUsed: bars.length }
+  })
+  ranked.sort((a, b) => {
+    if (a.pctChange === null && b.pctChange === null) return 0
+    if (a.pctChange === null) return 1
+    if (b.pctChange === null) return -1
+    return b.pctChange - a.pctChange
+  })
+  return ranked
+}
+
+export function formatSectorPerformance(ranked: SectorRank[], lookbackDays: number): string {
+  const lines = ranked.map((r, i) => {
+    const pct = r.pctChange === null ? 'N/A (insufficient bars)' : `${r.pctChange >= 0 ? '+' : ''}${r.pctChange.toFixed(2)}%`
+    return `${i + 1}. ${r.symbol.padEnd(5)} ${r.sector.padEnd(24)} ${pct}`
+  })
+  return (
+    `Sector performance (${lookbackDays}-trading-day % change, hottest to coldest):\n${lines.join('\n')}\n\n` +
+    `Prefer call candidates from sectors near the top, put candidates from sectors near the bottom.`
+  )
+}
+
+// Fetches all 11 sector ETFs in ONE batched request (Alpaca's multi-symbol bars endpoint) rather
+// than 11 round trips. lookbackDays+1 bars requested so a % change can be computed from the close
+// just before the window to the latest close (lookbackDays of actual price movement).
+async function fetchSectorBars(lookbackDays: number): Promise<Record<string, SectorBar[]>> {
+  const symbols = SECTOR_ETFS.map((s) => s.symbol).join(',')
+  const data = (await alpacaFetch(
+    DATA_BASE,
+    `/v2/stocks/bars?symbols=${encodeURIComponent(symbols)}&timeframe=1Day&limit=${lookbackDays + 1}`,
+  )) as { bars?: Record<string, SectorBar[]> }
+  return data.bars ?? {}
 }
 
 // ── Order placement (with safety check) ────────────────────────────────

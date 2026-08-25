@@ -104,13 +104,13 @@ The **Robinhood LIVE** account is separate and single — it has no `account` pa
 
 ---
 
-## 🚦 MODE SELECTION LOGIC — CHECK VIX FIRST, EVERY SESSION
+## 🚦 MODE SELECTION LOGIC — CHECK VIX FIRST, EVERY SESSION (ALPACA PAPER ONLY)
 
-> **The VIX check is the first gate. No trade framework is selected until VIX is confirmed.**
+> **The VIX check is the first gate for the three Alpaca PAPER accounts. No trade framework is selected on those accounts until VIX is confirmed. This does NOT apply to Robinhood LIVE — see ROBINHOOD LIVE SCALP MODE below, which runs Option C and Option D every session regardless of VIX.**
 
 ```
 IF VIX > 35:
-  → STAND DOWN — all trading paused
+  → STAND DOWN — all Alpaca PAPER trading paused
   → Panic regime: spreads blow out, fills unreliable, risk unquantifiable
   → No scalps. No swings. Cash only.
 
@@ -131,13 +131,13 @@ IF VIX ≤ 20:
   → Chart: 15min / 1Hour / 1Day
 ```
 
-**WHY:** Low VIX = compressed intraday ranges. Scalps require volatility to generate enough movement to overcome spread and commissions. Scalping a low-VIX market produces noise trades, not edge. The entire scalp framework is VIX-gated — it does not exist below VIX 20.
+**WHY:** Low VIX = compressed intraday ranges. Scalps require volatility to generate enough movement to overcome spread and commissions. Scalping a low-VIX market produces noise trades, not edge. The Alpaca PAPER scalp framework is VIX-gated — it does not exist below VIX 20 on those three accounts. **Robinhood LIVE's scalp mode (Option D) is deliberately NOT gated this way** — see below.
 
 ---
 
-## ⚡ HIGH VIX SCALP MODE (VIX > 20 ONLY)
+## ⚡ HIGH VIX SCALP MODE (VIX > 20 ONLY — ALPACA PAPER ONLY)
 
-**Activates ONLY when VIX > 20. Never scalp on normal or low VIX.**
+**Activates ONLY when VIX > 20, on the three Alpaca PAPER accounts. Never scalp on normal or low VIX there. This section does not apply to Robinhood LIVE — see ROBINHOOD LIVE SCALP MODE below for that account's (VIX-independent) scalp rules.**
 
 Scalping exploits the elevated intraday range that comes with high volatility. Tight in, tight out — capture the spike, don't overstay.
 
@@ -182,6 +182,22 @@ Conviction multiplier still applies (85–100 = full, 75–84 = 75%, 65–74 = 5
 
 ---
 
+## ⚡ ROBINHOOD LIVE SCALP MODE (Option D, added Aug 20, 2026 — runs every session, NOT VIX-gated)
+
+**Deliberately independent of the VIX check above.** Option C (swing) and Option D (scalp) both run every session on Robinhood LIVE; which one a given candidate falls under is decided by whether a real M5 trigger is firing on it, not by VIX or any other macro precondition. This was a direct correction the same day it shipped — an earlier version of this rule tied Option D to VIX > 20, mirroring Alpaca's gate; that's gone.
+
+- Screen: same underlying/liquidity filters as Option C ($15–$150 underlying price, $0.15–$1.00 premium, liquidity floor volume ≥100/OI ≥500), narrowed to **0–3 DTE / delta 0.30–0.50**.
+- Entry signal: M15 chart for context (level, trend), M5 chart for the trigger — the same signals listed under Scalp Trigger Signals above (level break + volume, VWAP reclaim/rejection, ORB, flag break). If the M5 signal contradicts the M15 context, treat it as a fade candidate, not a scalp entry.
+- Enter via **limit order** — never market on options, same as every account.
+- **Real broker stop-market order placed immediately after fill** — not a manual alert. Unlike Basic's workaround above, Robinhood LIVE always places a genuine stop even without bracket support, because Robinhood accepts single-leg stop orders on their own.
+- **Take profit is watched, never a resting order** — same as Option C and every other Robinhood position.
+- **Stop −30% / target +45% of premium** (tighter than Option C's −50%/+75% — a scalp cuts losses and takes profit faster than a multi-day swing).
+- **Entry window 9:45 AM–2:00 PM ET** (tighter than Option C's 3:45 PM cutoff). Exit if the thesis hasn't played out within 30 minutes; 2-hour hard cap regardless of P&L.
+- **Still requires a user-typed confirmation code before entry, no exceptions.** PATH B, CONFIRMATION FLOW, is unconditional on this account.
+- Full detail: `LIVE_ACCOUNT_LEDGER.md`.
+
+---
+
 ## 🚨 RISK MANAGEMENT (HARD RULES)
 
 ### **Tiered Risk Schedule**
@@ -220,12 +236,12 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 - **65–74**: 50% of tier risk
 - **<65**: NO TRADE
 
-**Robinhood LIVE override:** the tiered %-of-equity formula above governs Alpaca PAPER. Robinhood LIVE uses its own fixed, premium-based sizing formula instead (1 contract, 50% max deploy, −50%/+75% premium stop/target) — see the Sizing Formula in `LIVE_ACCOUNT_LEDGER.md`. It converges back onto the shared tiered schedule once Robinhood equity clears $1,000 (see that file's Growth Roadmap).
+**Robinhood LIVE override:** the tiered %-of-equity formula above governs Alpaca PAPER. Robinhood LIVE uses its own fixed, premium-based sizing formula instead (1 contract, 50% max deploy) — the stop/target percentages depend on which strategy a candidate qualifies under: **−50%/+75% of premium for Option C** (swing) or **−30%/+45% of premium for Option D** (scalp, added Aug 20, 2026). Both run every session; selection is per-candidate on whether a real M5 trigger is firing, not on VIX. See the Sizing Formula in `LIVE_ACCOUNT_LEDGER.md`. It converges back onto the shared tiered schedule once Robinhood equity clears $1,000 (see that file's Growth Roadmap).
 
 ### **Hard NO-TRADE Conditions**
 - Conviction < 65
 - VIX > 35 (panic regime — all trading paused)
-- VIX ≤ 20 and a scalp is being considered (scalping is OFF below VIX 20)
+- VIX ≤ 20 and an Alpaca PAPER scalp is being considered (scalping is OFF below VIX 20 on Advanced/Mid/Basic — does NOT apply to Robinhood LIVE's Option D, which is not VIX-gated)
 - Bid/ask spread > 5% of premium (options) — **Robinhood LIVE's cheap-options screen uses a 15% cap instead; see LIVE_ACCOUNT_LEDGER.md.** The 5% rule here still governs Alpaca PAPER.
 - Account already at max daily drawdown
 - Major macro event within 90 minutes with no volatility plan
@@ -255,6 +271,17 @@ Robinhood does not support bracket/OTOCO orders on stocks or options. Every live
 **No new Robinhood entries between 9:30–9:45 AM ET** — Robinhood rejects new stop-market orders in that window, so an entry placed then could not get its protective stop attached and would sit unprotected by construction. Wait until 9:45 AM ET.
 
 **Never auto-executes.** Render the ticket and wait for the user's confirmation code (PATH B, CONFIRMATION FLOW) before calling `robinhood_place_order`.
+
+### **Robinhood LIVE — Multi-Leg Spreads (added Aug 24, 2026 — atomic, not entry-then-stop)**
+A structurally different mechanic from the single-leg flow above, for vertical spreads, iron condors, iron butterflies, calendars, diagonals, long straddles, and long strangles:
+
+1. **All legs submit together as ONE atomic broker order** at a net limit price via `robinhood_place_spread_order` — never as separate `robinhood_place_order` calls. Placing legs separately risks filling only one and leaving a naked position, exactly what an atomic combo order exists to prevent.
+2. **No protective stop is placed after fill.** A defined-risk combo's maximum loss is already capped by construction (width minus credit for a vertical/condor/butterfly, net debit paid for a calendar/diagonal/straddle/strangle) — the ticket states max loss instead of a stop level, and none is placed at the broker.
+3. **The server re-derives the structure independently** (`option-spreads.ts`'s `classifySpread`/`computeRisk`) — never trust or restate a strategy label the model itself assigned. Anything with an uncovered short leg (a naked short, or a short straddle/strangle) is rejected outright, same reasoning as the single-leg long-only guard.
+4. **Calendars and diagonals**: close before the SHORT (nearer-dated) leg's own expiration — an assignment-risk/operational rule, not a max-loss dependency (the long leg's value can never go negative, so the debit-paid bound holds regardless of timing, but letting the short leg expire or get assigned while the long leg is still open is an avoidable operational mess).
+5. **Closing** (`robinhood_close_spread_order`) is ungated, same "closing reduces risk" principle as `robinhood_close_position`, and also submits all legs atomically. If the atomic close fails, it falls back to closing the **short leg(s) first** (removes the unbounded-risk side immediately), then the long leg(s) — never the reverse.
+6. **Confirmation**: same two-call spoken-word "live" protocol as `robinhood_place_order` (PATH B, CONFIRMATION FLOW) — no exceptions for a defined-risk shape.
+7. **⚠️ Unverified against a live schema capture** — the multi-leg broker payload was built from Robinhood's documented single-leg schema note (a 2+-leg order requires a `direction` field), not a captured live multi-leg `tools/list` dump. If the broker ever rejects a spread order on schema grounds, report the raw error rather than retrying with guessed field names.
 
 ### **Closing Orders on Existing Stock Longs (GTC Stop + TP)**
 Both brokers share the same tool-layer limitation: `alpaca_place_order` / `robinhood_place_order` always build a new *entry* — `side: sell` is validated as a new short, not a close. GTC stop/limit closes on an existing long cannot be placed via the entry tool on either broker.

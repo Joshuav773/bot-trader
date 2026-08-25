@@ -113,6 +113,8 @@ interface PlaceOrderArgs {
   underlying_type?: string
   order_id?: string
   nonzero?: boolean
+  interval?: string
+  span?: string
 }
 
 interface MockOpts {
@@ -147,6 +149,13 @@ interface MockOpts {
   // Defaults to a single tradable match whose id is optionInstrumentId.
   optionInstruments?: Record<string, unknown>[]
   optionInstrumentId?: string
+  // get_equity_historicals response override, keyed by symbol -> ordered closes (oldest first).
+  // A symbol with no entry here returns an empty historicals array (fails soft, matching the
+  // real "symbol didn't parse" case rather than a transport error).
+  historicalsBySymbol?: Record<string, number[]>
+  // Symbols whose get_equity_historicals call should throw a transport error instead of
+  // returning data -- exercises fetchRobinhoodSectorBars' per-symbol fail-soft behavior.
+  historicalsErrorSymbols?: string[]
 }
 
 // Keys responses off the JSON-RPC body's tool `name` (there's only one URL for every MCP call,
@@ -172,6 +181,8 @@ function mockRobinhoodFetch(opts: MockOpts = {}) {
     accounts = [{ account_number: accountId, agentic_allowed: true }],
     optionInstruments,
     optionInstrumentId = 'opt-instrument-uuid-1',
+    historicalsBySymbol = {},
+    historicalsErrorSymbols = [],
   } = opts
 
   let placeCounter = 0
@@ -244,6 +255,13 @@ function mockRobinhoodFetch(opts: MockOpts = {}) {
               ],
             }),
           )
+        }
+        case 'get_equity_historicals': {
+          const symbol = String(args.symbol ?? '')
+          if (historicalsErrorSymbols.includes(symbol)) return jsonResponse(500, 'simulated historicals transport failure')
+          const closes = historicalsBySymbol[symbol]
+          if (!closes) return jsonResponse(200, dataResult({ historicals: [] }))
+          return jsonResponse(200, dataResult({ historicals: closes.map((c) => ({ close_price: String(c) })) }))
         }
         case 'place_equity_order':
         case 'place_option_order': {
@@ -427,15 +445,18 @@ describe('robinhood', () => {
 
   // ── ROBINHOOD_TOOL_NAMES ─────────────────────────────────────────────
 
-  it('ROBINHOOD_TOOL_NAMES lists exactly the six documented tool names', () => {
+  it('ROBINHOOD_TOOL_NAMES lists exactly the nine documented tool names', () => {
     expect([...rh.ROBINHOOD_TOOL_NAMES].sort()).toEqual(
       [
         'robinhood_get_account',
         'robinhood_get_positions',
         'robinhood_get_orders',
+        'robinhood_get_sector_performance',
         'robinhood_place_order',
+        'robinhood_place_spread_order',
         'robinhood_cancel_order',
         'robinhood_close_position',
+        'robinhood_close_spread_order',
       ].sort(),
     )
   })
@@ -460,24 +481,88 @@ describe('robinhood', () => {
       const tools = rh.getRobinhoodTools('options-trader')
       expect(tools).toBeDefined()
       const names = tools!.map((t) => t.name)
-      expect(names).toEqual(['robinhood_get_account', 'robinhood_get_positions', 'robinhood_get_orders'])
+      expect(names).toEqual(['robinhood_get_account', 'robinhood_get_positions', 'robinhood_get_orders', 'robinhood_get_sector_performance'])
       expect(names).not.toContain('robinhood_place_order')
+      expect(names).not.toContain('robinhood_place_spread_order')
       expect(names).not.toContain('robinhood_cancel_order')
       expect(names).not.toContain('robinhood_close_position')
+      expect(names).not.toContain('robinhood_close_spread_order')
     })
 
-    it('returns the full six-tool list, with real-money-prefixed mutating descriptions, when trading is live', () => {
+    it('returns the full nine-tool list, with real-money-prefixed mutating descriptions, when trading is live', () => {
       vi.stubEnv('ROBINHOOD_TRADING_ENV', 'live')
       vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', 'fake-refresh-token')
       const tools = rh.getRobinhoodTools('options-trader')
       expect(tools).toBeDefined()
       expect(tools!.map((t) => t.name).sort()).toEqual([...rh.ROBINHOOD_TOOL_NAMES].sort())
-      const mutating = tools!.filter((t) => t.name.match(/place_order|cancel_order|close_position/))
+      const mutating = tools!.filter((t) => t.name.match(/place_order|cancel_order|close_position|spread_order/))
       for (const t of mutating) {
         expect(t.description).toMatch(/^🔴 REAL MONEY\. /)
       }
       const readOnly = tools!.find((t) => t.name === 'robinhood_get_account')
       expect(readOnly?.description).not.toMatch(/^🔴 REAL MONEY\. /)
+    })
+  })
+
+  // ── executeRobinhoodTool — robinhood_get_sector_performance ─────────────
+
+  describe('executeRobinhoodTool — robinhood_get_sector_performance', () => {
+    beforeEach(() => {
+      vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', 'fake-refresh-token')
+      // Deliberately NOT stubLiveCreds() -- this is a read-only tool and must work without
+      // ROBINHOOD_TRADING_ENV=live, same as robinhood_get_account/positions/orders.
+    })
+
+    it('is available without ROBINHOOD_TRADING_ENV=live (read-only, matches robinhood_get_account)', async () => {
+      vi.stubGlobal('fetch', mockRobinhoodFetch({ historicalsBySymbol: { XLK: [100, 110] } }))
+      const result = await rh.executeRobinhoodTool('robinhood_get_sector_performance', {})
+      expect(result.is_error).toBeFalsy()
+      expect(result.content).toMatch(/LIVE REAL MONEY/)
+    })
+
+    it('calls get_equity_historicals once per sector ETF (11 calls) with symbol/interval/span, and ranks hottest to coldest', async () => {
+      const fetchMock = mockRobinhoodFetch({
+        historicalsBySymbol: {
+          XLK: [100, 112], // +12%
+          XLU: [60, 57], // -5%
+        },
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const result = await rh.executeRobinhoodTool('robinhood_get_sector_performance', {})
+      expect(result.is_error).toBeFalsy()
+
+      const calls = callsFor(fetchMock, 'get_equity_historicals')
+      expect(calls).toHaveLength(11)
+      expect(calls.every((c) => c.interval === 'day')).toBe(true)
+      expect(calls.every((c) => c.span === '3month')).toBe(true)
+
+      // XLK (+12%) ranks above XLU (-5%) in the rendered ranking.
+      const xlkLine = result.content.indexOf('XLK')
+      const xluLine = result.content.indexOf('XLU')
+      expect(xlkLine).toBeGreaterThan(-1)
+      expect(xluLine).toBeGreaterThan(-1)
+      expect(xlkLine).toBeLessThan(xluLine)
+      expect(result.content).toMatch(/\+12\.00%/)
+      expect(result.content).toMatch(/-5\.00%/)
+    })
+
+    it('fails soft per-symbol on a transport error -- the rest of the ranking still comes back', async () => {
+      const fetchMock = mockRobinhoodFetch({
+        historicalsBySymbol: { XLK: [100, 105] },
+        historicalsErrorSymbols: ['XLF'],
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const result = await rh.executeRobinhoodTool('robinhood_get_sector_performance', {})
+      expect(result.is_error).toBeFalsy()
+      expect(result.content).toMatch(/XLK/)
+      expect(result.content).toMatch(/N\/A/) // XLF (errored) and every other unconfigured symbol
+    })
+
+    it('clamps lookback_days to [1, 30]', async () => {
+      const fetchMock = mockRobinhoodFetch({ historicalsBySymbol: {} })
+      vi.stubGlobal('fetch', fetchMock)
+      const result = await rh.executeRobinhoodTool('robinhood_get_sector_performance', { lookback_days: 999 })
+      expect(result.content).toMatch(/30-trading-day/)
     })
   })
 
@@ -2500,6 +2585,208 @@ describe('robinhood', () => {
       const entryArgs = callsFor(fetchMock, 'place_equity_order').find((a) => a.type === 'limit')
       expect(entryArgs?.account_number).toBe(AGENTIC_ACCOUNT)
       expect(entryArgs?.account_number).not.toBe(DEFAULT_ACCOUNT)
+    })
+  })
+
+  // ── executeRobinhoodTool — robinhood_place_spread_order / robinhood_close_spread_order ──
+
+  describe('executeRobinhoodTool — robinhood_place_spread_order', () => {
+    const debitVertical = {
+      legs: [
+        { occSymbol: 'AAPL261218C00150000', side: 'buy' as const },
+        { occSymbol: 'AAPL261218C00160000', side: 'sell' as const },
+      ],
+      quantity: 1,
+      net_price: 3,
+      rationale: 'test debit vertical',
+    }
+
+    async function placeSpreadLive(order: Record<string, unknown>, userMessage = 'live') {
+      const challenge = await rh.executeRobinhoodTool('robinhood_place_spread_order', order)
+      const result = await rh.executeRobinhoodTool('robinhood_place_spread_order', order, { userMessage })
+      return { challenge, result }
+    }
+
+    beforeEach(() => {
+      stubLiveCreds()
+    })
+
+    it('rejects an unclassifiable leg structure (naked short combo) without ever calling fetch', async () => {
+      const fetchMock = vi.fn(() => {
+        throw new Error('should not be called -- an unclassifiable/undefined-risk combo must reject before any network call')
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_place_spread_order', {
+        legs: [
+          { occSymbol: 'AAPL261218C00160000', side: 'sell' },
+          { occSymbol: 'AAPL261218P00140000', side: 'sell' },
+        ],
+        quantity: 1,
+        net_price: 3,
+        rationale: 'naked short attempt',
+      })
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/naked short/)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('rejects a net_price that makes the pricing impossible, without ever calling fetch', async () => {
+      const fetchMock = vi.fn(() => {
+        throw new Error('should not be called -- impossible pricing must reject before any network call')
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_place_spread_order', { ...debitVertical, net_price: 999 })
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/pricing is impossible/)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('rejects a spread whose max loss exceeds the tiered risk cap', async () => {
+      // $10,000 equity -> 8% tier cap = $800 max risk. A debit vertical's max loss is the debit
+      // paid: net_price 3 x 100 x qty 10 = $3,000 -- well over the cap.
+      vi.stubGlobal('fetch', mockRobinhoodFetch({ equity: 10000 }))
+      const result = await rh.executeRobinhoodTool('robinhood_place_spread_order', { ...debitVertical, quantity: 10 })
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/exceeds the 8% cap/)
+    })
+
+    it('blocks a spread entry placed between 9:30 and 9:45 AM ET, same restriction as single-leg entries', async () => {
+      vi.setSystemTime(RESTRICTED_TIME)
+      const fetchMock = mockRobinhoodFetch({ equity: 10000 })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_place_spread_order', debitVertical)
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/9:30 and 9:45/)
+      expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
+    })
+
+    it('1. no prior confirmation: issues a ticket showing max loss/profit/breakeven, zero broker order placements', async () => {
+      const fetchMock = mockRobinhoodFetch({ equity: 10000 })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_place_spread_order', debitVertical)
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/NOT PLACED/)
+      expect(result.content).toMatch(/Max loss:\s+\$300\.00/)
+      expect(result.content).toMatch(/Max profit:\s+\$700\.00/)
+      expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
+    })
+
+    it('2. the user\'s next message is EXACTLY "live": the combo places as ONE atomic order with all legs, no protective stop', async () => {
+      const fetchMock = mockRobinhoodFetch({ equity: 10000 })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { result } = await placeSpreadLive(debitVertical)
+
+      expect(result.is_error).toBeFalsy()
+      expect(result.content).toMatch(/vertical_debit order submitted/)
+      expect(result.content).toMatch(/No protective stop is placed/)
+      const placements = callsFor(fetchMock, 'place_option_order')
+      expect(placements).toHaveLength(1) // exactly ONE atomic order, never two separate leg calls
+      expect(placements[0].legs).toHaveLength(2)
+      expect(placements[0].type).toBe('limit')
+    })
+
+    it('3. a ticket is pending but "live" is not the user\'s ENTIRE message: refused, zero broker order placements', async () => {
+      const fetchMock = mockRobinhoodFetch({ equity: 10000 })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { result } = await placeSpreadLive(debitVertical, 'yes place the spread live')
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/EXACTLY the word/)
+      expect(orderPlacementCalls(fetchMock)).toHaveLength(0)
+    })
+
+    it('rejects trading when ROBINHOOD_TRADING_ENV is not "live"', async () => {
+      vi.stubEnv('ROBINHOOD_TRADING_ENV', '')
+      const fetchMock = vi.fn(() => {
+        throw new Error('should not be called')
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const result = await rh.executeRobinhoodTool('robinhood_place_spread_order', debitVertical)
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/not enabled/)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('executeRobinhoodTool — robinhood_close_spread_order', () => {
+    const legs = [
+      { occSymbol: 'AAPL261218C00150000', side: 'buy' as const },
+      { occSymbol: 'AAPL261218C00160000', side: 'sell' as const },
+    ]
+
+    beforeEach(() => {
+      stubLiveCreds()
+    })
+
+    it('closes all legs as one atomic combo order, ungated (no confirmation needed)', async () => {
+      const fetchMock = mockRobinhoodFetch({
+        equity: 10000,
+        optionPositions: [{ symbol: 'AAPL261218C00150000', quantity: 1 }],
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_close_spread_order', { legs, quantity: 1, net_price: 2 })
+
+      expect(result.is_error).toBeFalsy()
+      expect(result.content).toMatch(/closed atomically/)
+      const placements = callsFor(fetchMock, 'place_option_order')
+      expect(placements).toHaveLength(1)
+      expect(placements[0].legs).toHaveLength(2)
+      // Closing sides are the OPPOSITE of the original opening sides.
+      const sides = placements[0].legs!.map((l) => l.side)
+      expect(sides).toEqual(expect.arrayContaining(['sell', 'buy']))
+    })
+
+    it('falls back to closing short leg(s) first when the atomic combo close fails', async () => {
+      const fetchMock = mockRobinhoodFetch({
+        equity: 10000,
+        optionPositions: [{ symbol: 'AAPL261218C00150000', quantity: 1 }],
+        onPlaceOrder: (name, args) => {
+          // Fail only the atomic 2-leg combo attempt; per-leg fallback calls (1 leg each) succeed.
+          if (name === 'place_option_order' && (args.legs?.length ?? 0) > 1) return 'throw'
+          return { id: `order-${Math.random()}`, state: 'filled' }
+        },
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_close_spread_order', { legs, quantity: 1, net_price: 2 })
+
+      expect(result.content).toMatch(/fell back to closing each leg separately, short leg\(s\) first/)
+      expect(result.content).toMatch(/AAPL261218C00160000.*AAPL261218C00150000/) // short leg (160C, sell) closed before long leg (150C, buy)
+    })
+
+    it('defaults quantity to the actual open position size when omitted', async () => {
+      const fetchMock = mockRobinhoodFetch({
+        equity: 10000,
+        optionPositions: [{ symbol: 'AAPL261218C00150000', quantity: 3 }],
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_close_spread_order', { legs })
+
+      expect(result.is_error).toBeFalsy()
+      const placements = callsFor(fetchMock, 'place_option_order')
+      expect(placements[0].quantity).toBe('3')
+    })
+
+    it('rejects when no open position exists and no quantity was supplied', async () => {
+      const fetchMock = mockRobinhoodFetch({ equity: 10000, optionPositions: [] })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await rh.executeRobinhoodTool('robinhood_close_spread_order', { legs })
+
+      expect(result.is_error).toBe(true)
+      expect(result.content).toMatch(/nothing to close/)
     })
   })
 })

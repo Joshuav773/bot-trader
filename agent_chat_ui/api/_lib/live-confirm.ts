@@ -77,6 +77,17 @@ export interface OrderParams {
   limit_price?: number
   stop_loss_price: number
   take_profit_price: number
+  // Multi-leg spread orders only (robinhood_place_spread_order / robinhood_close_spread_order).
+  // Undefined for every single-leg call, which keeps this purely additive -- canonicalOrderParams
+  // below folds these into the hash when present and treats them as null (same convention as
+  // limit_price) when absent, so an existing single-leg ticket's hash is unaffected in kind, only
+  // in that two more (null) keys now sit alongside the ones that were already there. Single-leg
+  // callers still pass real numbers for stop_loss_price/take_profit_price as before -- a spread
+  // order has no per-order stop/target (its risk is already bounded by construction), so its
+  // caller passes 0 for both; those two fields are simply never read on the legs-rendering path in
+  // renderTicket below.
+  legs?: { symbol: string; side: string; qty: number }[]
+  netPrice?: number
 }
 
 // Deliberately NOT part of OrderParams / the hash: free-text fields like a model-supplied
@@ -106,6 +117,18 @@ function canonicalOrderParams(p: OrderParams): Record<string, string | number | 
     symbol: String(p.symbol),
     take_profit_price: Number(p.take_profit_price),
     type: String(p.type),
+    net_price: p.netPrice === undefined ? null : Number(p.netPrice),
+    // Legs are sorted (by symbol, then side) before stringifying so the hash is stable regardless
+    // of the array construction order a caller happens to build them in -- same stability property
+    // canonicalOrderParams already guarantees for object key order via the sort in hashOrderParams.
+    legs:
+      p.legs === undefined
+        ? null
+        : JSON.stringify(
+            [...p.legs]
+              .map((l) => ({ symbol: String(l.symbol), side: String(l.side), qty: Number(l.qty) }))
+              .sort((a, b) => (a.symbol === b.symbol ? a.side.localeCompare(b.side) : a.symbol.localeCompare(b.symbol))),
+          ),
   }
 }
 
@@ -150,16 +173,66 @@ export interface RenderTicketArgs {
   riskPctOfEquity: number
   riskTierCapPct: number
   estimatedCost?: number
+  // Multi-leg spread rendering. When `legs` is present, renderTicket branches to a per-leg table
+  // plus net debit/credit and max loss/profit/breakevens instead of the single stop-loss/
+  // take-profit lines above -- a defined-risk combo has no per-order stop, its risk is already
+  // bounded by construction. stopLossPrice/takeProfitPrice are still required on the type (kept
+  // that way to avoid loosening the existing single-leg contract) but are never read on this path;
+  // callers building a spread ticket pass 0 for both.
+  legs?: { symbol: string; side: string; qty: number }[]
+  strategyType?: string
+  netDebit?: number | null
+  netCredit?: number | null
+  maxProfit?: number | null
+  breakevens?: number[]
 }
 
 function money(n: number): string {
   return `$${n.toFixed(2)}`
 }
 
+function renderSpreadTicket(args: RenderTicketArgs): string {
+  const legLines = (args.legs ?? []).map((l) => `  ${l.side.toUpperCase()} ${l.qty} ${l.symbol}`).join('\n')
+  const priceLine =
+    args.netDebit !== undefined && args.netDebit !== null
+      ? `Net debit:       ${money(args.netDebit)}/share (paid)`
+      : args.netCredit !== undefined && args.netCredit !== null
+        ? `Net credit:      ${money(args.netCredit)}/share (received)`
+        : 'Net price:       n/a'
+  const profitLine = args.maxProfit !== undefined && args.maxProfit !== null ? money(args.maxProfit) : 'not bounded/computable'
+  const breakevenLine = args.breakevens && args.breakevens.length > 0 ? args.breakevens.map(money).join(', ') : 'n/a'
+
+  return [
+    '🔴 REAL MONEY — NOT PLACED',
+    '',
+    `Reply with the single word "${args.word}" to confirm this order. A longer reply that merely ` +
+      `mentions "${args.word}" -- or any other word -- will NOT confirm it.`,
+    '',
+    `Account:         ${args.account}`,
+    `Strategy:        ${args.strategyType ?? 'spread'} (${args.symbol})`,
+    `Legs (x${args.qty}):`,
+    legLines,
+    priceLine,
+    `Max loss:        ${money(args.dollarRisk)} (${args.riskPctOfEquity.toFixed(2)}% of equity, tier cap ${args.riskTierCapPct.toFixed(2)}%)`,
+    `Max profit:      ${profitLine}`,
+    `Breakeven(s):    ${breakevenLine}`,
+    '',
+    `This order risks ${money(args.dollarRisk)} of real money -- this IS the position's maximum possible loss by ` +
+      'construction (not a stop level; defined-risk combo orders carry no protective stop and none is placed).',
+    '',
+    'You (the model) CANNOT satisfy this confirmation yourself -- it only clears when the user\'s ' +
+      `very next message is EXACTLY the word "${args.word}" and nothing else. Show this ticket to ` +
+      'the user verbatim and STOP your turn. Do not call the order tool again until the user has ' +
+      'replied.',
+  ].join('\n')
+}
+
 // Plain-text ticket, pure function. There is no code to lead with anymore, so the confirmation
 // instruction itself goes near the top -- that is the one line the user must act on, and the SSE
 // preview surfaced to the user can truncate long tool results.
 export function renderTicket(args: RenderTicketArgs): string {
+  if (args.legs !== undefined) return renderSpreadTicket(args)
+
   const entryLine =
     args.type.toLowerCase() === 'limit' && args.limitPrice !== undefined
       ? `${money(args.limitPrice)} (limit)`

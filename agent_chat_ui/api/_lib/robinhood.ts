@@ -14,6 +14,12 @@ import {
   type VerifyFailureReason,
 } from './live-confirm.js'
 import { createKvStore } from './kv-store.js'
+import { evaluateSpread, type SpreadLegInput } from './option-spreads.js'
+// Reuses alpaca.ts's sector universe/ranking/formatting so both brokers' sector tools agree on the
+// 11-ETF list and produce identically-shaped output -- only the data source differs. alpaca.ts has
+// no import back on robinhood.ts, so this is not a cycle (unlike option-spreads.ts, kept leaf-only
+// on purpose for a different reason -- see that file's own comment).
+import { SECTOR_ETFS, rankSectorBars, formatSectorPerformance } from './alpaca.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -734,6 +740,45 @@ function extractQuotePrice(raw: unknown, matchValue: string, isOption: boolean):
   return Number.isFinite(price) ? price : undefined
 }
 
+// ── Sector performance (native tool, Robinhood-sourced) ──────────────────
+// UNVERIFIED against a live schema capture, unlike the get_equity_quotes/get_option_quotes/
+// get_portfolio/positions/orders shapes documented above (all confirmed live 2026-08-06) --
+// get_equity_historicals has never actually been called by this codebase before. Best-guess shape
+// follows the same `{data: {...}, guide}` envelope every other verified Robinhood MCP tool uses,
+// with the array under `historicals` (matching the tool's own name) or `results` (the sibling
+// quotes tool's key) as a fallback, and Robinhood's known real-API field name `close_price` for the
+// close (falling back to a plain `close`). Treat the first real call as the verification step --
+// if a symbol's bars don't parse, it fails soft to an empty array (rankSectorBars renders it as
+// N/A, not a crash) rather than taking the whole ranking down with it.
+function extractHistoricalCloses(raw: unknown): number[] {
+  const data = (raw as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined
+  const list = data?.historicals ?? data?.results
+  const bars = Array.isArray(list) ? (list as Record<string, unknown>[]) : []
+  return bars.map((b) => Number(b.close_price ?? b.close)).filter((n) => Number.isFinite(n))
+}
+
+// One get_equity_historicals call PER sector ETF (11 total, in parallel) -- unlike Alpaca's single
+// batched request, because get_equity_quotes' own doc comment above notes Robinhood's quotes and
+// options tools are NOT symmetric with each other on batching, and there is no confirmed evidence
+// get_equity_historicals accepts a `symbols` array the way get_equity_quotes does. span '3month'
+// comfortably covers the max 30-trading-day lookback regardless of month length; the tail is sliced
+// to exactly what's needed in code, mirroring how alpaca.ts's fetchSectorBars over-fetches by one
+// bar and lets rankSectorBars do the rest.
+async function fetchRobinhoodSectorBars(lookbackDays: number): Promise<Record<string, { c: number }[]>> {
+  const entries = await Promise.all(
+    SECTOR_ETFS.map(async ({ symbol }): Promise<[string, { c: number }[]]> => {
+      try {
+        const raw = await mcpCall('get_equity_historicals', { symbol, interval: 'day', span: '3month' })
+        const closes = extractHistoricalCloses(raw).slice(-(lookbackDays + 1))
+        return [symbol, closes.map((c) => ({ c }))]
+      } catch {
+        return [symbol, []]
+      }
+    }),
+  )
+  return Object.fromEntries(entries)
+}
+
 interface BrokerOrderSpec {
   symbol: string
   isOption: boolean
@@ -1391,6 +1436,28 @@ function ROBINHOOD_TOOLS(): Anthropic.Tool[] {
         required: [],
       },
     },
+    {
+      name: 'robinhood_get_sector_performance',
+      description:
+        'Ranks the 11 SPDR sector ETFs (XLK, XLF, XLE, XLV, XLY, XLP, XLI, XLB, XLC, XLU, XLRE) by real % price ' +
+        'change over a recent lookback window, hottest to coldest -- sourced from this live account\'s own feed ' +
+        '(one get_equity_historicals call per ETF), not Alpaca. Computed server-side from actual daily closes -- ' +
+        'never estimate or guess which sector is hot or cold from memory or training data. PREFER THIS over ' +
+        '`alpaca_get_sector_performance` whenever Robinhood credentials are present; the Alpaca version is the ' +
+        'fallback for when this connector is unavailable. get_equity_historicals\' field shape is UNVERIFIED ' +
+        'against a live schema capture (unlike get_equity_quotes/get_option_chains) -- a symbol that fails to ' +
+        'parse reports N/A rather than a guessed number, and the rest of the ranking still comes back normally.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          lookback_days: {
+            type: 'number',
+            description: 'Number of trading days to measure % change over. Default 5 (one trading week). Max 30.',
+          },
+        },
+        required: [],
+      },
+    },
   ]
 
   // Mutating tools only exist in the returned list when ROBINHOOD_TRADING_ENV=live -- there is no
@@ -1454,6 +1521,72 @@ function ROBINHOOD_TOOLS(): Anthropic.Tool[] {
       },
     },
     {
+      name: 'robinhood_place_spread_order',
+      description:
+        '🔴 REAL MONEY. Open a NEW multi-leg options combo (vertical spread, iron condor, iron butterfly, calendar, ' +
+        'diagonal, straddle, or strangle) as ONE atomic order on the live Robinhood account. ONLY call this AFTER ' +
+        'the user has explicitly approved the trade -- never on your own initiative. To CLOSE an existing spread, ' +
+        'use robinhood_close_spread_order instead. For a single long call/put, use robinhood_place_order, not this ' +
+        'tool.\n\n' +
+        'This tool independently RE-CLASSIFIES the leg structure server-side and computes max loss/profit/' +
+        'breakevens itself -- it does not trust strategy_hint or any risk claim you make. Only structurally ' +
+        'DEFINED-RISK combinations are accepted: 2-leg vertical spreads, 4-leg iron condors/butterflies (2 puts + ' +
+        '2 calls, same expiration, short strikes bracketed by long strikes), calendars/diagonals (short leg nearer-' +
+        'dated than the long leg -- the only shape whose max loss is rigorously bounded by the debit paid), and ' +
+        'long straddles/strangles (both legs long). Anything with an uncovered short leg (a naked short, or a ' +
+        'short straddle/strangle) is REJECTED outright -- this tool never places undefined-risk combinations, the ' +
+        'same reasoning robinhood_place_order applies to a lone short option.\n\n' +
+        'MECHANICS: all legs are submitted together as ONE broker order at a net limit price -- never as separate ' +
+        'calls, which would risk filling only one leg and leaving a naked position (exactly what this tool exists ' +
+        'to prevent). type is always "limit". There is NO protective stop placed after fill -- a defined-risk ' +
+        "combo's maximum loss is already capped by construction, so the ticket states max loss instead of a stop " +
+        'level. For calendars/diagonals specifically: close the position before the SHORT (nearer-dated) leg\'s own ' +
+        'expiration -- this is an assignment-risk/operational rule, not a max-loss dependency, but it must still be ' +
+        'followed.\n\n' +
+        '⚠️ UNVERIFIED FIELD SHAPE: the exact multi-leg payload fields (direction enum, per-leg ratio field) are ' +
+        "built from Robinhood's documented single-leg schema note that legs 2+ require a direction field, but have " +
+        'NOT been confirmed against a live tools/list capture. If this tool ever returns a broker-side schema ' +
+        'rejection, stop and report it verbatim rather than retrying with guessed field names.\n\n' +
+        'CONFIRMATION: same two-call protocol as robinhood_place_order -- call with identical parameters twice; ' +
+        'the first call returns a ticket only, the second (after the user\'s next message is EXACTLY the word ' +
+        '"live") places it.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          legs: {
+            type: 'array',
+            description:
+              '2 or 4 legs. Each: {occSymbol: OCC option symbol, side: "buy"|"sell"}. Every leg must share the ' +
+              'same underlying. The structure (vertical/condor/butterfly/calendar/diagonal/straddle/strangle) is ' +
+              'derived from the legs themselves, not declared.',
+            items: {
+              type: 'object',
+              properties: {
+                occSymbol: { type: 'string', description: 'OCC option symbol, e.g. "AAPL241220C00150000".' },
+                side: { type: 'string', enum: ['buy', 'sell'] },
+              },
+              required: ['occSymbol', 'side'],
+            },
+          },
+          quantity: { type: 'number', description: 'Number of spread units (each leg\'s actual contract count is this × the leg\'s own ratio, currently always 1).' },
+          net_price: {
+            type: 'number',
+            description:
+              'The combo\'s net price per share (before the 100x contract multiplier), always >= 0. Whether this ' +
+              'is a debit paid or credit received is determined by the classified structure, not by this field\'s ' +
+              'sign -- there is nothing for you to get backwards here. REJECTED if this price is structurally ' +
+              'impossible (e.g. >= the spread width for a vertical).',
+          },
+          strategy_hint: {
+            type: 'string',
+            description: 'Optional, informational only -- e.g. "bull call debit spread". The server re-derives the real structure independently and ignores this for risk math.',
+          },
+          rationale: { type: 'string', description: 'One-sentence summary of why this trade was approved.' },
+        },
+        required: ['legs', 'quantity', 'net_price', 'rationale'],
+      },
+    },
+    {
       name: 'robinhood_cancel_order',
       description:
         '🔴 REAL MONEY. Cancel a working (not yet filled) equity or option order by its Robinhood order ID. Refuses ' +
@@ -1489,6 +1622,36 @@ function ROBINHOOD_TOOLS(): Anthropic.Tool[] {
         required: ['symbol'],
       },
     },
+    {
+      name: 'robinhood_close_spread_order',
+      description:
+        '🔴 REAL MONEY. Close an open multi-leg spread (opened via robinhood_place_spread_order) by submitting ALL ' +
+        'legs together as one atomic closing combo order at a net limit price. Ungated -- no confirmation code ' +
+        'needed, same as robinhood_close_position, since closing only ever reduces risk. If the atomic combo close ' +
+        'cannot be submitted, this tool falls back to closing the SHORT leg(s) first (eliminates the unbounded-risk ' +
+        'side immediately) and then the long leg(s) -- never the reverse order, which could leave a naked short ' +
+        'exposed even briefly.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          legs: {
+            type: 'array',
+            description: 'The same legs the spread was opened with: [{occSymbol, side}]. side here is the ORIGINAL opening side -- the tool computes the correct closing side itself.',
+            items: {
+              type: 'object',
+              properties: {
+                occSymbol: { type: 'string' },
+                side: { type: 'string', enum: ['buy', 'sell'] },
+              },
+              required: ['occSymbol', 'side'],
+            },
+          },
+          quantity: { type: 'number', description: 'Number of spread units to close. Defaults to the full open quantity for these legs if omitted.' },
+          net_price: { type: 'number', description: 'Net limit price per share for the closing combo. If omitted, submits at market.' },
+        },
+        required: ['legs'],
+      },
+    },
   ]
 
   return [...readOnly, ...mutating]
@@ -1505,9 +1668,12 @@ export const ROBINHOOD_TOOL_NAMES: readonly string[] = [
   'robinhood_get_account',
   'robinhood_get_positions',
   'robinhood_get_orders',
+  'robinhood_get_sector_performance',
   'robinhood_place_order',
+  'robinhood_place_spread_order',
   'robinhood_cancel_order',
   'robinhood_close_position',
+  'robinhood_close_spread_order',
 ]
 
 // Capturing groups added on top of the original validate-only pattern so OCC parsing (below) reuses
@@ -1689,8 +1855,19 @@ export async function executeRobinhoodTool(
         const filtered = filterOrdersByStatus(orders, statusFilter)
         return { content: `${accountLabel(accountId, { tradeable, agenticCount })}\n${JSON.stringify(filtered.slice(0, limit), null, 2)}` }
       }
+      case 'robinhood_get_sector_performance': {
+        const rawLookback = Number(input.lookback_days)
+        const lookbackDays = Number.isFinite(rawLookback) ? Math.min(Math.max(Math.trunc(rawLookback), 1), 30) : 5
+        const barsBySymbol = await fetchRobinhoodSectorBars(lookbackDays)
+        const ranked = rankSectorBars(barsBySymbol)
+        return { content: `${accountLabel()}\n${formatSectorPerformance(ranked, lookbackDays)}` }
+      }
       case 'robinhood_place_order':
         return await placeOrder(input, ctx)
+      case 'robinhood_place_spread_order':
+        return await placeSpreadOrder(input, ctx)
+      case 'robinhood_close_spread_order':
+        return await closeSpreadOrder(input)
       case 'robinhood_cancel_order': {
         if (tradingEnv() !== 'live') {
           return { content: `${accountLabel()}\nRobinhood trading is not enabled (ROBINHOOD_TRADING_ENV is not "live").`, is_error: true }
@@ -2195,6 +2372,399 @@ async function placeOrder(input: Record<string, unknown>, ctx?: { userMessage?: 
       `(robinhood_close_position) if it reaches target. Rationale: ${rationale}${reviewNote}`,
     false,
   )
+}
+
+// ── Multi-leg spread order placement ────────────────────────────────────
+
+interface ResolvedSpreadLeg {
+  occSymbol: string
+  side: 'buy' | 'sell'
+  optionId: string
+}
+
+// Builds the real multi-leg place_option_order/review_option_order payload. UNVERIFIED against a
+// live schema capture (see option-spreads.ts's module header and the robinhood_place_spread_order
+// tool description above) -- the single-leg builders in this file (buildOptionOrderArgs,
+// buildOptionReviewArgs) were each explicitly "verified against the live tools/list dump" before
+// shipping; this one could not be, since a multi-leg place_option_order call was never captured.
+// Built from the single-leg schema's own documented note that a 2+-leg order requires a `direction`
+// field (robinhood.ts's original comment on buildOptionOrderArgs) -- `direction` here is the
+// combo's OWN debit/credit direction (one value for the whole order), not per-leg. If Robinhood's
+// real schema turns out to use different field names, this is the one function that needs fixing,
+// not the classification/risk math in option-spreads.ts.
+function buildSpreadOrderArgs(
+  legs: ResolvedSpreadLeg[],
+  netPricePerShare: number,
+  direction: 'debit' | 'credit',
+  quantity: number,
+  accountId: string,
+  refId: string,
+  positionEffect: 'open' | 'close',
+): Record<string, unknown> {
+  return {
+    account_number: accountId,
+    legs: legs.map((leg) => ({ option_id: leg.optionId, side: leg.side, position_effect: positionEffect })),
+    direction,
+    price: String(netPricePerShare),
+    quantity: String(quantity),
+    type: 'limit',
+    time_in_force: 'gfd',
+    ref_id: refId,
+  }
+}
+
+async function submitSpreadOrder(
+  legs: ResolvedSpreadLeg[],
+  netPricePerShare: number,
+  direction: 'debit' | 'credit',
+  quantity: number,
+  accountId: string,
+  refId: string,
+  positionEffect: 'open' | 'close',
+): Promise<{ orderId: string; status: string }> {
+  const args = buildSpreadOrderArgs(legs, netPricePerShare, direction, quantity, accountId, refId, positionEffect)
+  const raw = await mcpCall('place_option_order', args)
+  return parsePlacedOrder(raw)
+}
+
+async function placeSpreadOrder(input: Record<string, unknown>, ctx?: { userMessage?: string }): Promise<ToolResult> {
+  let knownAccountId: string | undefined
+  const respond = (content: string, isError: boolean): ToolResult => ({
+    content: `${accountLabel(knownAccountId)}\n${content}`,
+    is_error: isError,
+  })
+
+  if (tradingEnv() !== 'live') {
+    return respond(
+      'Robinhood trading is not enabled. Set ROBINHOOD_TRADING_ENV=live (the exact string -- unset, wrong case, or a ' +
+        'typo all stay off) before placing orders.',
+      true,
+    )
+  }
+
+  // 1. Input validation -- shape only. Structural/risk validation is entirely option-spreads.ts's
+  // job (evaluateSpread below), never re-implemented here.
+  const rawLegs = Array.isArray(input.legs) ? (input.legs as Record<string, unknown>[]) : []
+  if (rawLegs.length !== 2 && rawLegs.length !== 4) {
+    return respond(`legs must contain exactly 2 or 4 entries (got ${rawLegs.length}).`, true)
+  }
+  const legInputs: SpreadLegInput[] = []
+  for (const raw of rawLegs) {
+    const occSymbol = String(raw.occSymbol ?? '').toUpperCase()
+    const side = String(raw.side ?? '')
+    if (!occSymbol) return respond('Every leg requires occSymbol.', true)
+    if (side !== 'buy' && side !== 'sell') return respond(`Invalid leg side: "${side}". Must be "buy" or "sell".`, true)
+    legInputs.push({ occSymbol, side })
+  }
+  const quantity = Number(input.quantity)
+  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isInteger(quantity)) {
+    return respond(`Invalid quantity: ${input.quantity}. Must be a positive integer.`, true)
+  }
+  const netPrice = Number(input.net_price)
+  if (!Number.isFinite(netPrice) || netPrice < 0) {
+    return respond(`Invalid net_price: ${input.net_price}. Must be a non-negative number.`, true)
+  }
+  const rationale = (input.rationale as string) ?? 'no rationale'
+
+  // 2. Independent structural classification + risk pricing. Never trusts strategy_hint --
+  // evaluateSpread re-derives the real shape from the legs themselves and rejects outright
+  // anything that isn't one of the provably-bounded structures it recognizes.
+  const evaluation = evaluateSpread(legInputs, netPrice, quantity)
+  if (!evaluation.ok) {
+    return respond(`Trade rejected: ${evaluation.reason}`, true)
+  }
+  const { spread, risk } = evaluation
+
+  // 3. Same opening-cross blackout as single-leg entries.
+  if (isInStopRestrictedWindow()) {
+    return respond(
+      'Trade rejected: entries are blocked between 9:30 and 9:45 AM ET, same restriction as single-leg entries.',
+      true,
+    )
+  }
+
+  // 4. Resolve every leg's option_id. resolveOptionInstrument is safe to call N times with one
+  // shared cache (confirmed: it holds no module-level state -- see its own doc comment).
+  const optionIdCache = new Map<string, ResolvedOptionInstrument>()
+  const resolvedLegs: ResolvedSpreadLeg[] = []
+  for (const leg of legInputs) {
+    try {
+      const resolved = await resolveOptionInstrument(leg.occSymbol, optionIdCache)
+      resolvedLegs.push({ occSymbol: leg.occSymbol, side: leg.side, optionId: resolved.optionId })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return respond(`Trade rejected: ${message}`, true)
+    }
+  }
+
+  let accountId: string
+  try {
+    accountId = await resolveTradingAccount()
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return respond(`Trade rejected: could not resolve the Robinhood trading account: ${message}`, true)
+  }
+  knownAccountId = accountId
+
+  // 5. Tiered dollar-risk cap, same tier table as single-leg -- dollarRisk here is the spread's own
+  // MAX LOSS (already bounded by construction), not a stop-distance calculation.
+  let equity: number
+  try {
+    const portfolioRaw = await mcpCall('get_portfolio', { account_number: accountId })
+    equity = equityFromPortfolio(portfolioRaw)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return respond(`Trade rejected: could not resolve account equity to evaluate the risk cap: ${message}`, true)
+  }
+  const { pct: riskPct, maxConcurrent, tierLabel } = tierForEquity(equity)
+  const maxRisk = equity * (riskPct / 100)
+  if (risk.maxLoss > maxRisk) {
+    return respond(
+      `Trade rejected: max loss on this ${spread.type} is $${risk.maxLoss.toFixed(2)} ` +
+        `(${((risk.maxLoss / equity) * 100).toFixed(2)}% of $${equity.toFixed(2)} equity), exceeds the ${riskPct}% ` +
+        `cap for tier ${tierLabel}. Lower quantity or choose a structure with a smaller max loss.`,
+      true,
+    )
+  }
+
+  // 6. Concurrent-position cap -- falls through on a lookup failure, same convention as placeOrder.
+  let concurrentNow = 0
+  try {
+    concurrentNow = await fetchConcurrentPositionCount(accountId)
+  } catch {
+    // fall through
+  }
+  if (concurrentNow + 1 > maxConcurrent) {
+    return respond(
+      `Trade rejected: would create ${concurrentNow + 1} concurrent positions, exceeds cap of ${maxConcurrent} for ` +
+        `tier ${tierLabel} ($${equity.toFixed(2)} equity).`,
+      true,
+    )
+  }
+
+  const direction: 'debit' | 'credit' = risk.netDebit !== null ? 'debit' : 'credit'
+
+  // 7. Live-money confirmation gate -- identical mechanism to placeOrder's, just with a legs-aware
+  // OrderParams/ticket instead of a single symbol/stop/target.
+  if (!liveStorageReady()) {
+    return respond(
+      'Trade rejected: live confirmation requires durable storage, and REDIS_URL is not configured. Set REDIS_URL ' +
+        'before enabling ROBINHOOD_TRADING_ENV=live.',
+      true,
+    )
+  }
+
+  const orderParams: OrderParams = {
+    account: accountId,
+    symbol: spread.underlying,
+    qty: quantity,
+    side: spread.type,
+    type: 'limit',
+    limit_price: netPrice,
+    stop_loss_price: 0, // unused on the legs-rendering path -- a defined-risk combo has no per-order stop
+    take_profit_price: 0,
+    legs: resolvedLegs.map((l) => ({ symbol: l.occSymbol, side: l.side, qty: quantity })),
+    netPrice,
+  }
+
+  const ticketText = renderTicket({
+    word: 'live',
+    account: `Robinhood LIVE (····${accountId.slice(-4)})`,
+    symbol: spread.underlying,
+    side: spread.type,
+    type: 'limit',
+    qty: quantity,
+    stopLossPrice: 0,
+    takeProfitPrice: 0,
+    dollarRisk: risk.maxLoss,
+    riskPctOfEquity: (risk.maxLoss / equity) * 100,
+    riskTierCapPct: riskPct,
+    legs: resolvedLegs.map((l) => ({ symbol: l.occSymbol, side: l.side, qty: quantity })),
+    strategyType: spread.type,
+    netDebit: risk.netDebit,
+    netCredit: risk.netCredit,
+    maxProfit: risk.maxProfit,
+    breakevens: risk.breakevens,
+  })
+
+  const verdict = await verifyConfirmation({ params: orderParams, userMessage: ctx?.userMessage, word: 'live' })
+  if (!verdict.ok) {
+    const canIssueFresh = verdict.reason === 'none_pending' || verdict.reason === 'expired' || verdict.reason === 'consumed'
+    if (canIssueFresh) {
+      await issueTicket({ params: orderParams, ticketText, word: 'live' })
+    }
+    const shownTicket = canIssueFresh ? ticketText : (verdict.ticket?.ticketText ?? ticketText)
+    const ticketTtlMinutes = Math.round(TICKET_TTL_MS / 60000)
+    const suppliedWord = normalizeConfirmWord(ctx?.userMessage)
+    const explanationByReason: Record<VerifyFailureReason, string> = {
+      none_pending: 'This is being treated as a fresh request -- no ticket was pending yet.',
+      expired: `The previous ticket for this exact order expired -- tickets last ${ticketTtlMinutes} minutes.`,
+      consumed: 'The previous ticket for this exact order was already used. Each ticket places exactly one order.',
+      wrong_word:
+        'A ticket for this exact order is already pending. The user\'s NEXT message must be EXACTLY the word ' +
+        '"live" -- nothing else in it -- to confirm.',
+      param_mismatch:
+        'A DIFFERENT order is currently pending confirmation. Only one real-money confirmation can be pending at a ' +
+        `time -- the outstanding one must be confirmed or left to expire (up to ${ticketTtlMinutes} minutes) before ` +
+        'a ticket for these parameters can be issued.',
+      ambiguous_multiple_pending:
+        `More than one order confirmation is currently pending, so a bare word can't be matched to one of them. ` +
+        `Wait for the outstanding tickets to expire (up to ${ticketTtlMinutes} minutes), then try again.`,
+    }
+    const explanation =
+      suppliedWord === 'practice'
+        ? 'You replied "practice" -- that selects Alpaca\'s PAPER account, not Robinhood. This tool only ever ' +
+          'trades real money and has no practice mode.'
+        : explanationByReason[verdict.reason]
+    return respond(
+      `${shownTicket}\n\n── confirmation needed ──\n${explanation}\nShow this ticket to the user and STOP your turn. ` +
+        'Only call this tool again once the user has actually replied.',
+      true,
+    )
+  }
+
+  await consumeTicket(verdict.ticket.id)
+
+  const refId = randomUUID()
+  let entryResult: { orderId: string; status: string }
+  try {
+    entryResult = await submitSpreadOrder(resolvedLegs, netPrice, direction, quantity, accountId, refId, 'open')
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return respond(
+      `Trade rejected: the broker call to place this ${spread.type} failed (${message}). Your "live" confirmation ` +
+        'was already consumed -- ask for a fresh ticket to retry. No order was placed.',
+      true,
+    )
+  }
+
+  return respond(
+    `${spread.type} order submitted: ${quantity}x, max loss $${risk.maxLoss.toFixed(2)} (order ${entryResult.orderId}, ` +
+      `status ${entryResult.status}). No protective stop is placed -- risk is already bounded by construction. ` +
+      `Rationale: ${rationale}`,
+    false,
+  )
+}
+
+async function closeSpreadOrder(input: Record<string, unknown>): Promise<ToolResult> {
+  if (tradingEnv() !== 'live') {
+    return { content: `${accountLabel()}\nRobinhood trading is not enabled (ROBINHOOD_TRADING_ENV is not "live").`, is_error: true }
+  }
+  const rawLegs = Array.isArray(input.legs) ? (input.legs as Record<string, unknown>[]) : []
+  if (rawLegs.length !== 2 && rawLegs.length !== 4) {
+    return { content: `${accountLabel()}\nlegs must contain exactly 2 or 4 entries (got ${rawLegs.length}).`, is_error: true }
+  }
+  const legInputs: SpreadLegInput[] = []
+  for (const raw of rawLegs) {
+    const occSymbol = String(raw.occSymbol ?? '').toUpperCase()
+    const side = String(raw.side ?? '')
+    if (!occSymbol || (side !== 'buy' && side !== 'sell')) {
+      return { content: `${accountLabel()}\nEvery leg requires occSymbol and side ("buy"|"sell").`, is_error: true }
+    }
+    legInputs.push({ occSymbol, side })
+  }
+
+  // Re-derive the structure purely to know which legs are short (close first) vs long (close
+  // second) if the atomic combo close fails below -- classification failure here still allows a
+  // best-effort close (the position is already open in the real world regardless of whether this
+  // tool can name its shape), so this does not reject the close the way placeSpreadOrder rejects an
+  // open.
+  const classification = evaluateSpread(
+    legInputs,
+    0, // net price is irrelevant for classification-only use; computeRisk's pricing result is unused here
+    1,
+  )
+  const shortLegs = legInputs.filter((l) => l.side === 'sell')
+  const longLegs = legInputs.filter((l) => l.side === 'buy')
+
+  let accountId: string
+  try {
+    accountId = await resolveTradingAccount()
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { content: `${accountLabel()}\nCould not close spread: could not resolve the Robinhood trading account: ${message}`, is_error: true }
+  }
+
+  const optionIdCache = new Map<string, ResolvedOptionInstrument>()
+  const resolvedLegs: ResolvedSpreadLeg[] = []
+  try {
+    for (const leg of legInputs) {
+      const resolved = await resolveOptionInstrument(leg.occSymbol, optionIdCache)
+      // Closing side is the OPPOSITE of the original opening side for each leg.
+      const closingSide: 'buy' | 'sell' = leg.side === 'buy' ? 'sell' : 'buy'
+      resolvedLegs.push({ occSymbol: leg.occSymbol, side: closingSide, optionId: resolved.optionId })
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { content: `${accountLabel(accountId)}\nCould not close spread: ${message}`, is_error: true }
+  }
+
+  // Default quantity to the ACTUAL open size for these legs (matching closePosition's own
+  // convention via findOpenPosition), not a bare "1" -- a caller omitting quantity on a 3-unit
+  // spread must close all 3, not silently leave 2 units still open and exposed.
+  let quantity = Number(input.quantity)
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    const firstLegPosition = await findOpenPosition(legInputs[0].occSymbol, true, accountId)
+    const heldQty = Number(firstLegPosition?.quantity ?? firstLegPosition?.quantity_available ?? 0)
+    if (!Number.isFinite(heldQty) || heldQty <= 0) {
+      return {
+        content: `${accountLabel(accountId)}\nNo open position found for leg ${legInputs[0].occSymbol}, and no quantity was supplied -- nothing to close.`,
+        is_error: true,
+      }
+    }
+    quantity = heldQty
+  }
+  const netPrice = Number.isFinite(Number(input.net_price)) ? Number(input.net_price) : 0
+  const direction: 'debit' | 'credit' = classification.ok && classification.risk.netDebit !== null ? 'credit' : 'debit'
+  // Closing a debit position is itself a credit (you're selling what you bought), and vice versa --
+  // hence the flip above relative to the opening direction.
+
+  try {
+    const refId = randomUUID()
+    const result = await submitSpreadOrder(resolvedLegs, netPrice, direction, quantity, accountId, refId, 'close')
+    return { content: `${accountLabel(accountId)}\nSpread closed atomically: ${quantity}x (order ${result.orderId}, status ${result.status}).` }
+  } catch (err) {
+    const atomicError = err instanceof Error ? err.message : String(err)
+    // Atomic close failed -- fall back to closing the SHORT leg(s) first (eliminates the
+    // unbounded-risk side immediately), then the long leg(s). Never the reverse order.
+    const closedLegs: string[] = []
+    const failures: string[] = []
+    const orderedResolved = [
+      ...resolvedLegs.filter((l) => shortLegs.some((s) => s.occSymbol === l.occSymbol)),
+      ...resolvedLegs.filter((l) => longLegs.some((s) => s.occSymbol === l.occSymbol)),
+    ]
+    for (const leg of orderedResolved) {
+      try {
+        const refId = randomUUID()
+        // Each remaining leg closes as its own single-leg order (position_effect: close), since the
+        // atomic combo path already failed -- this reuses the exact same broker call shape
+        // buildOptionOrderArgs/submitBrokerOrder use for a single-leg close.
+        await submitBrokerOrder(
+          { symbol: leg.occSymbol, isOption: true, quantity, side: leg.side, orderType: 'market', optionId: leg.optionId, positionEffect: 'close' },
+          accountId,
+          refId,
+        )
+        closedLegs.push(leg.occSymbol)
+      } catch (legErr) {
+        failures.push(`${leg.occSymbol}: ${legErr instanceof Error ? legErr.message : String(legErr)}`)
+      }
+    }
+    if (failures.length === 0) {
+      return {
+        content:
+          `${accountLabel(accountId)}\nAtomic combo close failed (${atomicError}) -- fell back to closing each leg ` +
+          `separately, short leg(s) first: ${closedLegs.join(', ')}. All legs closed.`,
+      }
+    }
+    return {
+      content:
+        `${accountLabel(accountId)}\nMANUAL INTERVENTION MAY BE REQUIRED. Atomic combo close failed (${atomicError}). ` +
+        `Fallback leg-by-leg close (short leg(s) first) succeeded for: ${closedLegs.join(', ') || 'none'}. FAILED for: ` +
+        `${failures.join('; ')}. Check remaining positions in the Robinhood app immediately -- a failed leg here may ` +
+        'leave an uncovered short exposed.',
+      is_error: true,
+    }
+  }
 }
 
 async function closePosition(input: Record<string, unknown>): Promise<ToolResult> {

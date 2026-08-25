@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ALPACA_TOOLS, executeAlpacaTool, getAlpacaTools } from '../alpaca.js'
+import { ALPACA_TOOLS, executeAlpacaTool, formatSectorPerformance, getAlpacaTools, rankSectorBars } from '../alpaca.js'
 
 // ── Fetch mock ───────────────────────────────────────────────────────────
 // Keys responses off substrings of the request URL (and, where the same path serves both a GET
@@ -18,6 +18,7 @@ function mockAlpacaFetch(
     positions?: unknown[]
     openOrders?: unknown[]
     orderResponse?: unknown
+    sectorBars?: Record<string, { c: number }[]>
   } = {},
 ) {
   const {
@@ -25,6 +26,7 @@ function mockAlpacaFetch(
     positions = [],
     openOrders = [],
     orderResponse = { id: 'order_1', status: 'accepted' },
+    sectorBars = {},
   } = opts
   return vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url)
@@ -38,6 +40,9 @@ function mockAlpacaFetch(
     if (u.includes('/v2/orders') && method === 'GET') return jsonResponse(openOrders)
     if (u.includes('/v2/orders') && method === 'POST') return jsonResponse(orderResponse)
     if (u.includes('/quotes/latest')) return jsonResponse({ quote: { ap: 100, bp: 99.9 } })
+    // Batched multi-symbol bars (sector performance) checked BEFORE the generic single-symbol
+    // '/bars' branch below, since both URLs contain the '/bars' substring.
+    if (u.includes('/v2/stocks/bars') && u.includes('symbols=')) return jsonResponse({ bars: sectorBars })
     if (u.includes('/bars')) return jsonResponse({ bars: [] })
     if (u.includes('/options/snapshots')) return jsonResponse({ snapshots: {} })
     throw new Error(`mockAlpacaFetch: unexpected request ${method} ${u}`)
@@ -175,6 +180,7 @@ describe('every read-only tool result carries the PAPER marker', () => {
     ['alpaca_get_quote', { symbol: 'AAPL' }],
     ['alpaca_get_bars', { symbol: 'AAPL', timeframe: '1Day' }],
     ['alpaca_get_option_chain', { underlying: 'AAPL' }],
+    ['alpaca_get_sector_performance', {}],
   ]
 
   for (const [name, input] of readOnlyCalls) {
@@ -192,6 +198,90 @@ describe('every read-only tool result carries the PAPER marker', () => {
     const result = await executeAlpacaTool('alpaca_get_account', {})
     expect(result.is_error).toBe(true)
     expect(result.content).toMatch(/PAPER/)
+  })
+})
+
+// ── Sector performance ───────────────────────────────────────────────────
+
+describe('rankSectorBars — pure ranking', () => {
+  it('ranks by % change from oldest to newest close, hottest first', () => {
+    const bars = {
+      XLK: [{ c: 100 }, { c: 110 }], // +10%
+      XLE: [{ c: 50 }, { c: 45 }], // -10%
+      XLF: [{ c: 40 }, { c: 42 }], // +5%
+    }
+    const withData = rankSectorBars(bars).filter((r) => r.pctChange !== null)
+    expect(withData.map((r) => r.symbol)).toEqual(['XLK', 'XLF', 'XLE'])
+    expect(withData[0].pctChange).toBeCloseTo(10)
+    expect(withData[2].pctChange).toBeCloseTo(-10)
+  })
+
+  it('sorts a symbol with fewer than 2 bars to the bottom as null, not zero', () => {
+    const ranked = rankSectorBars({
+      XLK: [{ c: 100 }, { c: 105 }],
+      XLE: [{ c: 50 }], // only 1 bar -- can't compute a % change
+    })
+    const xlk = ranked.find((r) => r.symbol === 'XLK')!
+    const xle = ranked.find((r) => r.symbol === 'XLE')!
+    expect(xlk.pctChange).toBeCloseTo(5)
+    expect(xle.pctChange).toBeNull()
+    expect(ranked.indexOf(xlk)).toBeLessThan(ranked.indexOf(xle))
+  })
+
+  it('always returns all 11 SPDR sector ETFs, even when the response is missing some entirely', () => {
+    const ranked = rankSectorBars({ XLK: [{ c: 100 }, { c: 101 }] })
+    expect(ranked).toHaveLength(11)
+    expect(ranked.map((r) => r.symbol)).toContain('XLRE')
+    expect(ranked.find((r) => r.symbol === 'XLRE')?.pctChange).toBeNull()
+  })
+})
+
+describe('formatSectorPerformance', () => {
+  it('renders a numbered, hottest-to-coldest list with signed percentages and the lookback window', () => {
+    const ranked = rankSectorBars({
+      XLK: [{ c: 100 }, { c: 110 }],
+      XLE: [{ c: 50 }, { c: 45 }],
+    })
+    const text = formatSectorPerformance(ranked, 5)
+    expect(text).toMatch(/^1\. XLK/m)
+    expect(text).toMatch(/\+10\.00%/)
+    expect(text).toMatch(/-10\.00%/)
+    expect(text).toMatch(/5-trading-day/)
+  })
+})
+
+describe('executeAlpacaTool — alpaca_get_sector_performance', () => {
+  beforeEach(() => {
+    stubFakeAlpacaCreds()
+  })
+
+  it('fetches all 11 sector ETFs in ONE batched request and returns a ranked, PAPER-labelled result', async () => {
+    const fetchMock = mockAlpacaFetch({
+      sectorBars: {
+        XLK: [{ c: 100 }, { c: 112 }],
+        XLU: [{ c: 60 }, { c: 58 }],
+      },
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await executeAlpacaTool('alpaca_get_sector_performance', {})
+    expect(result.is_error).toBeFalsy()
+    expect(result.content).toMatch(/PAPER/)
+    expect(result.content).toMatch(/1\. XLK/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const calledUrl = String(fetchMock.mock.calls[0][0])
+    expect(calledUrl).toMatch(/symbols=XLK%2CXLF%2CXLE/)
+    expect(calledUrl).toMatch(/limit=6/) // default lookback 5 + 1
+  })
+
+  it('clamps lookback_days to [1, 30] instead of passing an unbounded value to the broker', async () => {
+    const fetchMock = mockAlpacaFetch({ sectorBars: {} })
+    vi.stubGlobal('fetch', fetchMock)
+    await executeAlpacaTool('alpaca_get_sector_performance', { lookback_days: 999 })
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/limit=31/) // clamped to 30 + 1
+
+    fetchMock.mockClear()
+    await executeAlpacaTool('alpaca_get_sector_performance', { lookback_days: -5 })
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/limit=2/) // clamped to 1 + 1
   })
 })
 

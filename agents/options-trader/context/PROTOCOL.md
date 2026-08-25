@@ -1,7 +1,7 @@
 # 🎯 QUANT ORACLE OPERATIONAL PROTOCOL
 
-**Version:** 6.0
-**Last Updated:** August 6, 2026 — live broker swapped, Tradier → Robinhood (Alpaca PAPER × 3 + Robinhood LIVE × 1)
+**Version:** 6.4
+**Last Updated:** Aug 25, 2026 — Robinhood's MCP connector (`get_equity_quotes`/`get_equity_historicals`/`get_option_chains` with native Greeks) is now the PREFERRED market-data source for ALL accounts, paper or live — it's the live account's own real-time feed. A new native tool, `robinhood_get_sector_performance` (11 individual `get_equity_historicals` calls, unverified shape), replaces `alpaca_get_sector_performance` as the preferred sector-momentum source too — Alpaca's whole data surface (quotes/bars/option-chain/sector-performance) is now the fallback, used only when Robinhood is unavailable. Manual BSM Greeks derivation is now fallback-only, not the default.
 
 ---
 
@@ -18,21 +18,21 @@ When the user says **"Start of session scan"** (any variation), execute ALL of t
 - If a Robinhood LIVE position may be open, also check `robinhood_get_positions` / `robinhood_get_orders` — the LIVE account is separate from the three PAPER accounts above and is never part of the auto-execute path in STEP 4.
 
 ### **STEP 2 — Macro Regime (parallel)**
-Market data is read via Alpaca tools regardless of which account(s) the resulting trade will target — Alpaca is now the only market-data source in the toolset (Tradier, and its Greeks-native option chain, is gone as of the Aug 6, 2026 broker swap; Robinhood supplies no market-data tools at all, only account/position/order/execution). Reading Alpaca data for a setup has no bearing on whether it ends up on Alpaca PAPER or Robinhood LIVE.
-- `alpaca_get_quote` SPY
-- `alpaca_get_quote` QQQ
-- `alpaca_get_bars` SPY daily, last 5 sessions (trend)
-- `alpaca_get_bars` QQQ daily, last 5 sessions (trend)
-- Estimate VIX regime from ATM option IV on SPY or sector ETFs (Alpaca does not serve VIX directly)
+**Robinhood's MCP connector is the PREFERRED market-data source (added Aug 25, 2026), regardless of which account the resulting trade will target.** It reflects the live Robinhood account's own real-time feed — the same data the actual broker sees, not a paper account's data plan — so read it here even for a setup that ends up on Alpaca PAPER. Reading Robinhood data for a setup has no bearing on which broker executes the trade, the same principle already applied to OANDA on the forex-trader side ("real market data should always come from the real account").
+- `get_equity_quotes` SPY, QQQ (bid/ask)
+- `get_equity_historicals` SPY, QQQ — daily, last 5 sessions (trend)
+- Estimate VIX regime from ATM option IV on SPY or sector ETFs, reading `get_option_chains`' native IV field directly rather than deriving it
+
+**Fallback only:** if the Robinhood connector is unavailable this session (no credentials, expired/revoked token — it degrades silently rather than erroring, so check whether a result actually came back), fall back to `alpaca_get_quote`/`alpaca_get_bars` for SPY/QQQ instead of stalling the scan.
 
 ### **STEP 3 — Sector & Setup Scan**
-- Use user-provided top sectors (if given) OR default to scanning XLK, XLE, XLV, XLU, XLF leaders
-- Pull quotes on 2–3 sector bellwether stocks
-- Pull `alpaca_get_option_chain` on the best 1–2 candidates. This chain carries no native Greeks (that was a Tradier-only feature, lost when Tradier was removed) and there is no dedicated expirations tool — read available expirations off the chain itself and pick a deliberate one manually.
-- Run full BSM analysis: $C = S_0N(d_1) - Ke^{-rT}N(d_2)$ — since the chain has no native Greeks, derive them from BSM directly rather than reading them off the chain
+- **Call `robinhood_get_sector_performance` FIRST** (added Aug 25, 2026) — ranks the 11 SPDR sector ETFs by REAL % price change over the last 5 trading days, sourced from Robinhood's own live-account feed (one `get_equity_historicals` call per ETF, 11 total). PREFERRED over `alpaca_get_sector_performance`, which is now the fallback (one batched Alpaca request, used only if the Robinhood connector is unavailable this session). Both compute the ranking server-side, never the model — this replaces the old hardcoded "default to XLK/XLE/XLV/XLU/XLF" fallback, and never guess which sector is hot or cold from memory or training data either way. `get_equity_historicals`' field shape is UNVERIFIED against a live schema capture (unlike `get_equity_quotes`/`get_option_chains`) — a symbol that fails to parse reports N/A in the ranking rather than a guessed number; the rest still comes back normally. User-provided top sectors, if given, still override the ranking.
+- Pull quotes on 2–3 bellwether stocks from the top-ranked (hot) sectors for calls, or the bottom-ranked (cold) sectors for puts, via `get_equity_quotes` (Robinhood connector, preferred — see STEP 2)
+- Pull `get_option_chains` (Robinhood connector) on the best 1–2 candidates — **preferred over `alpaca_get_option_chain`** as of Aug 25, 2026: it returns native Greeks and reflects the live account's own real-time feed, so read delta/gamma/theta/vega directly from it rather than deriving them. Field names/shape are per the connector's own schema, not independently verified against a live capture — if a call returns something that doesn't look like Greeks, say so rather than silently falling back to a guess.
+- **Fallback only:** if the Robinhood connector is unavailable, use `alpaca_get_option_chain` and derive Greeks via full BSM instead: $C = S_0N(d_1) - Ke^{-rT}N(d_2)$ — this was the only path before Aug 25, 2026 and remains correct, just no longer the default.
 - Score conviction 0–100 per setup using the scoring rubric
 
-**Robinhood LIVE candidate sourcing is different from the above** (Alpaca PAPER only): the sector-bellwether scan skews toward names too expensive for a $100 account. Instead screen dynamically for underlying price $15–$150, option premium $0.15–$1.00, 7–21 DTE, delta 0.20–0.40, liquidity floor (volume ≥100 or OI ≥500) — start from names like SMCI, UBER, OXY and whatever else clears the band that session. Full rule and rationale in `LIVE_ACCOUNT_LEDGER.md`. Conviction scoring (≥65) still applies on top of this screen.
+**Robinhood LIVE candidate sourcing is different from the above** (Alpaca PAPER only): the sector-bellwether scan skews toward names too expensive for a $100 account. Instead screen dynamically for underlying price $15–$150, option premium $0.15–$1.00, liquidity floor (volume ≥100 or OI ≥500) — start from names like SMCI, UBER, OXY and whatever else clears the band that session, quoted via `get_equity_quotes`/`get_option_chains` (the same live account these trades will actually fill against, so this is the freshest possible read for exactly these instruments). **Among names that clear that screen, prefer the ones whose sector ranks in the top half of `robinhood_get_sector_performance` for a call, or the bottom half for a put** — a soft preference for choosing among an already-narrow, affordability-constrained candidate pool, not a hard reject on its own (rejecting on sector too, on top of the price/liquidity band, could leave zero candidates on a given day at this account size). **DTE/delta band depends on which strategy the candidate qualifies as (both run every session, added Aug 20, 2026, not VIX-gated):** a real M5 trigger firing → Option D (0–3 DTE, delta 0.30–0.50, scalp hold, M15-context/M5-trigger entry, exit within 30min-no-progress or a 2h cap). No trigger, clean directional thesis → Option C (7–21 DTE, delta 0.20–0.40, swing hold). Full rule and rationale in `LIVE_ACCOUNT_LEDGER.md`. Conviction scoring (≥65) still applies on top of either screen.
 
 ### **STEP 4 — Execute Qualifying Trades (conviction ≥ 65) — TWO PATHS**
 
@@ -46,7 +46,7 @@ Market data is read via Alpaca tools regardless of which account(s) the resultin
 
 **PATH B — Robinhood LIVE (real money, ONE account):**
 - Session-scan blanket approval NEVER covers this account. A qualifying setup here is never auto-placed.
-- Candidates and qty/entry/stop/target come from the cheap-options screen and sizing formula in `LIVE_ACCOUNT_LEDGER.md` (1 contract, 50% max deploy, −50%/+75% premium stop/target) — not the tiered %-of-equity formula PATH A uses.
+- Candidates and qty/entry/stop/target come from the cheap-options screen and sizing formula in `LIVE_ACCOUNT_LEDGER.md` — Option C (swing, 1 contract, 50% max deploy, −50%/+75% premium stop/target) or Option D (scalp, added Aug 20, 2026, same deploy cap, −30%/+45% premium stop/target), both running every session and selected per-candidate on whether a real M5 trigger is firing — not the tiered %-of-equity formula PATH A uses.
 - Render the full ticket (entry / stop / target — watched, not resting / qty / conviction) and STOP — do not call `robinhood_place_order`.
 - Explicitly ask the user to reply with their confirmation code to place it.
 - Only call `robinhood_place_order` after the user supplies a matching confirmation code — the tool layer itself enforces this, so an unconfirmed or mismatched call is rejected even if this instruction were ignored.
@@ -66,7 +66,7 @@ ACCOUNTS:
 
 MACRO: SPY [+/-X%] | QQQ [+/-X%] | Regime: [Bull/Bear/Choppy] | VIX est: [Low/Normal/Elevated]
 
-TOP SECTORS: [S1, S2, S3]
+TOP SECTORS (real, robinhood_get_sector_performance, N-day %): [S1 +x%, S2 +x%, S3 +x%]
 
 TRADES PLACED:
   [Account] | [Symbol] | [Side] | [Qty] | Entry $X | SL $X | TP $X | Conviction: XX
@@ -119,17 +119,26 @@ Market hours:
 
 Call `alpaca_get_account` for each of advanced/mid/basic before any analysis. Check `robinhood_get_account` (the single Robinhood LIVE account) too whenever a live position may be open.
 
-### **3. Price Data (Alpaca — the only market-data source since the Aug 6, 2026 broker swap)**
+### **3. Price Data (Robinhood MCP connector preferred, Alpaca fallback — reworked Aug 25, 2026)**
 
-Tradier (and its Greeks-native option chain) is gone. Robinhood supplies no market-data tools at all — only account/position/order/execution. Alpaca is now the sole market-data source for ALL accounts, paper or live:
+Tradier (and its Greeks-native option chain) is gone as of the Aug 6, 2026 broker swap. What replaced it: Robinhood's own MCP connector (read-only research tools, unprefixed names) is now the PREFERRED source for ALL accounts, paper or live — it reflects the live account's real-time feed and returns native Greeks:
+
+- `get_equity_quotes` — latest bid/ask
+- `get_equity_historicals` — OHLCV history
+- `get_option_chains` — strikes, expirations, IV, and native Greeks (delta/gamma/theta/vega) — no BSM derivation needed
+- `get_option_instruments` — expirations/instrument lookup
+- `robinhood_get_sector_performance` (native tool, not the connector — added Aug 25, 2026) — the 11 SPDR sector ETFs ranked by real % change, one `get_equity_historicals` call per ETF. `get_equity_historicals`' shape is UNVERIFIED against a live capture, unlike the four connector tools above — a symbol that fails to parse reports N/A rather than a guess.
+
+**Alpaca is the fallback**, used only when the Robinhood connector/native tools are unavailable this session (absent credentials, expired/revoked token — it degrades silently, so confirm a result actually came back before assuming it failed):
 
 - `alpaca_get_quote` — latest bid/ask
 - `alpaca_get_bars` — OHLCV history
 - `alpaca_get_option_chain` — strikes, expirations, IV (no native Greeks — derive them from BSM directly, same formula used for pricing)
+- `alpaca_get_sector_performance` — the 11 SPDR sector ETFs ranked by real % change, one batched request (fallback for `robinhood_get_sector_performance`)
 
-There is no dedicated expirations tool anymore — read available expirations off the option chain result itself.
+There is no dedicated expirations tool on Alpaca — read available expirations off the option chain result itself.
 
-Reading Alpaca market data has no bearing on which broker executes the trade — pulling an Alpaca option chain for a setup destined for the Robinhood LIVE account is normal and expected.
+Reading either source's market data has no bearing on which broker executes the trade — pulling Robinhood connector data (or an Alpaca fallback) for a setup destined for Alpaca PAPER, or vice versa, is normal and expected.
 
 No yfinance. No thinkorswim. No external sources.
 
@@ -205,14 +214,15 @@ Multiplier = 100 for options, 1 for stocks.
 
 ## 📊 DATA SOURCES
 
-| Data needed | Market-data tool (any account — Alpaca only, Robinhood has none) | Account-action tool (Alpaca PAPER) | Account-action tool (Robinhood LIVE) |
-|---|---|---|---|
-| Account equity | — | `alpaca_get_account` | `robinhood_get_account` |
-| Current bid/ask | `alpaca_get_quote` | `alpaca_get_quote` | — |
-| OHLCV bars | `alpaca_get_bars` | `alpaca_get_bars` | — |
-| Option chain / expirations | `alpaca_get_option_chain` (no native Greeks, no separate expirations tool — read expirations off the chain) | `alpaca_get_option_chain` | — |
-| Open positions | — | `alpaca_get_positions` | `robinhood_get_positions` |
-| Order history | — | `alpaca_get_orders` | `robinhood_get_orders` |
+| Data needed | Preferred market-data tool (any account) | Fallback (Alpaca, if Robinhood connector unavailable) | Account-action tool (Alpaca PAPER) | Account-action tool (Robinhood LIVE) |
+|---|---|---|---|---|
+| Account equity | — | — | `alpaca_get_account` | `robinhood_get_account` |
+| Current bid/ask | `get_equity_quotes` (Robinhood connector) | `alpaca_get_quote` | `alpaca_get_quote` | — |
+| OHLCV bars | `get_equity_historicals` (Robinhood connector) | `alpaca_get_bars` | `alpaca_get_bars` | — |
+| Option chain / expirations / Greeks | `get_option_chains` (Robinhood connector — native Greeks) | `alpaca_get_option_chain` (no native Greeks, no separate expirations tool — derive Greeks via BSM, read expirations off the chain) | `alpaca_get_option_chain` | — |
+| Sector momentum (11 SPDR ETFs, ranked) | `robinhood_get_sector_performance` (native tool, 11 calls to `get_equity_historicals`, unverified shape) | `alpaca_get_sector_performance` (1 batched call) | — | — |
+| Open positions | — | — | `alpaca_get_positions` | `robinhood_get_positions` |
+| Order history | — | — | `alpaca_get_orders` | `robinhood_get_orders` |
 
 ---
 
@@ -229,4 +239,4 @@ Every analysis must:
 
 ---
 
-**Protocol v6.0 active. "Start of session scan" = full auto-execute flow on the three Alpaca PAPER accounts only. The Robinhood LIVE account never auto-executes — every live order stops for a user-typed confirmation code, and every fill needs its own follow-up stop order since nothing attaches automatically.**
+**Protocol v6.1 active. "Start of session scan" = full auto-execute flow on the three Alpaca PAPER accounts only. The Robinhood LIVE account never auto-executes — every live order stops for a user-typed confirmation code, and every fill needs its own follow-up stop order since nothing attaches automatically. Robinhood LIVE runs Option C (swing) and Option D (scalp, added Aug 20, 2026) every session, selected per-candidate — not VIX-gated (Alpaca PAPER's scalp/swing split is VIX-gated; Robinhood's is not) — see LIVE_ACCOUNT_LEDGER.md.**
