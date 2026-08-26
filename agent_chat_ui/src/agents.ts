@@ -13,6 +13,12 @@ export const agents: Agent[] = [
     description: 'Currency strategy & liquidity analysis by The Global Macro Sentinel',
     avatar: '◎',
   },
+  {
+    id: 'penny-stock-trader',
+    label: 'Penny Stock Trader',
+    description: 'Micro-cap screening & liquidity risk analysis by The Float Hunter (analysis only)',
+    avatar: '▲',
+  },
 ]
 
 export const defaultAgent = agents[0]

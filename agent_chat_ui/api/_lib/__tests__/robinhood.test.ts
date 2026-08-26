@@ -502,6 +502,15 @@ describe('robinhood', () => {
       const readOnly = tools!.find((t) => t.name === 'robinhood_get_account')
       expect(readOnly?.description).not.toMatch(/^🔴 REAL MONEY\. /)
     })
+
+    // penny-stock-trader is analysis-only by design (added 2026-08-25): it must get the read-only
+    // MCP research connector (tested below) but NEVER the account-visibility/mutating wrapper
+    // tools this function returns -- even with creds present and trading armed live.
+    it('returns undefined for penny-stock-trader even with creds and live mode -- analysis-only agent must never get account/mutating tools', () => {
+      vi.stubEnv('ROBINHOOD_TRADING_ENV', 'live')
+      vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', 'fake-refresh-token')
+      expect(rh.getRobinhoodTools('penny-stock-trader')).toBeUndefined()
+    })
   })
 
   // ── executeRobinhoodTool — robinhood_get_sector_performance ─────────────
@@ -666,13 +675,28 @@ describe('robinhood', () => {
       expect(allowed).not.toContain('review_option_order')
     })
 
-    it('returns undefined for a non-options-trader agent even with creds present', () => {
+    it('returns undefined for a non-options-trader, non-penny-stock-trader agent even with creds present', () => {
       expect(rh.getRobinhoodMcpToolset('forex-trader')).toBeUndefined()
     })
 
     it('returns undefined without ROBINHOOD_REFRESH_TOKEN', () => {
       vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', '')
       expect(rh.getRobinhoodMcpToolset('options-trader')).toBeUndefined()
+    })
+
+    // penny-stock-trader (added 2026-08-25) is analysis-only and gets the SAME read-only research
+    // connector as options-trader -- no account visibility, no mutating tool -- so granting it here
+    // doesn't compromise that agent's "no execution" contract (see getRobinhoodTools test above).
+    it('returns the same allowlisted toolset for penny-stock-trader as for options-trader', () => {
+      const forOptions = rh.getRobinhoodMcpToolset('options-trader')
+      const forPenny = rh.getRobinhoodMcpToolset('penny-stock-trader')
+      expect(forPenny).toBeDefined()
+      expect(Object.keys(forPenny!.configs ?? {}).sort()).toEqual(Object.keys(forOptions!.configs ?? {}).sort())
+    })
+
+    it('returns undefined for penny-stock-trader without ROBINHOOD_REFRESH_TOKEN', () => {
+      vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', '')
+      expect(rh.getRobinhoodMcpToolset('penny-stock-trader')).toBeUndefined()
     })
   })
 
@@ -687,6 +711,13 @@ describe('robinhood', () => {
       expect(server).toBeDefined()
       expect(server!.type).toBe('url')
       expect(server!.url).toBe('https://agent.robinhood.com/mcp/trading')
+      expect(server!.authorization_token).toBe('fake-access-token')
+    })
+
+    it('also returns a server definition for penny-stock-trader (analysis-only agent, same read-only connector)', async () => {
+      vi.stubGlobal('fetch', mockRobinhoodFetch({ equity: 10000 }))
+      const server = await rh.getRobinhoodMcpServer('penny-stock-trader')
+      expect(server).toBeDefined()
       expect(server!.authorization_token).toBe('fake-access-token')
     })
 

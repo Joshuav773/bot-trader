@@ -2912,7 +2912,18 @@ async function closePosition(input: Record<string, unknown>): Promise<ToolResult
 
 // ── Per-agent tool gating ──────────────────────────────────────────────
 
+// Account reads + every mutating tool (order placement/cancel/close) -- the one live, real-money
+// account. penny-stock-trader is deliberately NOT in this set: it is analysis-only by design (no
+// execution tool on any broker), so it must never see account state or a way to place an order.
 const ROBINHOOD_AGENTS = new Set(['options-trader'])
+
+// The read-only MCP research connector (quotes/historicals/fundamentals/price book/technical
+// indicators/tradability/scanners/search -- see ROBINHOOD_MCP_ALLOWLIST below) is a strictly wider
+// gate than ROBINHOOD_AGENTS: it carries no account visibility and no mutating tool, so granting it
+// to an analysis-only agent doesn't compromise that agent's "no execution" contract. Added
+// 2026-08-25 for penny-stock-trader, which needs live equity quotes but must never get an order
+// tool or see the account.
+const ROBINHOOD_MCP_RESEARCH_AGENTS = new Set(['options-trader', 'penny-stock-trader'])
 
 export function getRobinhoodTools(agentId: string): Anthropic.Tool[] | undefined {
   if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
@@ -2979,12 +2990,14 @@ export const ROBINHOOD_MCP_ALLOWLIST = [
 
 export const ROBINHOOD_MCP_SERVER_NAME = 'robinhood'
 
-// Same gating as getRobinhoodTools above (options-trader + a refresh token present) -- this is a
-// read-only research surface, so unlike the wrapper's mutating tools it does NOT additionally
-// require ROBINHOOD_TRADING_ENV=live. Sync: building the toolset config needs no network call, only
-// the live access token (fetched separately by getRobinhoodMcpServer below) does.
+// Gated on ROBINHOOD_MCP_RESEARCH_AGENTS, not ROBINHOOD_AGENTS -- this is a read-only research
+// surface with no account visibility and no mutating tool, so it is offered to analysis-only agents
+// (penny-stock-trader) that must never get ROBINHOOD_AGENTS' account reads or order tools. Unlike
+// the wrapper's mutating tools it does NOT additionally require ROBINHOOD_TRADING_ENV=live. Sync:
+// building the toolset config needs no network call, only the live access token (fetched separately
+// by getRobinhoodMcpServer below) does.
 export function getRobinhoodMcpToolset(agentId: string): Anthropic.Beta.BetaMCPToolset | undefined {
-  if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
+  if (!ROBINHOOD_MCP_RESEARCH_AGENTS.has(agentId)) return undefined
   if (!hasRobinhoodCreds()) return undefined
   const configs: Record<string, { enabled: boolean }> = {}
   for (const name of ROBINHOOD_MCP_ALLOWLIST) configs[name] = { enabled: true }
@@ -3015,7 +3028,7 @@ export function getRobinhoodMcpToolset(agentId: string): Anthropic.Beta.BetaMCPT
 // known-bad token to Anthropic, or break the entire chat turn (the beta call still has the GitHub
 // MCP server and every native tool to run without it).
 export async function getRobinhoodMcpServer(agentId: string): Promise<Anthropic.Beta.BetaRequestMCPServerURLDefinition | undefined> {
-  if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
+  if (!ROBINHOOD_MCP_RESEARCH_AGENTS.has(agentId)) return undefined
   if (!hasRobinhoodCreds()) return undefined
   let token: string
   try {

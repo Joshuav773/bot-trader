@@ -68,6 +68,7 @@ function client(): Anthropic {
 const AGENT_CONFIG: Record<string, { label: string }> = {
   'options-trader': { label: 'Options Analyst (The Quant Oracle)' },
   'forex-trader': { label: 'Forex Trader (The Global Macro Sentinel)' },
+  'penny-stock-trader': { label: 'Penny Stock Trader (The Float Hunter)' },
 }
 
 // Resolve the agents/ directory — first try sibling of cwd, fall back to cwd itself
@@ -190,6 +191,12 @@ export function buildSystemPrompt(agentId: string): string {
   // separately from hasRobinhood (which also covers the live-order confirmation protocol below)
   // so the prompt stays honest about connector availability even when trading itself is off.
   const hasRobinhoodMarketData = agentId === 'options-trader' && hasRobinhoodCreds()
+  // penny-stock-trader is analysis-only (no execution tool on any broker, by design -- see
+  // ROBINHOOD_MCP_RESEARCH_AGENTS in robinhood.ts) and gets ONLY the read-only MCP research
+  // connector, never options-trader's account/mutating wrapper tools -- so this is tracked
+  // separately from hasRobinhoodMarketData above rather than folded into it, even though both
+  // ultimately gate the same connector.
+  const hasPennyStockData = agentId === 'penny-stock-trader' && hasRobinhoodCreds()
   const hasOanda = agentId === 'forex-trader' && !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
 
   const contextSection = contextFiles.length
@@ -341,6 +348,27 @@ OANDA trading tools are not currently available (missing OANDA_${oandaTradingEnv
 ` : ''}`
       : ''
 
+  // penny-stock-trader, added 2026-08-25. Deliberately analysis-only: no order-placement tool
+  // exists for this agent on any broker (see ROBINHOOD_MCP_RESEARCH_AGENTS in robinhood.ts — it
+  // gets ONLY the read-only MCP research connector, never robinhood_place_order/get_account/
+  // get_positions). Penny stocks move fast and training-data prices are actively dangerous here
+  // (a stale price on a low-float mover can be off by double digits in minutes), so live data is
+  // mandatory the same way it is for forex-trader.
+  const pennyStockDataSection =
+    agentId === 'penny-stock-trader'
+      ? `
+## Live Market Data — read-only, analysis-only agent
+
+${
+  hasPennyStockData
+    ? `You have live, read-only equity research tools via Robinhood's MCP connector (unprefixed tool names, called directly — not \`robinhood_\` wrapper tools, which you do not have): \`get_equity_quotes\`, \`get_equity_historicals\`, \`get_equity_fundamentals\`, \`get_equity_price_book\` (bid/ask depth — check this before calling anything tradeable, a thin book on a penny stock is a real cost, not a rounding error), \`get_equity_technical_indicators\`, \`get_equity_tradability\` (confirm a symbol is actually tradeable, not halted or delisted, before building a case around it), \`get_financials\`, \`get_earnings_calendar\`/\`get_earnings_results\`, \`get_scans\`/\`get_scanner_filter_specs\`/\`run_scan\` (use these to screen for float/volume/price criteria mechanically instead of guessing candidates from memory), and \`search\`. This is the live account's own real-time feed — call \`get_equity_quotes\` before any analysis of a specific symbol, never rely on a memorized or training-data price; penny stocks are volatile enough that a stale price is actively misleading, not just imprecise. The allowlist also includes option/index tools shared with the options-trader agent (\`get_option_*\`, \`get_index_*\`) — ignore those, they are not relevant to equity/penny-stock analysis. This connector degrades SILENTLY when unavailable (revoked token, transient error) — if a call returns nothing usable, say so plainly rather than filling the gap with a guess.`
+    : `Live Robinhood market data is NOT currently available (missing \`ROBINHOOD_REFRESH_TOKEN\`/\`ROBINHOOD_CLIENT_ID\`) — flag this to the user and ask them for current price/volume rather than guessing from training data, which is especially dangerous for thinly-traded, fast-moving penny stocks.`
+}
+
+**You have NO execution capability on any broker — this is by design, not a missing feature.** There is no order-placement, cancel, or position-close tool wired to this persona. You screen, analyze, and flag ideas; you never claim to have placed, filled, or closed a trade, and you never imply one is pending. If the user wants to act on something you've surfaced, they execute it themselves outside this chat — say so plainly rather than letting the conversation drift into "should I place this" territory.
+`
+      : ''
+
   // Added after the 2026-07-15 forex session, where every costly failure traced back to an
   // unverified assertion delivered in a confident voice: an estimated close price ("~1.14320 est."),
   // a reconstructed entry (1.14284 vs the real 1.1438), "the alert system is unavailable" glossing
@@ -405,7 +433,7 @@ Below is your full persona definition. Follow the system_prompt, analytical_fram
 <persona>
 ${personaJson}
 </persona>
-${zeroTrustSection}${contextSection}${brokerSection}${recommendationSection}${forexLiveDataSection}
+${zeroTrustSection}${contextSection}${brokerSection}${recommendationSection}${forexLiveDataSection}${pennyStockDataSection}
 You have access to GitHub tools that let you read files, search code, create branches, update files, and create pull requests in the repository.
 
 ## Self-Evolution
