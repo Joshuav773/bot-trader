@@ -330,6 +330,18 @@ If a conversation is already over the token cap when this lands, it self-heals o
 - `CRON_SECRET` — bearer token Vercel sends on cron invocations of `/api/cron/scan`; the endpoint also accepts `AGENT_CHAT_API_KEY` for manual triggers.
 - `AUTO_PAPER_EXECUTE` — set (any truthy value) to enable the auto paper-executor (`auto-execute.ts`): the scheduled scan auto-places gate-PASS BOS/intraday-BOS setups on the practice account. **Unset by default = inert.** Hard practice-only (refuses if `OANDA_TRADING_ENV=live`). `AUTO_PAPER_RISK_PCT` (default `0.5`) sets per-trade risk %; `AUTO_PAPER_MAX_UNITS` (default `100000`) caps position size. Requires the paper OANDA creds (`OANDA_PAPER_API_KEY`/`OANDA_PAPER_ACCOUNT_ID`).
 
+## Deploying — the commit-author constraint (found 2026-08-27)
+
+**Vercel checks the AUTHOR OF THE HEAD COMMIT on `main`, not who pushed.** The project is on the Hobby plan, which does not support collaboration on private repos, so a deployment whose HEAD commit was authored by anyone other than the Vercel account owner (`joshuav773`) is rejected outright with **"Deployment Blocked — the commit author did not have contributing access to the project on Vercel."**
+
+This is silent from the terminal: `git push` succeeds, the deployment is *created*, and `npx vercel ls` reports status **`UNKNOWN`** with duration `?` and no `λ api/*` functions in `vercel inspect` — no build log, no error text. `vercel inspect --logs` returns only `status UNKNOWN`. Only the web dashboard shows the real reason. Three deployments sat stuck this way before anyone looked.
+
+**So: never `--ff-only` a branch whose HEAD is a collaborator's commit onto `main`.** Merge with `--no-ff`, which creates a merge commit authored locally (i.e. by the account owner) — the collaborator's commits sit underneath it and deploy fine. This is exactly why the 2026-08-25 deploy of Julio's spreads work succeeded (HEAD was a local `--no-ff` merge commit) while the 2026-08-27 fast-forward of his penny-stock commit was blocked.
+
+If `main` has *already* been fast-forwarded onto a collaborator commit, do not rewrite pushed history — just land any locally-authored commit on top and push; that becomes the new HEAD and unblocks the deploy.
+
+Upgrading to Pro and adding the collaborator as a Vercel team member removes the constraint entirely, and is the real fix if more than one person is going to push.
+
 ## Commands
 - `cd agent_chat_ui && npm run dev` — Vite dev server (frontend only, API routes won't work)
 - `cd agent_chat_ui && npx vercel dev` — Full dev server (frontend + API routes) ⭐ use this for testing
