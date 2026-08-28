@@ -503,13 +503,44 @@ describe('robinhood', () => {
       expect(readOnly?.description).not.toMatch(/^🔴 REAL MONEY\. /)
     })
 
-    // penny-stock-trader is analysis-only by design (added 2026-08-25): it must get the read-only
-    // MCP research connector (tested below) but NEVER the account-visibility/mutating wrapper
-    // tools this function returns -- even with creds present and trading armed live.
-    it('returns undefined for penny-stock-trader even with creds and live mode -- analysis-only agent must never get account/mutating tools', () => {
+    // penny-stock-trader was analysis-only from 2026-08-25 to 2026-08-27; execution was then
+    // deliberately wired up (explicit owner decision, mirroring options-trader's dual-broker path)
+    // -- it now gets the full account/mutating toolset MINUS the options-only spread-order tools,
+    // which make no sense for an equities-only persona (OPTIONS_ONLY_ROBINHOOD_TOOLS).
+    it('returns undefined for penny-stock-trader without ROBINHOOD_REFRESH_TOKEN', () => {
+      vi.stubEnv('ROBINHOOD_TRADING_ENV', 'live')
+      vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', '')
+      expect(rh.getRobinhoodTools('penny-stock-trader')).toBeUndefined()
+    })
+
+    it('returns read-only tools for penny-stock-trader when trading is "off", same shape as options-trader', () => {
+      vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', 'fake-refresh-token')
+      const tools = rh.getRobinhoodTools('penny-stock-trader')
+      expect(tools).toBeDefined()
+      const names = tools!.map((t) => t.name)
+      expect(names).toEqual(['robinhood_get_account', 'robinhood_get_positions', 'robinhood_get_orders', 'robinhood_get_sector_performance'])
+    })
+
+    it('returns the mutating tools for penny-stock-trader when trading is live, EXCLUDING the two options-only spread-order tools', () => {
       vi.stubEnv('ROBINHOOD_TRADING_ENV', 'live')
       vi.stubEnv('ROBINHOOD_REFRESH_TOKEN', 'fake-refresh-token')
-      expect(rh.getRobinhoodTools('penny-stock-trader')).toBeUndefined()
+      const tools = rh.getRobinhoodTools('penny-stock-trader')
+      expect(tools).toBeDefined()
+      const names = tools!.map((t) => t.name)
+      expect(names).toEqual(
+        expect.arrayContaining([
+          'robinhood_get_account',
+          'robinhood_get_positions',
+          'robinhood_get_orders',
+          'robinhood_get_sector_performance',
+          'robinhood_place_order',
+          'robinhood_cancel_order',
+          'robinhood_close_position',
+        ]),
+      )
+      expect(names).not.toContain('robinhood_place_spread_order')
+      expect(names).not.toContain('robinhood_close_spread_order')
+      expect(names).toHaveLength(rh.ROBINHOOD_TOOL_NAMES.length - 2)
     })
   })
 

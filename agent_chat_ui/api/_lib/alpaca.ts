@@ -775,7 +775,13 @@ async function placeOrder(input: Record<string, unknown>, account: AccountId = '
 
 // ── Per-agent tool gating ──────────────────────────────────────────────
 
-const ALPACA_AGENTS = new Set(['options-trader'])
+// penny-stock-trader added 2026-08-27 (paper equity execution, mirroring options-trader's dual-
+// broker path) -- by explicit owner choice it reuses the SAME 'advanced' paper account
+// options-trader already trades on (no dedicated ALPACA_PENNY_* credentials), so paper trades from
+// both personas share one account/ledger. The account param defaults to 'advanced' when omitted;
+// penny-stock-trader's persona is instructed to never pass account: 'mid'/'basic' -- those remain
+// options-trader's dedicated tiers.
+const ALPACA_AGENTS = new Set(['options-trader', 'penny-stock-trader'])
 
 export function getAlpacaTools(agentId: string): Anthropic.Tool[] | undefined {
   if (!ALPACA_AGENTS.has(agentId)) return undefined

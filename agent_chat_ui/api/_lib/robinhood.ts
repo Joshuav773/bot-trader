@@ -1197,6 +1197,14 @@ async function fetchQuotePrice(matchValue: string, isOption: boolean): Promise<n
   return extractQuotePrice(raw, matchValue, isOption)
 }
 
+// Exported for validate-penny-setup.ts's live-price drift check (2026-08-27) -- reuses this SAME
+// verified get_equity_quotes parsing (extractQuotePrice, confirmed live 2026-08-06) rather than a
+// second, parallel implementation. Equities only (isOption=false) — penny-stock-trader never
+// prices options.
+export async function fetchEquityLastTradePrice(symbol: string): Promise<number | undefined> {
+  return fetchQuotePrice(symbol, false)
+}
+
 async function cancelBrokerOrder(orderId: string, isOption: boolean, accountId: string): Promise<void> {
   await mcpCall(isOption ? 'cancel_option_order' : 'cancel_equity_order', { account_number: accountId, order_id: orderId })
 }
@@ -2913,22 +2921,35 @@ async function closePosition(input: Record<string, unknown>): Promise<ToolResult
 // ── Per-agent tool gating ──────────────────────────────────────────────
 
 // Account reads + every mutating tool (order placement/cancel/close) -- the one live, real-money
-// account. penny-stock-trader is deliberately NOT in this set: it is analysis-only by design (no
-// execution tool on any broker), so it must never see account state or a way to place an order.
-const ROBINHOOD_AGENTS = new Set(['options-trader'])
+// account. penny-stock-trader was analysis-only by design from 2026-08-25 to 2026-08-27 (no
+// execution tool on any broker); that boundary was deliberately lifted by explicit owner decision
+// on 2026-08-27 to wire this persona into the SAME dual-broker execution path options-trader uses
+// (see CLAUDE.md's Trade Execution section). Both agents share this one physical Robinhood account
+// -- there is no separate sub-account per persona -- so they also share its equity-tiered risk cap
+// and concurrent-position cap (RISK_TIERS/tierForEquity above), by explicit owner choice, not an
+// oversight: penny-stock trades are NOT sized on a separate, smaller allocation.
+const ROBINHOOD_AGENTS = new Set(['options-trader', 'penny-stock-trader'])
+
+// Tool names that only make sense for options (multi-leg combos) -- excluded for any agent other
+// than options-trader. penny-stock-trader trades single equity tickers only; a multi-leg spread
+// tool has no legitimate use for that persona and is withheld rather than left dormant-but-visible.
+const OPTIONS_ONLY_ROBINHOOD_TOOLS = new Set(['robinhood_place_spread_order', 'robinhood_close_spread_order'])
 
 // The read-only MCP research connector (quotes/historicals/fundamentals/price book/technical
 // indicators/tradability/scanners/search -- see ROBINHOOD_MCP_ALLOWLIST below) is a strictly wider
-// gate than ROBINHOOD_AGENTS: it carries no account visibility and no mutating tool, so granting it
-// to an analysis-only agent doesn't compromise that agent's "no execution" contract. Added
-// 2026-08-25 for penny-stock-trader, which needs live equity quotes but must never get an order
-// tool or see the account.
+// gate than ROBINHOOD_AGENTS: it carries no account visibility and no mutating tool on its own.
+// Added 2026-08-25 for penny-stock-trader, which needs live equity quotes; that agent has since
+// (2026-08-27) also been added to ROBINHOOD_AGENTS above for account/order access, so this gate is
+// no longer a strictly wider one for that agent specifically -- it remains wider in principle (a
+// future analysis-only agent could get research without ROBINHOOD_AGENTS' account/order access).
 const ROBINHOOD_MCP_RESEARCH_AGENTS = new Set(['options-trader', 'penny-stock-trader'])
 
 export function getRobinhoodTools(agentId: string): Anthropic.Tool[] | undefined {
   if (!ROBINHOOD_AGENTS.has(agentId)) return undefined
   if (!hasRobinhoodCreds()) return undefined
-  return ROBINHOOD_TOOLS()
+  const tools = ROBINHOOD_TOOLS()
+  if (agentId === 'options-trader') return tools
+  return tools.filter((t) => !OPTIONS_ONLY_ROBINHOOD_TOOLS.has(t.name))
 }
 
 // ── MCP connector market data (read-only research surface) ──────────────────────────────────

@@ -16,7 +16,7 @@ export const agents: Agent[] = [
   {
     id: 'penny-stock-trader',
     label: 'Penny Stock Trader',
-    description: 'Micro-cap screening & liquidity risk analysis by The Float Hunter (analysis only)',
+    description: 'Micro-cap screening & liquidity risk analysis by The Float Hunter — Alpaca paper + Robinhood live execution',
     avatar: '▲',
   },
 ]

@@ -164,6 +164,15 @@ describe('getAlpacaTools — per-agent gating', () => {
     vi.stubEnv('ALPACA_SECRET_KEY', 'fake-paper-secret')
     expect(getAlpacaTools('options-trader')).toBe(ALPACA_TOOLS)
   })
+
+  // penny-stock-trader added 2026-08-27 (paper equity execution, reusing the shared 'advanced'
+  // account rather than dedicated ALPACA_PENNY_* credentials -- see CLAUDE.md's Trade Execution
+  // section).
+  it('returns the same tool list for penny-stock-trader when both credentials are present', () => {
+    vi.stubEnv('ALPACA_API_KEY', 'fake-paper-key')
+    vi.stubEnv('ALPACA_SECRET_KEY', 'fake-paper-secret')
+    expect(getAlpacaTools('penny-stock-trader')).toBe(ALPACA_TOOLS)
+  })
 })
 
 // ── Every result is labelled PAPER ──────────────────────────────────────

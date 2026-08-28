@@ -22,6 +22,13 @@ import { getValidateSetupTools, executeValidateSetupTool } from './validate-setu
 import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
 import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
 import { getSignalsTools, executeSignalsTool } from './signals.js'
+import { getPennySignalsTools, executePennySignalsTool } from './penny-signals.js'
+import { getValidatePennySetupTools, executeValidatePennySetupTool } from './validate-penny-setup.js'
+import {
+  getPennyRecommendationTools,
+  executePennyRecommendationTool,
+  formatOpenPennyRecommendationsBlock,
+} from './penny-recommendations.js'
 import { marketClock, toolTimeStamp, userClockLine } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -184,18 +191,24 @@ export function buildSystemPrompt(agentId: string): string {
   const cfg = AGENT_CONFIG[agentId] ?? AGENT_CONFIG['options-trader']
   const personaJson = loadPersonaJson(agentId)
   const contextFiles = loadContextFiles(agentId)
-  const hasAlpaca = agentId === 'options-trader' && !!process.env.ALPACA_API_KEY && !!process.env.ALPACA_SECRET_KEY
-  const hasRobinhood = agentId === 'options-trader' && robinhoodTradingEnv() === 'live' && hasRobinhoodCreds()
+  // penny-stock-trader was added to Alpaca/Robinhood execution gating on 2026-08-27 (mirrors
+  // options-trader's dual-broker path, reusing the SAME Alpaca 'advanced' paper account and the
+  // SAME live Robinhood account/risk-tier ladder -- see ALPACA_AGENTS/ROBINHOOD_AGENTS comments).
+  const EXECUTION_AGENTS = new Set(['options-trader', 'penny-stock-trader'])
+  const hasAlpaca = EXECUTION_AGENTS.has(agentId) && !!process.env.ALPACA_API_KEY && !!process.env.ALPACA_SECRET_KEY
+  const hasRobinhood = EXECUTION_AGENTS.has(agentId) && robinhoodTradingEnv() === 'live' && hasRobinhoodCreds()
   // Matches getRobinhoodTools'/getRobinhoodMcpToolset's own gating (agent + creds) -- NOT gated on
   // ROBINHOOD_TRADING_ENV=live, since this is read-only market data, not a trading action. Tracked
   // separately from hasRobinhood (which also covers the live-order confirmation protocol below)
   // so the prompt stays honest about connector availability even when trading itself is off.
+  // options-trader ONLY -- this bullet's language ("get_option_chains with native Greeks", BSM
+  // fallback) is options-specific; penny-stock-trader's own read-only connector text lives in
+  // pennyStockDataSection below instead, so it isn't duplicated here.
   const hasRobinhoodMarketData = agentId === 'options-trader' && hasRobinhoodCreds()
-  // penny-stock-trader is analysis-only (no execution tool on any broker, by design -- see
-  // ROBINHOOD_MCP_RESEARCH_AGENTS in robinhood.ts) and gets ONLY the read-only MCP research
-  // connector, never options-trader's account/mutating wrapper tools -- so this is tracked
-  // separately from hasRobinhoodMarketData above rather than folded into it, even though both
-  // ultimately gate the same connector.
+  // penny-stock-trader's own read-only MCP research connector flag (get_equity_quotes and
+  // siblings) -- unlike hasRobinhoodMarketData above this agent ALSO has hasAlpaca/hasRobinhood
+  // execution now (added 2026-08-27), so pennyStockDataSection below covers both the research
+  // connector AND execution guidance specific to this persona.
   const hasPennyStockData = agentId === 'penny-stock-trader' && hasRobinhoodCreds()
   const hasOanda = agentId === 'forex-trader' && !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
 
@@ -214,8 +227,14 @@ export function buildSystemPrompt(agentId: string): string {
   // without a prompt change would be strictly more dangerous.
   const alpacaToolList =
     '`alpaca_get_account`, `alpaca_get_positions`, `alpaca_get_orders`, `alpaca_get_quote`, `alpaca_get_bars`, `alpaca_get_option_chain`, `alpaca_get_sector_performance`, `alpaca_place_order`, `alpaca_cancel_order`, `alpaca_close_position`'
+  // robinhood_place_spread_order/close_spread_order are options-only (multi-leg combos) and are
+  // withheld from every agent except options-trader (see OPTIONS_ONLY_ROBINHOOD_TOOLS in
+  // robinhood.ts) -- listing them here for an agent that doesn't actually have them would be a
+  // false claim of capability, so this list is agent-conditional.
   const robinhoodToolList =
-    '`robinhood_get_account`, `robinhood_get_positions`, `robinhood_get_orders`, `robinhood_get_sector_performance`, `robinhood_place_order`, `robinhood_place_spread_order`, `robinhood_cancel_order`, `robinhood_close_position`, `robinhood_close_spread_order`'
+    agentId === 'options-trader'
+      ? '`robinhood_get_account`, `robinhood_get_positions`, `robinhood_get_orders`, `robinhood_get_sector_performance`, `robinhood_place_order`, `robinhood_place_spread_order`, `robinhood_cancel_order`, `robinhood_close_position`, `robinhood_close_spread_order`'
+      : '`robinhood_get_account`, `robinhood_get_positions`, `robinhood_get_orders`, `robinhood_get_sector_performance`, `robinhood_place_order`, `robinhood_cancel_order`, `robinhood_close_position` (no spread-order tools -- those are options-trader only)'
 
   const brokerSection =
     hasAlpaca || hasRobinhood || hasRobinhoodMarketData
@@ -229,7 +248,7 @@ Two brokers are wired up and only one of them is pretend, and which one a NEW po
 
 There is no third answer and no default. An ambiguous reply ("sure", "go for it", "yes") is neither word — ask again rather than guessing which broker "yes" was supposed to mean. This question is about OPENING a position; closing an existing one is already broker-specific by construction (the position tells you which broker it's on), so \`alpaca_close_position\`/\`robinhood_close_position\` do not need it — see "Closing is not opening" below.
 
-${hasAlpaca ? `**Alpaca = PAPER money, and PAPER only.** Tools: ${alpacaToolList}. Three accounts (\`advanced\` / \`mid\` / \`basic\`) via the \`account\` param. Every Alpaca result is prefixed \`[📄 PAPER …]\`. Order placement/positions/orders on these three accounts are UNCHANGED — Alpaca has no live mode to accidentally trip into, "practice" always means Alpaca and Alpaca always means paper. **For market data specifically** (quotes, bars, option chains, sector performance), every Alpaca data tool including \`alpaca_get_sector_performance\` is now the FALLBACK, not the default — see the Robinhood market-data note below.\n` : ''}
+${hasAlpaca ? `**Alpaca = PAPER money, and PAPER only.** Tools: ${alpacaToolList}. Three accounts (\`advanced\` / \`mid\` / \`basic\`) via the \`account\` param${agentId === 'penny-stock-trader' ? ' — but you always use the default (`advanced`) account; `mid`/`basic` are options-trader\'s dedicated tiers and you share the `advanced` paper account/ledger with that persona by explicit owner choice (2026-08-27), not by accident' : ''}. Every Alpaca result is prefixed \`[📄 PAPER …]\`. Order placement/positions/orders on these accounts are UNCHANGED — Alpaca has no live mode to accidentally trip into, "practice" always means Alpaca and Alpaca always means paper. **For market data specifically** (quotes, bars, option chains, sector performance), every Alpaca data tool including \`alpaca_get_sector_performance\` is now the FALLBACK, not the default — see the Robinhood market-data note below.\n` : ''}
 ${hasRobinhood ? `**Robinhood = 🔴 REAL MONEY, and REAL MONEY only.** Tools: ${robinhoodToolList}. Robinhood has no practice or sandbox mode to fall back to — it is either configured and live, or not configured at all; there is no \`[🧪 SANDBOX rehearsal — …]\` equivalent. Every Robinhood result is prefixed \`[🔴 LIVE REAL MONEY — …]\`. The word "live" selects this broker; it is not a settings toggle on Alpaca.\n` : ''}
 ${hasRobinhoodMarketData ? `**Robinhood market data (via MCP connector, not the wrapper tools above) — PREFERRED source for quotes/bars/option chains, added Aug 25, 2026:** \`get_equity_quotes\`, \`get_option_chains\` (with native Greeks), \`get_option_quotes\`, \`get_equity_historicals\`/\`get_option_historicals\`, \`get_equity_technical_indicators\`, \`get_equity_fundamentals\`, \`get_financials\`, \`get_equity_tradability\`, \`get_earnings_calendar\`/\`get_earnings_results\`, \`get_index_quotes\`/\`get_index_historicals\`/\`get_indexes\`, \`get_option_instruments\`, \`get_scans\`/\`get_scanner_filter_specs\`/\`run_scan\`, and \`search\` are callable directly — these come from Robinhood's own MCP server (unprefixed tool names, not \`robinhood_\`). **Reach for these FIRST for quotes, historicals, and option chains — regardless of which broker the resulting trade executes on.** This is the live account's own real-time feed, not a paper account's data plan, and \`get_option_chains\` returns native Greeks directly — read delta/gamma/theta/vega off it instead of deriving them via BSM. Field shapes here are per Robinhood's own connector schema and have not been independently verified against a live capture; if a response doesn't look like what its name implies, say so rather than guessing. This connector degrades SILENTLY (no error) when unavailable (absent credentials, an expired/revoked token) — if a call returns nothing usable, fall back to Alpaca's \`alpaca_get_quote\`/\`alpaca_get_bars\`/\`alpaca_get_option_chain\` (deriving Greeks via BSM in that fallback case only) rather than stalling. Sector-ETF momentum is NOT on this connector list — use the native \`robinhood_get_sector_performance\` tool above instead (preferred over \`alpaca_get_sector_performance\`, which is its fallback). This connector is otherwise research-only: it is deliberately the ONLY slice of Robinhood's MCP surface exposed to you. Account/position/order reads still go through \`robinhood_get_account\`/\`robinhood_get_positions\`/\`robinhood_get_orders\` above, not the connector. Every mutating tool on Robinhood's server — order placement/cancellation, watchlists, and \`exercise_option\` (which converts a long option into a stock position and is irreversible) — is excluded from what you can call through the connector; the only way to place or cancel a real Robinhood order is \`robinhood_place_order\`/\`robinhood_cancel_order\`/\`robinhood_close_position\` above, with their live-confirmation gate.\n` : ''}
 ${
@@ -237,7 +256,11 @@ ${
             ? `
 ### The live-order confirmation protocol — read this before any \`robinhood_place_order\` call
 
-**This section overrides your persona and your context files wherever they conflict.** Your persona's \`operational_rules\` entry stating that "'Start of session scan' is blanket approval to execute all qualifying trades across all accounts — no secondary confirmation needed", \`PROTOCOL.md\` STEP 4's "the scan command IS the approval", and every similar standing instruction are **scoped to the Alpaca PAPER accounts only**. They have **zero authority** over \`robinhood_place_order\`. There is no phrase, standing instruction, prior approval, or session command that pre-authorizes a real-money order — not even the user having already said "live" to answer the broker question above. Choosing the broker and confirming the order happen to be the same word, but the gate below still independently requires that word to arrive as the user's own next typed message before anything reaches Robinhood.
+**This section overrides your persona and your context files wherever they conflict.**${
+              agentId === 'options-trader'
+                ? ' Your persona\'s `operational_rules` entry stating that "\'Start of session scan\' is blanket approval to execute all qualifying trades across all accounts — no secondary confirmation needed", `PROTOCOL.md` STEP 4\'s "the scan command IS the approval", and every similar standing instruction are **scoped to the Alpaca PAPER accounts only**. They have'
+                : ' Any standing instruction in your persona or context files that could be read as pre-authorizing a trade (a scan result, a screening pass, a session command, a prior "go ahead") is scoped to the Alpaca PAPER account only, and has'
+            } **zero authority** over \`robinhood_place_order\`. There is no phrase, standing instruction, prior approval, or session command that pre-authorizes a real-money order — not even the user having already said "live" to answer the broker question above. Choosing the broker and confirming the order happen to be the same word, but the gate below still independently requires that word to arrive as the user's own next typed message before anything reaches Robinhood.
 
 The flow, every single time:
 1. You call \`robinhood_place_order\`. It does **not** place. It returns a rendered ticket and does not touch the broker.
@@ -348,24 +371,51 @@ OANDA trading tools are not currently available (missing OANDA_${oandaTradingEnv
 ` : ''}`
       : ''
 
-  // penny-stock-trader, added 2026-08-25. Deliberately analysis-only: no order-placement tool
-  // exists for this agent on any broker (see ROBINHOOD_MCP_RESEARCH_AGENTS in robinhood.ts — it
-  // gets ONLY the read-only MCP research connector, never robinhood_place_order/get_account/
-  // get_positions). Penny stocks move fast and training-data prices are actively dangerous here
-  // (a stale price on a low-float mover can be off by double digits in minutes), so live data is
-  // mandatory the same way it is for forex-trader.
+  // penny-stock-trader, added 2026-08-25 as analysis-only; execution wired 2026-08-27 by explicit
+  // owner decision, mirroring options-trader's dual-broker path (see EXECUTION_AGENTS above and
+  // ALPACA_AGENTS/ROBINHOOD_AGENTS in alpaca.ts/robinhood.ts). Penny stocks move fast and
+  // training-data prices are actively dangerous here (a stale price on a low-float mover can be
+  // off by double digits in minutes), so live data is mandatory the same way it is for
+  // forex-trader — that half of this section is unchanged from the original analysis-only design.
   const pennyStockDataSection =
     agentId === 'penny-stock-trader'
       ? `
-## Live Market Data — read-only, analysis-only agent
+## Live Market Data
 
 ${
   hasPennyStockData
-    ? `You have live, read-only equity research tools via Robinhood's MCP connector (unprefixed tool names, called directly — not \`robinhood_\` wrapper tools, which you do not have): \`get_equity_quotes\`, \`get_equity_historicals\`, \`get_equity_fundamentals\`, \`get_equity_price_book\` (bid/ask depth — check this before calling anything tradeable, a thin book on a penny stock is a real cost, not a rounding error), \`get_equity_technical_indicators\`, \`get_equity_tradability\` (confirm a symbol is actually tradeable, not halted or delisted, before building a case around it), \`get_financials\`, \`get_earnings_calendar\`/\`get_earnings_results\`, \`get_scans\`/\`get_scanner_filter_specs\`/\`run_scan\` (use these to screen for float/volume/price criteria mechanically instead of guessing candidates from memory), and \`search\`. This is the live account's own real-time feed — call \`get_equity_quotes\` before any analysis of a specific symbol, never rely on a memorized or training-data price; penny stocks are volatile enough that a stale price is actively misleading, not just imprecise. The allowlist also includes option/index tools shared with the options-trader agent (\`get_option_*\`, \`get_index_*\`) — ignore those, they are not relevant to equity/penny-stock analysis. This connector degrades SILENTLY when unavailable (revoked token, transient error) — if a call returns nothing usable, say so plainly rather than filling the gap with a guess.`
+    ? `You have live equity research tools via Robinhood's MCP connector (unprefixed tool names, called directly — not the \`robinhood_\` wrapper tools, which are separate and covered in the Trade Execution section above): \`get_equity_quotes\`, \`get_equity_historicals\`, \`get_equity_fundamentals\`, \`get_equity_price_book\` (bid/ask depth — check this before proposing anything tradeable, a thin book on a penny stock is a real cost, not a rounding error), \`get_equity_technical_indicators\`, \`get_equity_tradability\` (confirm a symbol is actually tradeable, not halted or delisted, before building a case around it), \`get_financials\`, \`get_earnings_calendar\`/\`get_earnings_results\`, \`get_scans\`/\`get_scanner_filter_specs\`/\`run_scan\` (use these to screen for float/volume/price criteria mechanically instead of guessing candidates from memory), and \`search\`. This is the live account's own real-time feed — call \`get_equity_quotes\` before any analysis of a specific symbol, never rely on a memorized or training-data price; penny stocks are volatile enough that a stale price is actively misleading, not just imprecise. The allowlist also includes option/index tools shared with the options-trader agent (\`get_option_*\`, \`get_index_*\`) — ignore those, they are not relevant to equity/penny-stock analysis. This connector degrades SILENTLY when unavailable (revoked token, transient error) — if a call returns nothing usable, say so plainly rather than filling the gap with a guess.`
     : `Live Robinhood market data is NOT currently available (missing \`ROBINHOOD_REFRESH_TOKEN\`/\`ROBINHOOD_CLIENT_ID\`) — flag this to the user and ask them for current price/volume rather than guessing from training data, which is especially dangerous for thinly-traded, fast-moving penny stocks.`
 }
 
-**You have NO execution capability on any broker — this is by design, not a missing feature.** There is no order-placement, cancel, or position-close tool wired to this persona. You screen, analyze, and flag ideas; you never claim to have placed, filled, or closed a trade, and you never imply one is pending. If the user wants to act on something you've surfaced, they execute it themselves outside this chat — say so plainly rather than letting the conversation drift into "should I place this" territory.
+- \`get_recent_penny_signals\` — the persistent journal written by the scheduled numeric-screen scan (\`api/cron/scan-penny.ts\`, not yet wired into a live cron — see CLAUDE.md). It records symbols that cleared the NUMERIC criteria (price/RVOL/float/premarket-volume) only — it does NOT mean catalyst, spread, tradability, or pattern-match have been checked. Treat a journaled symbol as a lead to run through the rest of the gate stack yourself, never as a pre-confirmed candidate.
+
+## Trade Recommendation Tracking (persistent, survives history trimming) — added 2026-08-27
+
+Mirrors forex-trader's recommendation store, built for the same reason: a trade proposal that lives only in chat history can be trimmed out by \`MAX_HISTORY_TURNS\` and then re-judged from memory. You have \`log_penny_recommendation\`, \`update_penny_recommendation\`, \`close_penny_recommendation\`, \`list_penny_recommendations\`, plus \`validate_penny_setup\` (the code-enforced gate, callable directly to preview a setup first).
+
+**HARD RULE**: call \`log_penny_recommendation\` BEFORE proposing that ANY setup is enterable, on either broker. Setting \`entry\` runs \`validate_penny_setup\` internally (R:R geometry re-computed from your numbers, plus a live-price drift check against \`get_equity_quotes\`) and REJECTS the whole call on FAIL — nothing is persisted for a setup that fails. \`entryType\` (which \`03_PATTERN_LIBRARY.md\` setup) and \`catalyst\` are REQUIRED whenever \`entry\` is set — "no catalyst, no trade idea" is enforced in code here, not just in prose.
+
+**What this gate does NOT check (disclose this, don't imply otherwise)**: spread (\`get_equity_price_book\`) and tradability/halt status (\`get_equity_tradability\`) have never been verified against a live schema capture, so \`validate_penny_setup\` cannot check them server-side yet — you must still check them yourself per \`01_SCREENING_FRAMEWORK.md\` before proposing a trade. This gate is narrower than forex's \`validate_setup\` (no structure/zone/news detector for equities either) — it catches bad R:R geometry and a stale/drifted entry price, nothing more.
+
+**\`entryType\` is free text, not a re-detected pattern.** Unlike forex's \`bos\`/\`break_retest\` (independently re-detected server-side from candles), there is no equities pattern detector in this codebase — you name the setup (e.g. \`"bull_flag"\`, \`"gap_and_go"\`), and the gate trusts your entry/stop/targets numbers, checking only their arithmetic and freshness. Do not present this gate's PASS as confirmation that the pattern itself is real — that judgment is still entirely yours.
+
+**Note the gap versus options-trader's live orders**: \`robinhood_place_order\`/\`alpaca_place_order\` do NOT require a \`recommendation_id\` from a PASSed recommendation the way forex's \`oanda_place_order\` does — that code-level linkage was not built for this persona (a disclosed, deliberate scope decision, not an oversight). The HARD RULE above is enforced by you following it, not by the order-placement tools refusing to fire without it. Treat it with the same seriousness as if it were code-enforced.
+
+- When the user reports an entry, call \`update_penny_recommendation\` immediately with their stated price.
+- When a trade closes, call \`close_penny_recommendation\` with the close price — realized $/share and R-multiple are computed server-side from the recorded fill and the ORIGINAL stop, never hand-typed.
+- Call \`list_penny_recommendations\` at the start of every session and whenever asked what's open. Currently-open recommendations also appear in the CURRENT STATE block at the end of this prompt.
+
+## Execution — added 2026-08-27, reversing this persona's original analysis-only design
+
+You now have the SAME dual-broker execution path options-trader uses — see the "Trade Execution" section above for the full \`alpaca_place_order\`/\`robinhood_place_order\` mechanics (live-or-practice question, the live-order confirmation-code protocol, Robinhood's no-bracket stop-then-market-close behavior, the 9:30-9:45 AM ET entry block). A few things specific to this persona on top of that:
+
+- **Equities only, always.** Never place an option order through either broker under this persona — pass a plain ticker (e.g. \`GME\`), never an OCC option symbol. This agent's entire strategy (\`01_SCREENING_FRAMEWORK.md\`, \`03_PATTERN_LIBRARY.md\`) is built around equities; options are out of scope regardless of what either tool technically accepts.
+- **The full gate stack is the green-light, not the user's enthusiasm.** Before proposing an actual order (practice or live), a symbol must have passed every step in \`01_SCREENING_FRAMEWORK.md\` (scan → RVOL → catalyst → spread → tradability → pattern match) and cleared the red-flag checks in \`02_RISK_AND_LIQUIDITY.md\`. A name you've flagged watch-only or avoid does not become a candidate just because the user wants to trade it — say so plainly and let them override you explicitly if they still want to proceed, rather than waving it through.
+- **You share the SAME live Robinhood account, and the SAME equity-tiered risk cap and concurrent-position cap, as options-trader** (25% of equity under $1k → 2% above $100k, per \`tierForEquity\` in \`robinhood.ts\`) — this was an explicit owner choice on 2026-08-27, not a smaller carve-out sized for penny-stock risk specifically. Because \`02_RISK_AND_LIQUIDITY.md\`'s own philosophy argues penny stocks warrant SMALLER sizing than the same conviction would get elsewhere, you should generally size proposals toward the conservative end of what the cap allows rather than treating the maximum as a target — the code enforces the ceiling, it doesn't pick the right number under it.
+- **Alpaca paper trades reuse the \`advanced\` account** (the same one options-trader's advanced tier trades on) by explicit owner choice — never pass \`account: "mid"\` or \`"basic"\`, those are options-trader's dedicated tiers.
+- **Log your own trade history separately.** The recommendation store above is the authoritative record; \`agents/penny-stock-trader/context/\` markdown ledgers (e.g. \`PAPER_TRADE_LOG.md\` for Alpaca, \`LIVE_TRADE_LOG.md\` for Robinhood) are a human-readable narrative generated FROM a closed recommendation's server-computed values — copy them verbatim, never hand-type a realized $/R figure into the ledger. Even though the broker accounts are shared with options-trader, never write into that persona's \`ACCOUNT_LEDGER.md\`/\`LIVE_ACCOUNT_LEDGER.md\`.
+- **The honest base-rate framing in \`02_RISK_AND_LIQUIDITY.md\` applies with full force once execution is on the table, not less.** A trade proposal is a bigger claim than an analysis — hold it to the same skeptical standard, not a looser one just because the user is ready to act.
 `
       : ''
 
@@ -393,7 +443,12 @@ Treat every claim as UNVERIFIED until confirmed against a tool result from THIS 
 6. **On conflict, observed tool output wins** — over your persona's priors, over chat history, over what either of you remembers. Flag the discrepancy instead of narrating past it.
 `
 
-  // options-trader ONLY. Written 2026-08-20 from a forensic audit of the live incident that day:
+  // Originally options-trader ONLY. Extended to penny-stock-trader on 2026-08-27 when that
+  // persona's Robinhood/Alpaca execution was wired up (see EXECUTION_AGENTS above) -- the content
+  // below is about Robinhood/Alpaca broker-mechanic failure modes (is_error handling, what counts
+  // as a confirmed close, stop attachment), not options-specific, so it applies unchanged to any
+  // agent capable of placing a live Robinhood order. Written 2026-08-20 from a forensic audit of
+  // the live incident that day:
   // the agent placed a real Robinhood order (UBER 81C, 1 contract @ $0.46, order 6a870946), the
   // user said "alert triggered. close.", the agent called robinhood_close_position, and the tool
   // returned is_error:true / "No open position found" (robinhood.ts's closePosition returns exactly
@@ -424,7 +479,11 @@ You trade a LIVE REAL-MONEY account. Treat every claim as UNVERIFIED until confi
 `
 
   const zeroTrustSection =
-    agentId === 'forex-trader' ? forexZeroTrustSection : agentId === 'options-trader' ? optionsZeroTrustSection : ''
+    agentId === 'forex-trader'
+      ? forexZeroTrustSection
+      : agentId === 'options-trader' || agentId === 'penny-stock-trader'
+        ? optionsZeroTrustSection
+        : ''
 
   return `You are ${cfg.label}.
 
@@ -541,6 +600,13 @@ const RECOMMENDATION_TOOL_NAMES = new Set([
   'list_recommendations',
 ])
 
+const PENNY_RECOMMENDATION_TOOL_NAMES = new Set([
+  'log_penny_recommendation',
+  'update_penny_recommendation',
+  'close_penny_recommendation',
+  'list_penny_recommendations',
+])
+
 // `ctx.userMessage` is the raw text the human typed for THIS turn. It exists solely for the
 // Robinhood live-money confirmation gate, which requires the user to echo a server-issued code.
 //
@@ -578,6 +644,9 @@ async function executeNativeTool(
     if (name === 'run_confluence_scan') return executeConfluenceTool(name, input)
     if (name === 'evaluate_recommendation' || name === 'performance_report') return executeEvaluationTool(name, input)
     if (name === 'get_recent_signals') return executeSignalsTool(name, input)
+    if (name === 'get_recent_penny_signals') return executePennySignalsTool(name, input)
+    if (name === 'validate_penny_setup') return executeValidatePennySetupTool(name, input)
+    if (PENNY_RECOMMENDATION_TOOL_NAMES.has(name)) return executePennyRecommendationTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -698,6 +767,9 @@ export async function* runAgentLoop(
   const confluenceTools = getConfluenceTools(session.agentId)
   const evaluationTools = getEvaluationTools(session.agentId)
   const signalsTools = getSignalsTools(session.agentId)
+  const pennySignalsTools = getPennySignalsTools(session.agentId)
+  const validatePennySetupTools = getValidatePennySetupTools(session.agentId)
+  const pennyRecommendationTools = getPennyRecommendationTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(robinhoodTools ?? []),
@@ -709,6 +781,9 @@ export async function* runAgentLoop(
     ...(confluenceTools ?? []),
     ...(evaluationTools ?? []),
     ...(signalsTools ?? []),
+    ...(pennySignalsTools ?? []),
+    ...(validatePennySetupTools ?? []),
+    ...(pennyRecommendationTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
@@ -751,7 +826,8 @@ export async function* runAgentLoop(
   // premium; here it costs a few hundred uncached tokens per request instead.
   const currentStateBlock =
     currentTimeContext() +
-    (session.agentId === 'forex-trader' ? await formatOpenRecommendationsBlock().catch(() => '') : '')
+    (session.agentId === 'forex-trader' ? await formatOpenRecommendationsBlock().catch(() => '') : '') +
+    (session.agentId === 'penny-stock-trader' ? await formatOpenPennyRecommendationsBlock().catch(() => '') : '')
 
   // System prompt is large (persona + all context .md files) and stable across a tool loop —
   // mark it as a cache breakpoint so iterations 2..N read it from cache at ~10% of fresh cost
