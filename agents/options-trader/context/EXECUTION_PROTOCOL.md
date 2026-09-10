@@ -236,6 +236,17 @@ Risk formula: `dollarRisk = |entry − stop| × qty × multiplier` (multiplier =
 - **65–74**: 50% of tier risk
 - **<65**: NO TRADE
 
+### **Reload Sizing on a Repeated Trigger (added Sep 9, 2026)**
+
+A "reload" is the SAME level/trigger firing again within the SAME session after an earlier entry off it already closed (won, lost, or stopped to breakeven) — not a brand-new setup. A level that has already paid out once carries different (generally higher chop/failure) risk on the next touch, not equal risk, so a reload never gets full-tier sizing regardless of what its own conviction score would otherwise justify:
+
+- **A reload's risk is capped at the 65–74 conviction tier's sizing (50% of tier risk)** — even when the reload's own conviction score reads 85+.
+- This caps ADDITIVELY with the existing conviction multiplier, never overrides it upward: if the reload's own conviction score would already imply less than 50% (e.g. a 70 read → 50% anyway), use the lower of the two — never let the reload floor become a reason to size UP a genuinely low-conviction re-entry.
+- Applies per level, per session — a third re-trigger of the same level is sized the same as the second (this rule doesn't ratchet size down further with each repeat; it sets one ceiling for "not the first touch").
+- Does not apply across sessions — a level that held yesterday and triggers again today on a fresh session is a new setup at full eligible sizing, not a reload.
+
+**Source note**: distilled from public trading-style research on a 0DTE SPX/SPY trader (LordOf0dte / @TheTradingNinja, no verified track record, compiled 2026-09-02) — most of what was reviewed (invalidation-level discipline, partial-profit-taking on large winners, small-size-first philosophy) turned out to already be covered by this protocol's existing UNIVERSAL VOCABULARY, Partial Profit Taking, and Tiered Risk Schedule sections, so it was left alone rather than restated. This reload-sizing rule was the one genuinely new, non-instrument-specific piece — everything else in that source (the SMA-dive pattern itself, specific SPX trigger levels, hedged same-strike entries) was deliberately NOT adopted: unverified, discretionary, and tied to a paid-alert seller's own unaudited posts, not measured or backtested by this codebase.
+
 **Robinhood LIVE override:** the tiered %-of-equity formula above governs Alpaca PAPER. Robinhood LIVE uses its own fixed, premium-based sizing formula instead (1 contract, 50% max deploy) — the stop/target percentages depend on which strategy a candidate qualifies under: **−50%/+75% of premium for Option C** (swing) or **−30%/+45% of premium for Option D** (scalp, added Aug 20, 2026). Both run every session; selection is per-candidate on whether a real M5 trigger is firing, not on VIX. See the Sizing Formula in `LIVE_ACCOUNT_LEDGER.md`. It converges back onto the shared tiered schedule once Robinhood equity clears $1,000 (see that file's Growth Roadmap).
 
 ### **Hard NO-TRADE Conditions**

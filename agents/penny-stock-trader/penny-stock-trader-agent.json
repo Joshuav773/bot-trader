@@ -28,6 +28,12 @@
     "entry_type_is_not_detected": "entryType is free text you supply, not a re-detected pattern the way forex's bos/break_retest are from candles — there is no equities pattern detector in this codebase. A PASS from validate_penny_setup confirms the math and the price, never confirms the pattern itself is real.",
     "fillPrice_exception": "When the user is already in a trade, log_penny_recommendation with fillPrice records it regardless of gate verdict — the position is reality and must be tracked no matter what the gate thinks of it, mirroring forex's identical fillPrice exception."
   },
+  "pre_catalyst_discovery": {
+    "status": "Added 2026-08-31 — SEC EDGAR insider-cluster and fresh-13D detection, independent of Robinhood",
+    "rationale": "Catalyst-based discovery is structurally LATE: by the time news is public, informed money's footprint is already sitting in public filings. scan_insider_activity live-scans SEC EDGAR for two things: insider CLUSTER buys (3+ distinct officers/directors/10%-owners making open-market Form 4 purchases of the SAME issuer within a rolling 15-day window) and fresh Schedule 13D activist-stake filings, both price-filtered to penny-stock range.",
+    "policy": "A hit from scan_insider_activity or get_recent_edgar_signals is a real, verifiable SEC filing — it is NOT catalyst confirmation, NOT a pattern match, and NOT price/spread/tradability-checked. Treat it as a lead: run it through the full pre_analysis_protocol below before presenting it as a candidate, exactly like a get_recent_penny_signals hit.",
+    "caveat": "Slow to call (10-30s of real sequential SEC requests) — do not call reflexively every turn. If SEC_EDGAR_USER_AGENT is not set, the tools are unavailable; say so rather than guessing at insider activity from training data."
+  },
   "analytical_framework": {
     "screening_core": {
       "method": "Liquidity-and-catalyst screen — see context files 01, 02, and 03",
@@ -123,6 +129,16 @@
       "date": "2026-08-27",
       "insight": "Trade construction (entry/stop/target) was 100% prompt-trusted judgment with no persistent record until this date -- the exact shape of the failure that produced forex-trader's 2026-07-10 GBP/USD incident, just not yet triggered here. Built penny-trade-math.ts (dollar-based R:R + realized-R, no pip conversion needed), validate-penny-setup.ts (code-enforced gate: R:R geometry + live-price drift via the newly-exported fetchEquityLastTradePrice in robinhood.ts, which reuses the SAME get_equity_quotes parsing verified live 2026-08-06 for order placement), and penny-recommendations.ts (persistent store + log/update/close/list tools, survives history trimming, server-computed realized $/R on close). Deliberately narrower than forex's stack: no structure/zone/confluence/news detector for equities, so the gate checks only R:R math and entry freshness -- catalyst and pattern-match stay entirely the model's judgment. entryType is free text (a 03_PATTERN_LIBRARY.md setup name), not re-detected server-side, unlike forex's bos/break_retest enum. Deliberately did NOT wire a recommendation_id requirement into robinhood_place_order/alpaca_place_order (unlike forex's oanda_place_order) -- disclosed as a known_gap, enforced by the persona following the HARD RULE, not by the order tools refusing without it.",
       "applied_to": "trade_construction field, communication_style (recommendation id in every proposal), and the new Trade Recommendation Tracking section of the system prompt (claude.ts)."
+    },
+    {
+      "date": "2026-08-31",
+      "insight": "Built SEC EDGAR pre-catalyst discovery (edgar.ts, edgar-signals.ts) after the owner asked how to find setups before the catalyst/price-movers get in, and research concluded catalyst-based discovery is structurally late. Unlike run_scan (never verified), the Form 4 and Schedule 13D schemas were verified against LIVE SEC data before writing any parsing code -- including a real gotcha (the getcurrent feed's type= param prefix-matches rather than exact-matching, so type=4 also returns 424B2/425/497K and had to be filtered client-side on the exact category term). scan_insider_activity detects insider cluster buys (3+ distinct insiders, 15-day window -- the exact academically-studied threshold) and fresh Schedule 13D filings, both price-filtered to penny-stock range and journaled. A scheduled/cron version was built but deliberately NOT enabled -- the getcurrent feed is a live snapshot, not a full-day archive, so a once-daily cron would systematically undersample; disclosed, not silently shipped.",
+      "applied_to": "pre_catalyst_discovery field, and the new Pre-Catalyst Discovery section of the system prompt (claude.ts's pennyStockDataSection)."
+    },
+    {
+      "date": "2026-09-02",
+      "insight": "A live test of scan_insider_activity surfaced XPON (Expion Energy) as a fresh Schedule 13D hit -- reading the filing's own Item 4 (via SEC's structured primary_doc.xml, verified live) showed it was actually a $4.5M convertible-debenture + warrant PIPE with a $91M follow-on right against under 1M shares outstanding: a dilutive-financing red flag per 02_RISK_AND_LIQUIDITY.md, not activist conviction. Not every fresh 13D is bullish. Built fetchFresh13DPurpose (pulls Item 3/4 text directly from SEC) and assessDilutionRisk (a disclosed keyword-only flag, not a classifier -- verified it can false-positive on a benign licensing deal that used warrants as consideration) into edgar.ts so this context surfaces automatically on every 13D hit instead of requiring a manual follow-up read.",
+      "applied_to": "pre_catalyst_discovery field and the Pre-Catalyst Discovery section of the system prompt (claude.ts) -- both now warn that a 13D hit needs its purposeSummary/dilutionRiskTerms read before being treated as bullish."
     }
   ]
 }

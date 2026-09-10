@@ -29,6 +29,8 @@ import {
   executePennyRecommendationTool,
   formatOpenPennyRecommendationsBlock,
 } from './penny-recommendations.js'
+import { getEdgarScanTools, executeEdgarScanTool, hasEdgarUserAgent } from './edgar.js'
+import { getEdgarSignalsTools, executeEdgarSignalsTool } from './edgar-signals.js'
 import { marketClock, toolTimeStamp, userClockLine } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -210,6 +212,9 @@ export function buildSystemPrompt(agentId: string): string {
   // execution now (added 2026-08-27), so pennyStockDataSection below covers both the research
   // connector AND execution guidance specific to this persona.
   const hasPennyStockData = agentId === 'penny-stock-trader' && hasRobinhoodCreds()
+  // SEC EDGAR pre-catalyst discovery (2026-08-31) -- independent of Robinhood entirely, gated only
+  // on SEC_EDGAR_USER_AGENT being set (see edgar.ts's file header for why that's required).
+  const hasEdgarData = agentId === 'penny-stock-trader' && hasEdgarUserAgent()
   const hasOanda = agentId === 'forex-trader' && !!process.env.OANDA_API_KEY && !!process.env.OANDA_ACCOUNT_ID
 
   const contextSection = contextFiles.length
@@ -389,6 +394,14 @@ ${
 }
 
 - \`get_recent_penny_signals\` — the persistent journal written by the scheduled numeric-screen scan (\`api/cron/scan-penny.ts\`, not yet wired into a live cron — see CLAUDE.md). It records symbols that cleared the NUMERIC criteria (price/RVOL/float/premarket-volume) only — it does NOT mean catalyst, spread, tradability, or pattern-match have been checked. Treat a journaled symbol as a lead to run through the rest of the gate stack yourself, never as a pre-confirmed candidate.
+
+## Pre-Catalyst Discovery (SEC EDGAR, independent of Robinhood) — added 2026-08-31
+
+Catalyst-based discovery is structurally LATE: by the time news is public, informed money's footprint is already sitting in public SEC filings. ${
+  hasEdgarData
+    ? `\`scan_insider_activity\` live-scans SEC EDGAR's real-time filing feeds for two things: insider CLUSTER buys (3+ distinct officers/directors/10%-owners making open-market Form 4 purchases of the SAME issuer within a rolling 15-day window — academically linked to real forward excess returns) and fresh Schedule 13D activist-stake filings (a new 5%+ stake with activist intent — historically visible starting ~1 month before the filing date, since the position was built quietly first). Results are filtered to penny-stock price range when a live price resolves. **A fresh 13D is NOT automatically bullish** — some are dilutive PIPE/convertible-financing deals that happen to cross 5% ownership, not real activism (a live example: a $4.5M convertible debenture + warrants + a $91M follow-on right, against under 1M shares outstanding, is a dilution red flag per 02_RISK_AND_LIQUIDITY.md, not a catalyst). Each 13D hit's \`purposeSummary\` is the filing's own Item 3/4 text pulled straight from SEC — read it, it's usually the fastest catalyst check there is — and \`dilutionRiskTerms\` flags financing-structure keywords found in it (a "read closely" flag, not a verdict — it can false-positive on a benign deal, e.g. a warrant used as licensing consideration). A hit is a real, verifiable SEC filing — it is NOT catalyst confirmation, NOT a pattern match, and NOT price/spread/tradability-checked; run it through the normal gate stack before treating it as a candidate. It's slow (10-30s of real sequential SEC requests) — don't call it reflexively every turn. \`get_recent_edgar_signals\` reads what's already been found without hitting SEC again.`
+    : `NOT currently available — \`SEC_EDGAR_USER_AGENT\` is not set (SEC requires an identifying User-Agent on every request). Flag this to the user rather than guessing at insider activity from training data.`
+}
 
 ## Trade Recommendation Tracking (persistent, survives history trimming) — added 2026-08-27
 
@@ -647,6 +660,8 @@ async function executeNativeTool(
     if (name === 'get_recent_penny_signals') return executePennySignalsTool(name, input)
     if (name === 'validate_penny_setup') return executeValidatePennySetupTool(name, input)
     if (PENNY_RECOMMENDATION_TOOL_NAMES.has(name)) return executePennyRecommendationTool(name, input)
+    if (name === 'scan_insider_activity') return executeEdgarScanTool(name, input)
+    if (name === 'get_recent_edgar_signals') return executeEdgarSignalsTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -770,6 +785,8 @@ export async function* runAgentLoop(
   const pennySignalsTools = getPennySignalsTools(session.agentId)
   const validatePennySetupTools = getValidatePennySetupTools(session.agentId)
   const pennyRecommendationTools = getPennyRecommendationTools(session.agentId)
+  const edgarScanTools = getEdgarScanTools(session.agentId)
+  const edgarSignalsTools = getEdgarSignalsTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(robinhoodTools ?? []),
@@ -784,6 +801,8 @@ export async function* runAgentLoop(
     ...(pennySignalsTools ?? []),
     ...(validatePennySetupTools ?? []),
     ...(pennyRecommendationTools ?? []),
+    ...(edgarScanTools ?? []),
+    ...(edgarSignalsTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
