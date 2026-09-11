@@ -25,9 +25,11 @@
 - 2–3 high-quality setups per week is enough
 - Signs of greed: trading every move, staying past your target, re-entering immediately after close
 
-**Partial Profits (MOHLTTR)**
-- When floating 25–30%+ of account: close at least half, move stop to breakeven
-- Consistent small wins compounding > one home run that reverses
+**Exit at the Committed Target**
+- Targets are pre-committed by the gate at signal time (T1, or T2-only on a rescued setup) — on a trade going your way, closing early on discretion overrides a measured decision, not risk management
+- This governs WINNERS only. Exiting because structure invalidated the thesis is not early exit — that is the "fear of being wrong" rule above, and it still applies
+- Measured (Round 7, BOS): the R:R-floor-failing population wins 83.5% at T1 but pays only +0.122R multi-year; exiting those same trades at T2 instead pays +0.506R/278 trades unfiltered, +0.598R/198 trades (65.7% win) gated — a high hit rate at a near exit is not the same as making money
+- Partial scale-out, moving the stop to breakeven, and trailing stops are NOT measured in this system — if used, treat as unvalidated, not as a safer default
 
 **Patience**
 - Enter at the BASE (Higher Low in uptrend, Lower High in downtrend) — not midpoints
@@ -45,5 +47,10 @@
 - [ ] Is my stop outside the wick extreme — not a tight arbitrary dollar amount?
 - [ ] Have I had 2+ losses today? If yes → stop for the day
 - [ ] Am I entering because of FOMO, or because the setup is genuinely there?
-- [ ] Do I have a partial profit plan (MOHLTTR)?
+- [ ] Am I exiting at the gate-committed target (T1, or T2 if rescued), not closing early on discretion?
 - [ ] Is my lot size small enough that a loss won't trigger emotional revenge?
+
+## Sources reviewed
+- Reviewed 2026-09-08: "10,000+ Hours Of Trading Psychology In Under 45 Minutes", PropFirmTrader (YouTube, 2026-09-07).
+- Its one substantive behavioural claim — traders most often fail by closing winners early — matches this file's existing 4-Fears rule and is independently confirmed by the Round 7 measurement above (R:R-floor-failing BOS: 83.5% win at T1 but only +0.122R; T2 exit on the same trades pays +0.506R–0.598R).
+- Its manifestation / "quantum field" / uncited pop-neuroscience material was reviewed and **rejected** as unfalsifiable and incompatible with this agent's zero-trust evidence standard.
