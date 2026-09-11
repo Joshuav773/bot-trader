@@ -104,9 +104,13 @@ const STOP_BUFFER_PIPS = 2
 // single source of truth precisely because two independent call sites consume it: confluence.ts
 // produces the ticket and validate-bos-intraday.ts re-detects it server-side. If those two ever
 // used different floors, every intraday ticket the scanner emitted would be rejected by its own
-// gate on stop mismatch. 2.0 is the measured best of {1.0, 1.5, 2.0} on realistic fills -- see the
-// stop-derivation note in findFirstEntryAfterBos.
-export const INTRADAY_ATR_STOP_FLOOR = 2.0
+// gate on stop mismatch. 2.0 was the measured best of an initial {1.0, 1.5, 2.0} sweep on
+// realistic fills; a wider Round 15 (2026-09-10) sweep to {2.0, 2.5, 3.0, 4.0} found 3.0 the best
+// choice for BREADTH (8/11 pairs positive vs 2.5x's 6/11, top-2-pair concentration 86% vs 98%),
+// even though 2.5x measured a higher total R and lower drawdown -- see the Round 15 note above the
+// ATR-floor logic in findFirstEntryAfterBos for the numbers, and CLAUDE.md's Round 15 entry for the
+// full table and honest caveats.
+export const INTRADAY_ATR_STOP_FLOOR = 3.0
 
 // Options for the entry/stop derivation. Everything here is opt-in: omitting `opts` entirely must
 // reproduce the pre-2026-08-20 behaviour byte-for-byte, which is what keeps the H4 callers (and
@@ -328,11 +332,42 @@ export function findFirstEntryAfterBos(
   // a parameter, not a new default -- callers opt in, and `findBosSetup`'s H4 callers pass nothing,
   // leaving their output byte-identical.
   //
-  // HONEST BOUNDS: +0.047R is approximately breakeven, not an edge -- it removes most of the loss
-  // rather than creating profit, and it costs frequency (19.2 -> 6.2 gated trades/month). The
-  // absolute level also sits within this harness's own measurement variance (two independent
-  // scripts disagreed by ~0.05R on an identical baseline cell); the -0.128 -> +0.047 SWING is
-  // larger than that noise, so the direction is trustworthy while the level is not.
+  // HONEST BOUNDS (at the time, 2.0x): +0.047R was approximately breakeven, not an edge -- it
+  // removed most of the loss rather than creating profit, and cost frequency (19.2 -> 6.2 gated
+  // trades/month). The absolute level also sat within this harness's own measurement variance (two
+  // independent scripts disagreed by ~0.05R on an identical baseline cell); the -0.128 -> +0.047
+  // SWING was larger than that noise, so the direction was trustworthy while the level was not --
+  // which is exactly what Round 15 below found: the level wasn't the best one available.
+  //
+  // ROUND 15 (2026-09-10): the sweep above only compared {1.0, 1.5, 2.0}x and stopped at the top of
+  // that range -- it never asked whether a wider floor helps further. A follow-up sweep to
+  // {2.0, 2.5, 3.0, 4.0}x, ~39.6 months/11 pairs/cost-corrected, found 2.0x's own Arm D result
+  // (-0.0577R/234 trades) sits inside this harness's documented noise band -- flat-to-marginal, not
+  // a clean edge -- while carrying the worst drawdown measured for this entry type (52.31R). Both
+  // 2.5x (+0.1267R/144 trades, 34.7% win, +18.2R total, maxDD 16.13R) and 3.0x (+0.1610R/96 trades,
+  // 37.5% win, +15.5R total, maxDD 18.03R) sit clearly outside that noise band. **3.0x is the one
+  // shipped**, chosen over 2.5x for BREADTH rather than raw total: at 2.5x, GBP_JPY and EUR_JPY
+  // together supply ~98% of the total with only 6/11 pairs positive; at 3.0x the top two pairs
+  // supply ~86% with 8/11 pairs positive. The owner's reasoning: breadth is what survives a regime
+  // change, and this is the same single-pair-dependency trade-off Round 13 flagged for H4 Arm D's
+  // AUD_JPY concentration. Shipping 3.0x over 2.5x trades some total R and drawdown headroom
+  // (+18.2R/16.13R at 2.5x vs +15.5R/18.03R at 3.0x) for that broader distribution. Frequency falls
+  // further than at 2.5x, 5.9 -> 2.4 gated trades/month. On the SAME idealized (Arm A) fill this
+  // file elsewhere assumes, 3.0x is 131 trades/42.0% win/+0.2704R avg/+35.4R total/maxDD 11.44R
+  // (2.0x was 371/39.6%/+0.2350R) -- idealized expectancy actually improves at 3.0x, and drawdown
+  // improves sharply too; the realistic-fill gain is still primarily a drawdown/breadth effect, not
+  // a detection-quality one.
+  //
+  // BOTH wider floors clear 2.0x's noise band -- 2.5x was NOT passed over because it measured
+  // worse. It measured BETTER on total R and drawdown (+18.2R/16.13R vs 3.0x's +15.5R/18.03R) and
+  // was passed over anyway, deliberately, for its narrower, two-pair-dependent distribution (6/11
+  // positive, ~98% concentration vs 3.0x's 8/11, ~86%).
+  // 4.0x was rejected outright: sign-unstable across window lengths (positive on the ~39.6mo
+  // window, negative on an independent ~10.2mo window). Cross-window confirmation for 3.0x: the
+  // independent ~10.2mo run gave +0.2576R/20 trades, positive in both windows same as 2.5x. Full
+  // sweep table (including the passed-over 2.5x row), the rejected T2-rescue-at-H1 and
+  // drift-tolerance-variant follow-ups, and an open question this round surfaced about whether
+  // validate-bos.ts's H4 T2 rescue is now inert by construction: CLAUDE.md, Round 15.
   //
   // No lookahead: ATR is computed only from `h4Candles`, the same already-closed array the detector
   // reads for everything else.
