@@ -1,5 +1,6 @@
 import { dualTimeLabel } from './clock.js'
 import type { StoredSignal } from './signals.js'
+import { pipSize, typicalSpreadPips } from './trade-math.js'
 
 // Outbound notification channel for the scheduled scan (2026-07-16). Email via Resend's plain
 // HTTP API (no SDK dependency), gated on RESEND_API_KEY + ALERT_EMAIL_TO — when either is
@@ -42,6 +43,22 @@ function signalGuidance(s: StoredSignal): { lookFor: string[]; steps: string[] }
         'The gate re-detects the structure break and entry swing independently from live candles; if price drifted too far, it FAILs on drift — the trade is gone, not wrong.',
         'If it PASSes, confirm no high-impact news in the next 30 minutes and that no fresh release is still in its impulse/correction phase.',
         'Only after you say "yes" / "place it" does an order get submitted — nothing executes automatically.',
+        'Decide your exit before you enter, not while watching the position afterward — live-journal results for BOS specifically are a wash between holding to the final target and exiting at T1 (−0.02R over 14 trades), so there is no edge to lean on either way here. If the gate later rescues this ticket to a T2-only target on re-verification, T2 becomes the exit and T1 was never reachable for it.',
+      ],
+    }
+  }
+  if (s.kind === 'bos_intraday') {
+    return {
+      lookFor: [
+        'An H1 structure break with the first counter-swing confirmed — the identical detector as H4 BOS, just run on H1 candles instead of H4.',
+        'This decays roughly 4x faster than H4 BOS: the freshness window is ~3 H1 candles (≈3 hours) vs H4\'s ~12 hours, and the stop is floored at 3.0x ATR (INTRADAY_ATR_STOP_FLOOR, raised from 2.0x on 2026-09-10) — a floor the H4 path does not apply.',
+      ],
+      steps: [
+        'Open the chat and ask to re-verify this signal — do not act on the numbers in this email alone.',
+        'The gate re-detects the H1 structure break and entry swing independently from live candles; if price drifted too far, it FAILs on drift — the trade is gone, not wrong.',
+        'If it PASSes, confirm no high-impact news in the next 30 minutes and that no fresh release is still in its impulse/correction phase.',
+        'Only after you say "yes" / "place it" does an order get submitted — nothing executes automatically.',
+        'Decide your exit before you enter — no live-journal T1-vs-target comparison exists yet for this kind specifically. Bigger caveat: since the ATR stop floor was raised to 3.0x (2026-09-10), the multi-year idealized-fill backtest is 131 trades, 42.0% win, +0.2704R avg, and the realistic-fill measurement — a market fill at the actual, structurally-stale entry price, same live gate re-applied — is now positive too: 96 trades, 37.5% win, +0.1610R avg, +15.5R total, 18.03R maxDD. That total is broader than the alternative floor tested (2.5x measured a higher total but only 6 of 11 pairs positive) — at 3.0x the top two pairs supply roughly 86% of the total and 8 of 11 pairs are net positive. Intraday stops are smaller, so fill quality matters more, not less. (No T2-only rescue on re-verification here — validate-bos-intraday.ts deliberately does not port the H4-BOS-specific rescue.)',
       ],
     }
   }
@@ -56,6 +73,7 @@ function signalGuidance(s: StoredSignal): { lookFor: string[]; steps: string[] }
         'The gate re-detects the setup from live candles independently. If price has moved too far from the entry below, it will FAIL on drift — that means the trade is gone, not that the alert was wrong.',
         'If it PASSes, confirm there is no high-impact news in the next 30 minutes.',
         'Only after you say "yes" / "place it" does an order get submitted — nothing executes automatically.',
+        'Decide your exit before you enter, not while watching the position afterward — the live journal favors holding break-retest setups to the final target over exiting at T1 (+0.445R over 23 trades, still a thin sample). (T2-only rescue on re-verification is a BOS-specific gate behavior and does not apply to break-retest tickets.)',
       ],
     }
   }
@@ -69,17 +87,43 @@ function signalGuidance(s: StoredSignal): { lookFor: string[]; steps: string[] }
       'Confirm the R:R still clears the required minimum once re-gated.',
       'Check for news in the next 30 minutes to ~13 hours (the likely hold window).',
       'Only after you say "yes" / "place it" does an order get submitted — nothing executes automatically.',
+      'Decide your exit before you enter, not while watching the position afterward — this zone alert is watch-only context since reversal entries are disabled, so apply this discipline to whichever validated BOS or break-retest setup actually gets you filled, using that kind\'s own exit numbers, not this zone\'s. (T2-only rescue on re-verification is a BOS-specific gate behavior and does not apply to zone alerts.)',
     ],
   }
 }
 
-function ticketRows(details: Record<string, unknown>): { label: string; value: string }[] {
+// Display-only heuristic for the risk-quality row below: 20% is not a measured threshold and not
+// a gate — none of validate-bos.ts/validate-bos-intraday.ts/validate-continuation.ts/validate-setup.ts
+// enforce this number anywhere. It only decides whether the email appends a warning sentence.
+const SPREAD_SHARE_WARN_PCT = 20
+
+function ticketRows(pair: string, details: Record<string, unknown>): { label: string; value: string }[] {
   const rows: { label: string; value: string }[] = []
-  if (typeof details.entry === 'number') rows.push({ label: 'Entry', value: String(details.entry) })
-  if (typeof details.stop === 'number') rows.push({ label: 'Stop', value: String(details.stop) })
+  const entry = typeof details.entry === 'number' ? details.entry : undefined
+  const stop = typeof details.stop === 'number' ? details.stop : undefined
+  if (entry !== undefined) rows.push({ label: 'Entry', value: String(entry) })
+  if (stop !== undefined) rows.push({ label: 'Stop', value: String(stop) })
   const targets = details.targets
   if (Array.isArray(targets) && targets.length) rows.push({ label: 'T1', value: String(targets[0]) })
   if (Array.isArray(targets) && targets.length > 1) rows.push({ label: 'T2', value: String(targets[1]) })
+
+  // Risk-quality readout (2026-09-08): stop distance in pips, and what share of that risk a
+  // typical spread eats on its own — a signal with a tight stop can have a meaningful chunk of
+  // its apparent edge consumed by the spread alone before price moves at all.
+  if (entry !== undefined && stop !== undefined) {
+    const riskPips = Math.abs(entry - stop) / pipSize(pair)
+    if (Number.isFinite(riskPips) && riskPips > 0) {
+      const sharePct = (typicalSpreadPips(pair) / riskPips) * 100
+      const warning =
+        sharePct >= SPREAD_SHARE_WARN_PCT
+          ? ' — spread is a large share of this stop; R-multiples on setups this tight run flattered.'
+          : ''
+      rows.push({
+        label: 'Risk',
+        value: `${riskPips.toFixed(1)} pips (typical spread ≈ ${sharePct.toFixed(1)}% of risk)${warning}`,
+      })
+    }
+  }
   return rows
 }
 
@@ -89,8 +133,15 @@ function escapeHtml(s: string): string {
 
 function signalCardHtml(s: StoredSignal, index: number): string {
   const dir = DIRECTION_STYLE[s.direction]
-  const kindLabel = s.kind === 'break_retest' ? 'Break-Retest Continuation' : s.kind === 'bos' ? 'BOS First-Entry' : 'At-Zone Reversal'
-  const rows = ticketRows(s.details)
+  const kindLabel =
+    s.kind === 'break_retest'
+      ? 'Break-Retest Continuation'
+      : s.kind === 'bos'
+        ? 'BOS First-Entry'
+        : s.kind === 'bos_intraday'
+          ? 'BOS Intraday (H1) First-Entry'
+          : 'At-Zone Reversal'
+  const rows = ticketRows(s.pair, s.details)
   const { lookFor, steps } = signalGuidance(s)
   const fitness = FITNESS_LABEL[s.sessionFitness] ?? s.sessionFitness
 
@@ -143,10 +194,17 @@ function signalCardHtml(s: StoredSignal, index: number): string {
 }
 
 function signalCardText(s: StoredSignal): string {
-  const rows = ticketRows(s.details)
+  const rows = ticketRows(s.pair, s.details)
   const { lookFor, steps } = signalGuidance(s)
   const ticket = rows.length ? rows.map((r) => `${r.label} ${r.value}`).join(' | ') : ''
-  const kindLabel = s.kind === 'break_retest' ? 'break-retest' : s.kind === 'bos' ? 'BOS first-entry' : 'at-zone reversal'
+  const kindLabel =
+    s.kind === 'break_retest'
+      ? 'break-retest'
+      : s.kind === 'bos'
+        ? 'BOS first-entry'
+        : s.kind === 'bos_intraday'
+          ? 'BOS intraday (H1) first-entry'
+          : 'at-zone reversal'
   return (
     `${prettyPair(s.pair)} ${s.direction} — ${kindLabel} (session fitness ${s.sessionFitness})\n` +
     `${s.summary}\n` +
@@ -164,7 +222,15 @@ export function formatSignalDigest(
 ): { subject: string; text: string; html: string } {
   const headline =
     signals.length === 1
-      ? `${prettyPair(signals[0].pair)} ${signals[0].direction} ${signals[0].kind === 'break_retest' ? 'break-retest' : signals[0].kind === 'bos' ? 'BOS first-entry' : 'at-zone reversal'}`
+      ? `${prettyPair(signals[0].pair)} ${signals[0].direction} ${
+          signals[0].kind === 'break_retest'
+            ? 'break-retest'
+            : signals[0].kind === 'bos'
+              ? 'BOS first-entry'
+              : signals[0].kind === 'bos_intraday'
+                ? 'BOS-intraday first-entry'
+                : 'at-zone reversal'
+        }`
       : `${signals.length} setups detected`
   const subject = `[bot-trader] ${headline}`
   const when = dualTimeLabel(now)
