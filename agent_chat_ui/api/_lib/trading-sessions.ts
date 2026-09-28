@@ -107,6 +107,27 @@ export function sessionFavoredPairs(
     .sort((a, b) => (a.fitness === b.fitness ? 0 : a.fitness === 'BEST' ? -1 : 1))
 }
 
+// Full-universe scan ordering (2026-09-26, "forex is a 24hr market" directive): sessionFavoredPairs
+// above DROPS AVOID pairs entirely — the right behavior when the only thing being scanned for is
+// session-sensitive mean-reversion zone entries (session fitness is fundamentally about whether
+// THAT kind of setup makes sense right now). But the scheduled scan also detects BOS and
+// break-retest signals, which read structure, not the clock — a pair rated AVOID for reversal
+// entries this session can still throw a fresh BOS signal, and narrowing the scan universe by
+// session fitness meant the scan would simply never look at it until its session came back around.
+// This returns EVERY pair in the universe, unfiltered, ordered BEST-fitness-first (then OK, then
+// AVOID last) purely for scan priority / disclosure ordering — sessionFavoredPairs is unchanged
+// and still used wherever dropping AVOID pairs is the actually-correct behavior (see its own tests).
+export function orderPairsBySessionFitness(
+  universe: string[],
+  now: Date = new Date(),
+): { pair: string; fitness: Fitness }[] {
+  const active = activeSessions(now)
+  const order: Record<Fitness, number> = { BEST: 0, OK: 1, AVOID: 2 }
+  return universe
+    .map((pair) => ({ pair, fitness: pairSessionFitness(pair, active) }))
+    .sort((a, b) => order[a.fitness] - order[b.fitness])
+}
+
 function hoursUntilSessionStart(now: Date, session: SessionName): number {
   const nowHour = now.getUTCHours() + now.getUTCMinutes() / 60
   let diff = SESSION_WINDOWS[session].startUtc - nowHour

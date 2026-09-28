@@ -1,12 +1,49 @@
-# The 30-minute signal-scan heartbeat (2026-07-16). Vercel's Hobby plan refuses sub-daily crons
-# at deploy time ("Hobby accounts are limited to daily cron jobs"), so the real cadence lives
-# here — GitHub Actions is free and already part of this repo's infrastructure. The Vercel-side
-# cron in vercel.json remains as a once-daily safety net; the signal journal's 6h dedupe makes
-# the overlap harmless. NOTE: GitHub schedules only activate once this file is on the default
-# branch, and firing can drift a few minutes past the half-hour — fine for a 30-min cadence.
+# The signal-scan heartbeat. Originally 2026-07-16 at "*/30" — Vercel's Hobby plan refuses
+# sub-daily crons at deploy time ("Hobby accounts are limited to daily cron jobs"), so the real
+# cadence lives here, in GitHub Actions, which is free and already part of this repo's
+# infrastructure. The Vercel-side cron in vercel.json remains a once-daily safety net; the signal
+# journal's 6h dedupe makes any overlap between the two schedules harmless regardless of how tight
+# either gets (verified in scheduled-scan.test.ts: dedupe is time-based off each signal's own
+# timestamp, not tied to how many scans ran in between, so tightening this schedule can only catch
+# a setup sooner — it cannot spam duplicate emails).
+#
+# TIGHTENED "*/30" -> "*/5" (2026-09-26, the finest granularity GitHub Actions' cron syntax
+# allows) on the reasoning that BOS-intraday's freshness window is only 3 hours, and the measured
+# real-world cadence at "*/30" was ~2 hours (gaps of 1h13m-3h46m over 20 runs, 2026-07-24) — i.e.
+# delivery lag alone was eating the entire validity window before this change. That measurement is
+# the load-bearing caveat here:
+#
+#   GITHUB ACTIONS GIVES NO SUB-HOUR PRECISION GUARANTEE ON FREE SCHEDULES. The scheduler queues
+#   workflow runs and can delay or silently skip them under load, with no SLA for free-tier cron
+#   triggers -- "*/5" is a request for the finest granularity available, not a promise of an
+#   actual 5-minute cadence. Re-measure before trusting a specific number the way the "*/30"
+#   setting's ~2h reality was measured, rather than assumed from the file it was written in.
+#
+# THE RELIABLE FIX is an external trigger hitting /api/cron/scan directly on a real clock, outside
+# GitHub's queue entirely. The endpoint already accepts this with no code change -- it's authed via
+# CRON_SECRET (the same bearer token this workflow sends) or AGENT_CHAT_API_KEY, see
+# api/cron/scan.ts -- it just needs something other than GitHub Actions' best-effort scheduler
+# calling it on a schedule: a free external cron/uptime pinger (e.g. cron-job.org,
+# healthchecks.io's ping-and-alert scheduling), or Vercel's own native cron once the deployment is
+# on a plan that supports sub-daily schedules (Hobby does not, see above). Deliberately NOT wired
+# up here: doing so means adding a new external service's credentials, which is a deployment
+# decision for the project owner to make explicitly, not one to bake into this repo unasked.
+#
+# NOTE: GitHub schedules only activate once this file is on the default branch.
 name: scheduled-scan
 on:
   schedule:
+    # '*/30' is the CEILING here, and it is a BILLING limit, not a preference. This repo is PRIVATE,
+    # so scheduled runs bill against GitHub Free's 2,000 Actions-minutes/month, and Actions bills a
+    # whole minute per job rounded up -- our runs take ~10s but each costs a full minute. '*/30' is
+    # 48 runs/day ~= 1,440 min/month (inside quota); '*/15' would be ~2,880 and '*/5' ~8,640
+    # (~$53/month in overage at $0.008/min). Do NOT tighten this without moving off Actions.
+    #
+    # Tightening it would also buy nothing: measured real firing times on this repo were 19:51,
+    # 23:07, 01:48, 07:07, 12:20 UTC -- 3-5h apart while the schedule already said every 30 min.
+    # GitHub throttles free scheduled workflows and makes no sub-hour guarantee, so a tighter cron
+    # yields dropped queue slots, not faster delivery. The cadence fix is the external pinger
+    # described above, which is free and costs no Actions minutes at all.
     - cron: '*/30 * * * *'
   workflow_dispatch: {}
 

@@ -9,7 +9,20 @@ The entry guide is mandatory. Never skip it. Write it as if the reader has never
 
 ---
 
-## REQUIRED FORMAT — "What To Do" Section
+## ⚠️ FIRST, PICK THE RIGHT TEMPLATE — this decides everything below
+
+There are **two** entry guides in this file, and they are not interchangeable. Picking the wrong one is a real failure mode: forcing an already-triggered break signal through the "wait for price to arrive" template tells the user to sit on their hands watching a level that already broke, while the real risk (the signal going stale) runs out the clock unmentioned.
+
+| The recommendation's `entryType` | Use | Because |
+|---|---|---|
+| `"reversal"` (a confluence/demand/supply zone, watch-only, not yet triggered) | **Section A — WAIT FOR ZONE** (below) | Price has to travel to the zone. The waiting itself is the discipline. |
+| `"bos"`, `"bos_intraday"`, or `"break_retest"` (a code-detected structural break from `run_confluence_scan`'s `bosSetup` / `bosSetupIntraday` / `breakRetest` field, gate-PASSed) | **Section B — ACT NOW** (further below) | The trigger already happened, at or near current price. There is nothing to wait for — the risk is entry drift and staleness, not patience. |
+
+**Never run a `bos`/`bos_intraday`/`break_retest` recommendation through Section A.** These setups do not have a future zone to wait for — the break that makes them valid has already occurred, which is precisely why they are gated on drift and freshness in code (`validate_bos`/`validate_bos_intraday`/`validate_continuation` reject a mismatched or stale re-detection). Telling the user to "wait for price to come to you" on a signal that fires because price already got there is actively wrong, not just the wrong tone.
+
+---
+
+## SECTION A — REQUIRED FORMAT — "What To Do" Section (WAIT FOR ZONE — `entryType: "reversal"`, watch-only)
 
 After the technical table, always include this section word-for-word in structure (fill in the bracketed values):
 
@@ -91,3 +104,81 @@ If you're not sure how to calculate lot size from this, ask and I'll calculate i
 ---
 
 > **A price alert has been set at [ZONE_PRICE].** I will notify you automatically the next time you open a chat and price has entered the zone — you do not need to watch the charts.
+
+---
+---
+
+## SECTION B — REQUIRED FORMAT — "What To Do" Section (ACT NOW — `entryType: "bos"` / `"bos_intraday"` / `"break_retest"`, already triggered)
+
+Use this section instead of Section A whenever the recommendation's `entryType` is `"bos"`, `"bos_intraday"`, or `"break_retest"`. The setup already triggered at or near the CURRENT price — there is no zone to wait for, and the decision is now. Fill in the bracketed values exactly as Section A does.
+
+---
+
+## ⚡ WHAT TO DO — This Already Triggered, Read Before You Do Anything
+
+> **This is NOT a "wait for price" setup.** The trigger already happened. What matters now is how fresh the signal still is and exactly what you're trading — read both before you place anything.
+
+---
+
+### ⚡ Step 1 — Understand What Already Happened
+
+[PAIR] already [broke above its recent swing high / broke below its recent swing low / broke and retested a level] — that is the trigger, and it has **already occurred**, not something still ahead of you.
+
+- Current price right now: **[CURRENT_PRICE]**
+- The price level where this triggered: **[TRIGGER_PRICE]**
+- Distance between them: **[DRIFT_PIPS] pips**
+
+This drift is the real risk on this type of setup — not patience, **staleness**. The code that validated this signal (`validate_bos` / `validate_bos_intraday` / `validate_continuation`) independently re-checks the break and rejects it if price has drifted too far or too much time has passed. If you're reading this more than a few minutes after it was generated, say so out loud before entering — a stale break signal is a measurably worse trade than a fresh one, not the same trade at a slightly different price.
+
+⚠️ **Do not chase it if it's gone.** If price has moved well beyond [TRIGGER_PRICE] since this was written, the honest move is to skip this one and wait for the next signal — not to force an entry the gate would no longer pass.
+
+---
+
+### 📋 Step 2 — The Honest Track Record (Read This Before Sizing Up)
+
+Every setup of this type comes with two different backtest numbers, and they matter more than usual here — a big headline number can be misleading if it doesn't hold at a real fill:
+
+> **[Insert the exact idealized-fill vs. realistic-fill disclosure required by the system prompt's measured-hierarchy section for this specific entry type — e.g., for a `bos` signal: "Backtest-positive assuming a perfect fill at the exact signal price. At a realistic fill (the real price this system can actually get), it's roughly breakeven and the gains are concentrated in a single currency pair." Never omit this, and never round it up to "a proven edge."]**
+
+This isn't a reason to skip the trade on its own — it's the honest picture so you can size accordingly. Smaller size, not no trade, is usually the right response to "the edge is thin."
+
+---
+
+### ✅ Step 3 — Enter the Trade (Now, Not Later)
+
+| What to do | Details |
+|---|---|
+| **Order type** | Market order (enter at the current price right now) |
+| **Direction** | [BUY / SELL] |
+| **Pair** | [PAIR] |
+
+Once the order is placed, **immediately set these two levels**:
+
+| Level | Price | What it does |
+|---|---|---|
+| 🛑 **Stop Loss** | **[STOP_PRICE]** | If the break fails and price reverses this far, the trade closes automatically. This is your safety net. |
+| 🎯 **Take Profit** | **[TP1_PRICE]** | When price reaches this level, the trade closes automatically and you lock in your profit. |
+
+---
+
+### 🚶 Step 4 — Walk Away
+
+Same as any other trade once your Stop Loss and Take Profit are set:
+
+- **You are done.** Do not stare at the chart.
+- Do not move your Stop Loss to a worse position.
+- If you missed the window and price has already run away from [TRIGGER_PRICE] — do not chase it in now. Wait for the next signal instead of entering late, outside the parameters this was actually tested on.
+
+---
+
+### 💰 Position Size (How Much to Risk)
+
+Risk no more than **1–2% of your account balance** on this trade — if anything, size DOWN rather than up given the honest track record above.
+
+Quick formula: `Risk amount = Account balance × 0.01` (for 1%)
+
+If you're not sure how to calculate lot size from this, ask and I'll calculate it for you based on your account balance.
+
+---
+
+> **No price alert is needed for this one — the trigger already fired.** There is no future zone to notify you about. If you don't act within a few minutes of reading this, treat the signal as stale and wait for the next one rather than entering late.

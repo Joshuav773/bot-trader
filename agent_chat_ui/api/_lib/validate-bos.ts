@@ -129,7 +129,15 @@ export async function validateBos(
       rrValues = t2Only.rrValues
       warnings.push(
         `Rescued via T2: the full T1/T2 R:R check failed, but T2 alone clears the floors. Ticket target is T2 only (${input.targets[1]}) — ` +
-          `T1 is not a reachable exit for this entry. Multi-year measured: this population pays +0.598R/65.7% win when treated this way (vs +0.122R/83.5% at T1).`,
+          `T1 is not a reachable exit for this entry. MEASURED WARNING, disclose this whenever you present a rescued ticket: ` +
+          `Round 7's +0.598R/65.7%-win figure for this population was an IDEALIZED-FILL number and did not survive ` +
+          `realistic-fill re-measurement. Re-measured 2026-09-26 over ~3.3yr/11 pairs on the corrected target ladder, ` +
+          `the rescued subgroup pays +1.151R/45.5% win at an idealized fill but -0.772R at only 10.0% win once filled at ` +
+          `the next candle's open with the 10-pip drift gate applied (20 trades, -15.4R total) — and that subgroup alone ` +
+          `accounts for the ENTIRE realistic-fill gap between the old and new target ladders on H4 (the 91 non-rescued ` +
+          `trades are unchanged at -0.002R avg). Mechanism: a rescued ticket is by construction the thinnest geometry ` +
+          `(rrT1 just under 1.0) aiming at the farthest target, so a few pips of entry drift destroys it. Treat a rescued ` +
+          `ticket as INFORMATION, not as a green-light of the same standing as an unrescued PASS.`,
       )
     } else {
       rrValues = fullCheck.rrValues
@@ -141,10 +149,20 @@ export async function validateBos(
   }
 
   // 3. Session, Friday cutoff, news (pre-event window + post-event three-phase guard).
+  //
+  // Session fitness DOWNGRADED from a FAIL to a warning (2026-09-26, owner directive: "forex is a
+  // 24hr market" -- signals should surface across all sessions, not be silently dropped at the
+  // gate for trading a pair outside its historically-favored window). This is informational, same
+  // as the Daily-structure-agreement check above and every other conviction-style vote in this
+  // codebase -- session fitness affects HOW GOOD a setup is, not whether it's a real, tradeable
+  // setup, which is what the geometry re-detection and R:R floors above already establish. The
+  // weekend guard (isFxMarketClosed) and the Friday cutoff below are UNCHANGED hard FAILs -- those
+  // are genuine "the market context makes this not a live setup at all" blocks, not a fitness
+  // preference, and stay that way.
   const active = activeSessions(d.now)
   const sessionFitness = pairSessionFitness(instrument, active)
   if (sessionFitness === 'AVOID') {
-    failures.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}].`)
+    warnings.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}] -- informational, not a block ("forex is a 24hr market").`)
   }
   if (isFridayCutoff(d.now)) {
     failures.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')

@@ -214,27 +214,141 @@ function signalCardText(s: StoredSignal): string {
   )
 }
 
+// ── Tier 2: below-R:R-floor, informational-only signals ──────────────────
+//
+// Added 2026-09-26. This REVERSES a deliberate owner decision recorded in scheduled-scan.ts
+// (2026-07-27, right after the USD_CAD bos_intraday miss): "suppress entirely — no footer, no
+// tally, no labeled section for a gate-failing setup in the email itself." That was the right call
+// in the moment — the system had just emailed a trade the live gate would refuse outright. But the
+// owner has since given the opposite directive (2026-09-26): the current cadence (~7 alerts/month
+// against a 24/5 market) is too sparse, every trade is executed manually (there is no auto-
+// execution path for this notify decision — see auto-execute.ts, which is gated separately and
+// only ever consumes Tier 1), and they explicitly do not want this system to be "the most strict"
+// — they'd rather see a borderline setup and judge it themselves than never know it existed.
+//
+// So: a signal that fails checkRR is no longer invisible, but it is also never relabeled as a
+// green light. It gets its own section, clearly marked as informational, carrying the real
+// computed numbers (not an adjective like "thin") plus an honest, unavoidable health warning about
+// how this population performs. Tier 1 (checkRR PASS, or at_zone's unfiltered watch-only signals)
+// is completely untouched by this change — same section, same wording, same confidence as before.
+
+// Measured at realistic (next-candle-open, drift-gated) fill — see CLAUDE.md's Round 13/15
+// entries for the methodology this mirrors. Both numbers are negative; the R:R floor is not the
+// difference between a losing and a winning population, it's the difference between a worse-
+// losing and a less-bad-losing one. That gap is the entire honest case for the floor, and it must
+// never be softened into "these are fine, just less certain."
+const TIER2_HEALTH_WARNING =
+  'Measured at realistic fill, setups that FAIL this R:R floor average -0.21R per trade, versus ' +
+  '-0.12R for setups that PASS it. Neither number describes a good trade on its own -- both are ' +
+  'net negative -- but the passing population loses meaningfully less. Nothing below is a ' +
+  'recommendation or a validated setup: it is what the detector actually saw, shown so you can ' +
+  'judge a borderline call yourself instead of never seeing it.'
+
+const TIER2_SECTION_TITLE = 'Below R:R floor — informational, not a green-light'
+
+function tier2RRSummary(s: StoredSignal): string {
+  const g = s.notifyGate
+  if (!g) return 'R:R unavailable'
+  const t1 = g.rrT1 !== null ? g.rrT1.toFixed(2) : 'n/a'
+  const last = g.rrLast !== null ? g.rrLast.toFixed(2) : 'n/a'
+  return `R:R ${t1} to T1, ${last} to final target`
+}
+
+function signalCardTextTier2(s: StoredSignal): string {
+  const rows = ticketRows(s.pair, s.details)
+  const ticket = rows.length ? rows.map((r) => `${r.label} ${r.value}`).join(' | ') : ''
+  const kindLabel =
+    s.kind === 'break_retest' ? 'break-retest' : s.kind === 'bos' ? 'BOS first-entry' : 'BOS intraday (H1) first-entry'
+  return (
+    `${prettyPair(s.pair)} ${s.direction} — ${kindLabel} (session fitness ${s.sessionFitness}) — BELOW R:R FLOOR\n` +
+    `${s.summary}\n` +
+    (ticket ? `Ticket: ${ticket}\n` : '') +
+    `${tier2RRSummary(s)}\n` +
+    `Why it's below the floor: ${s.notifyGate?.reason ?? 'unavailable'}\n` +
+    `This did not clear the same R:R gate a real entry must pass. Re-verifying now in chat will very ` +
+    `likely fail the same way unless price has since moved in your favor -- this is a lead, not a ticket.`
+  )
+}
+
+function signalCardHtmlTier2(s: StoredSignal, index: number): string {
+  const rows = ticketRows(s.pair, s.details)
+  const kindLabel =
+    s.kind === 'break_retest' ? 'Break-Retest Continuation' : s.kind === 'bos' ? 'BOS First-Entry' : 'BOS Intraday (H1) First-Entry'
+  const ticketHtml = rows.length
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:12px 0;border-collapse:collapse;">
+        ${rows
+          .map(
+            (r) =>
+              `<tr>
+                <td style="padding:6px 10px;background:#fff;border:1px solid #ecd9a3;font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:12.5px;color:#7a6a35;width:90px;">${escapeHtml(r.label)}</td>
+                <td style="padding:6px 10px;background:#fffdf5;border:1px solid #ecd9a3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;font-weight:600;color:#3a3216;">${escapeHtml(r.value)}</td>
+              </tr>`,
+          )
+          .join('')}
+      </table>`
+    : ''
+  return `
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:${index === 0 ? '0' : '18px'} 0 0;border:2px dashed #c9971f;border-radius:10px;overflow:hidden;background:#fffdf5;">
+    <tr>
+      <td style="background:#fff3d1;padding:12px 18px;border-bottom:2px dashed #c9971f;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+          <td style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;">
+            <span style="display:inline-block;background:#8a6d00;color:#fff;font-weight:700;font-size:11px;letter-spacing:.04em;padding:3px 9px;border-radius:5px;">BELOW FLOOR</span>
+            <span style="font-size:16px;font-weight:700;color:#4a3c14;margin-left:8px;">${escapeHtml(s.direction)} ${escapeHtml(prettyPair(s.pair))}</span>
+          </td>
+          <td align="right" style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:12.5px;color:#7a6a35;">${escapeHtml(kindLabel)}</td>
+        </tr></table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 18px;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#4a3c14;">
+        <p style="margin:0 0 8px;font-size:13.5px;line-height:1.5;">${escapeHtml(s.summary)}</p>
+        ${ticketHtml}
+        <p style="margin:8px 0 4px;font-size:13.5px;font-weight:700;">${escapeHtml(tier2RRSummary(s))}</p>
+        <p style="margin:0 0 8px;font-size:12.5px;line-height:1.5;color:#7a6a35;">Why it's below the floor: ${escapeHtml(s.notifyGate?.reason ?? 'unavailable')}</p>
+        <p style="margin:0;font-size:12.5px;line-height:1.5;color:#7a6a35;">This did not clear the same R:R gate a real entry must pass. Re-verifying now in chat will very likely fail the same way unless price has since moved in your favor — this is a lead, not a ticket.</p>
+      </td>
+    </tr>
+  </table>`
+}
+
+function tier2SectionHeaderHtml(): string {
+  return `
+  <div style="margin:28px 0 0;padding:14px 16px;background:#fff3d1;border:1px solid #c9971f;border-radius:8px;font-family:-apple-system,Segoe UI,Roboto,sans-serif;">
+    <p style="margin:0 0 4px;font-size:13.5px;font-weight:700;color:#5c4a05;">⚠️ ${escapeHtml(TIER2_SECTION_TITLE)}</p>
+    <p style="margin:0;font-size:12px;line-height:1.5;color:#6b5a1e;">${escapeHtml(TIER2_HEALTH_WARNING)}</p>
+  </div>`
+}
+
 // Pure content builder — signals + timestamp in, subject/text/html out. Text is the plain-text
 // fallback every email client falls back to; html is the version most people actually see.
+//
+// `tier2` is optional and appended, not interleaved — every existing call site that only ever
+// passed one array of (all gate-passing, or gate-unfiltered) signals keeps producing byte-identical
+// output, which is itself the strongest available proof that Tier 1 is unchanged by this addition.
 export function formatSignalDigest(
-  signals: StoredSignal[],
+  tier1: StoredSignal[],
   now: Date,
+  tier2: StoredSignal[] = [],
 ): { subject: string; text: string; html: string } {
+  const anchor = tier1[0] ?? tier2[0]
   const headline =
-    signals.length === 1
-      ? `${prettyPair(signals[0].pair)} ${signals[0].direction} ${
-          signals[0].kind === 'break_retest'
-            ? 'break-retest'
-            : signals[0].kind === 'bos'
-              ? 'BOS first-entry'
-              : signals[0].kind === 'bos_intraday'
-                ? 'BOS-intraday first-entry'
-                : 'at-zone reversal'
-        }`
-      : `${signals.length} setups detected`
+    tier1.length === 0
+      ? `${tier2.length} below-floor setup${tier2.length === 1 ? '' : 's'} — informational only`
+      : tier1.length === 1
+        ? `${prettyPair(tier1[0].pair)} ${tier1[0].direction} ${
+            tier1[0].kind === 'break_retest'
+              ? 'break-retest'
+              : tier1[0].kind === 'bos'
+                ? 'BOS first-entry'
+                : tier1[0].kind === 'bos_intraday'
+                  ? 'BOS-intraday first-entry'
+                  : 'at-zone reversal'
+          }`
+        : `${tier1.length} setups detected`
   const subject = `[bot-trader] ${headline}`
   const when = dualTimeLabel(now)
-  const sessions = signals[0]?.activeSessions.join(', ') ?? ''
+  const sessions = anchor?.activeSessions.join(', ') ?? ''
 
   const disclaimer =
     'These are code-detected signals, not orders — nothing executes without your explicit confirmation. ' +
@@ -243,7 +357,13 @@ export function formatSignalDigest(
 
   const text =
     `Detected ${when} during [${sessions}].\n\n` +
-    signals.map(signalCardText).join('\n\n---\n\n') +
+    (tier1.length
+      ? tier1.map(signalCardText).join('\n\n---\n\n')
+      : 'No setups cleared the R:R floor this run — see the below-floor section.') +
+    (tier2.length
+      ? `\n\n${'='.repeat(60)}\n${TIER2_SECTION_TITLE.toUpperCase()}\n${TIER2_HEALTH_WARNING}\n${'='.repeat(60)}\n\n` +
+        tier2.map(signalCardTextTier2).join('\n\n---\n\n')
+      : '') +
     `\n\n${disclaimer}\n`
 
   const html = `
@@ -255,7 +375,13 @@ export function formatSignalDigest(
     </td>
   </tr></table>
 
-  ${signals.map((s, i) => signalCardHtml(s, i)).join('')}
+  ${tier1.map((s, i) => signalCardHtml(s, i)).join('')}
+
+  ${
+    tier2.length
+      ? tier2SectionHeaderHtml() + tier2.map((s, i) => signalCardHtmlTier2(s, i)).join('')
+      : ''
+  }
 
   <p style="margin:24px 0 0;padding:14px 16px;background:#fff8e6;border:1px solid #f0dca0;border-radius:8px;font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:12.5px;line-height:1.5;color:#6b5a1e;">
     ⚠️ ${escapeHtml(disclaimer)}

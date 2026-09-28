@@ -6,6 +6,11 @@ import type { CalendarEvent } from '../forexfactory.js'
 // A Tuesday 10:00 UTC — London session, EUR_USD fitness BEST, clear of the Friday cutoff.
 const LONDON_TUESDAY = new Date('2026-07-14T10:00:00Z')
 
+// Same Tuesday, 02:00 UTC — Tokyo AND Sydney both active (Sydney wraps 21:00->06:00 UTC), and
+// EUR_USD is AVOID in both per trading-sessions.ts's fitness matrix. Used to test the 2026-09-26
+// session-fitness downgrade (FAIL -> warning) below.
+const TOKYO_TUESDAY = new Date('2026-07-14T02:00:00Z')
+
 // Same fixture geometry as bos.test.ts's uptrend case (flat spacers, anchors at 5-bar-fractal-
 // clean indices): HL at idx7 (1.105), broken by two full bearish closes at idx12/13, first
 // counter-swing high at idx17 (1.125) — a fresh SHORT with entry 1.12, stop 1.1255,
@@ -162,6 +167,18 @@ describe('validateBos — the BOS first-entry gate', () => {
     const result = await validateBos(claim, deps())
     expect(result.verdict).toBe('FAIL')
     expect(result.rescuedViaT2).toBeUndefined()
+  })
+
+  // SESSION FITNESS DOWNGRADE (2026-09-26): AVOID no longer FAILs the gate -- it's informational
+  // ("forex is a 24hr market"), same treatment as the Daily-structure-agreement check above. The
+  // weekend guard and Friday cutoff are separate checks and stay hard FAILs (see the dedicated
+  // tests for those elsewhere in this file / validate-bos-intraday.test.ts).
+  it('WARNS (does not FAIL) when session fitness is AVOID for the current session(s)', async () => {
+    const result = await validateBos(GOOD_CLAIM, { ...deps(), now: TOKYO_TUESDAY })
+    expect(result.verdict).toBe('PASS')
+    expect(result.failures).toEqual([])
+    expect(result.sessionFitness).toBe('AVOID')
+    expect(result.warnings.join(' ')).toMatch(/Session fitness for EUR_USD is AVOID/)
   })
 
   it('degrades a calendar outage to a warning, not a failure', async () => {

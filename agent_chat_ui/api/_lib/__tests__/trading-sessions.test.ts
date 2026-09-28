@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeSessions, isFridayCutoff, isFxMarketClosed, nextBestSession, pairSessionFitness } from '../trading-sessions.js'
+import { activeSessions, isFridayCutoff, isFxMarketClosed, nextBestSession, orderPairsBySessionFitness, pairSessionFitness } from '../trading-sessions.js'
 
 function utc(hour: number, minute = 0, day = 15 /* a Wednesday in July 2026 */): Date {
   return new Date(Date.UTC(2026, 6, day, hour, minute))
@@ -101,6 +101,30 @@ describe('pairSessionFitness', () => {
 
   it('defaults unknown pairs to OK', () => {
     expect(pairSessionFitness('EUR_GBP', ['tokyo'])).toBe('OK')
+  })
+})
+
+describe('orderPairsBySessionFitness — full-universe scan ordering (Goal 3, 2026-09-26)', () => {
+  const UNIVERSE = ['GBP_USD', 'EUR_USD', 'GBP_JPY', 'EUR_JPY', 'USD_CHF', 'XAU_USD', 'USD_JPY', 'USD_CAD']
+
+  it('keeps every pair in the universe, including ones rated AVOID for the current session', () => {
+    const ordered = orderPairsBySessionFitness(UNIVERSE, utc(2)) // early Asia window
+    expect(ordered).toHaveLength(UNIVERSE.length)
+    expect(ordered.map((p) => p.pair).sort()).toEqual([...UNIVERSE].sort())
+    // GBP_USD/EUR_USD/XAU_USD are AVOID during Asia (sessionFavoredPairs would drop them) but
+    // still appear here — the whole point of Goal 3 is that BOS/break-retest can still fire on them.
+    const gbpUsd = ordered.find((p) => p.pair === 'GBP_USD')
+    expect(gbpUsd?.fitness).toBe('AVOID')
+  })
+
+  it('orders BEST first, then OK, then AVOID last', () => {
+    const ordered = orderPairsBySessionFitness(UNIVERSE, utc(14)) // london+ny+overlap
+    const fitnessOrder = ordered.map((p) => p.fitness)
+    const lastBest = fitnessOrder.lastIndexOf('BEST')
+    const firstOk = fitnessOrder.indexOf('OK')
+    const firstAvoid = fitnessOrder.indexOf('AVOID')
+    if (firstOk !== -1) expect(firstOk).toBeGreaterThan(lastBest)
+    if (firstAvoid !== -1) expect(firstAvoid).toBeGreaterThan(fitnessOrder.lastIndexOf('OK'))
   })
 })
 

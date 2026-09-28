@@ -74,7 +74,16 @@ const ENTRY_FRESHNESS_WINDOW = 3
 // equivalent break-retest bound. On H4 candles this reproduces the original bound byte-for-byte
 // (min gap 4h * 3 = 12h -- no published backtest number changes). On H1 candles it correctly
 // tightens to 1h * 3 = 3h.
-function entryTooStale(candles: OhlcCandle[], entryTime: string): boolean {
+//
+// LEVER 2 (2026-09-26, freshness-window sweep): `freshnessWindow` now overrides the multiple used
+// for the real-time bound, defaulting to ENTRY_FRESHNESS_WINDOW so every existing call site (which
+// never passes this) reproduces the original bound byte-for-byte. This must scale WITH whatever bar
+// count findFirstEntryAfterBos is using for the bar-count freshness check itself -- a wider
+// bar-count window with a real-time bound still pinned to 3 bars would silently reintroduce the
+// exact weekend-defeat failure mode this function exists to catch (a widened bar-count window makes
+// a Friday swing look "fresher" for longer, so the real-time guard must widen by the same factor to
+// keep catching it).
+function entryTooStale(candles: OhlcCandle[], entryTime: string, freshnessWindow: number = ENTRY_FRESHNESS_WINDOW): boolean {
   const lastMs = Date.parse(candles[candles.length - 1].time)
   const entryMs = Date.parse(entryTime)
   if (!Number.isFinite(lastMs) || !Number.isFinite(entryMs)) return false
@@ -88,7 +97,7 @@ function entryTooStale(candles: OhlcCandle[], entryTime: string): boolean {
     }
   }
   if (!Number.isFinite(intervalMs)) return false
-  return lastMs - entryMs > ENTRY_FRESHNESS_WINDOW * intervalMs
+  return lastMs - entryMs > freshnessWindow * intervalMs
 }
 
 // Tightened from 5 to 2 pips (2026-07-21) after a parameter sweep found the wider buffer wasn't
@@ -112,14 +121,68 @@ const STOP_BUFFER_PIPS = 2
 // full table and honest caveats.
 export const INTRADAY_ATR_STOP_FLOOR = 3.0
 
+// Entry-freshness window used ONLY by the intraday (H1) callers, exported as the single source of
+// truth the same way INTRADAY_ATR_STOP_FLOOR is -- confluence.ts's scan-time detection and
+// validate-bos-intraday.ts's server-side re-detection must pass the identical value or every alert
+// fails re-detection. ENTRY_FRESHNESS_WINDOW (3) stays the default for the H4 path, which was not
+// measured with this lever. 6 was chosen by measurement, not convention: at a realistic fill it was
+// the single best per-trade cell on the intraday path (avg R -0.0003, effectively breakeven, vs the
+// shipped -0.0272) and combined with retryLaterSwings gave 6.16 -> 10.60 trades/month at a LOWER
+// portfolio drawdown. The mechanism it fixes is arithmetic: findSwingHighs' 2-bar right-side
+// confirmation lag eats 2 of ENTRY_FRESHNESS_WINDOW's 3 bars, leaving exactly ONE usable bar -- a
+// window narrower than the live scan's own ~2h cadence, so signals expired before they were looked
+// for. Re-measure before changing it.
+export const INTRADAY_ENTRY_FRESHNESS_WINDOW = 6
+
+// T2-EXIT-RESCUE REACHABILITY FIX -- see the long comment at the target-ladder derivation in
+// findFirstEntryAfterBos for the full derivation of why the OLD `level +/- 1.5*leg` formula made
+// validate-bos.ts's T2-only rescue mathematically unreachable (verified: 0/100 real BOS signals
+// ever rescued). T2_FALLBACK_REWARD_MULTIPLE is the multiple of T1's OWN reward-from-entry used
+// when no real structural swing beyond T1 exists yet to anchor T2 to instead. Because rrT1 and
+// rrT2 share the same `risk` denominator in checkRR, this GUARANTEES rr(T2) = 2.5 * rr(T1) exactly
+// whenever the fallback is used -- opening a real, non-empty rescue window: any setup whose full
+// check fails with rrT1 in [2.0/2.5, 1.0) = [0.8, 1.0) now clears the T2-only floor (rrT2 >= 2.0)
+// instead of being discarded outright. 2.5 is chosen as comfortably clear of the 2.0 floor (so
+// floating-point/ pip-rounding on a real fill can't tip a should-rescue setup back under it) without
+// being so large that the fallback rarely fires in practice -- unlike leg-based scaling, THIS ratio
+// is exact and risk-independent by construction, so there's no measurement-dependent "right"
+// value here the way there was for e.g. STOP_BUFFER_PIPS or INTRADAY_ATR_STOP_FLOOR.
+const T2_FALLBACK_REWARD_MULTIPLE = 2.5
+
+// DEGENERATE-GEOMETRY GUARD threshold -- see its use at the end of findFirstEntryAfterBos. Real
+// live-journal examples of the ATR-floor/leg mismatch measured reward(T1)/risk ratios of roughly
+// 0.02, 0.04, and 0.25; 0.25 is set to clearly catch the first two (obviously degenerate, a target
+// closer to noise than to a real second reference point) while leaving genuinely "thin but not
+// nonsensical" targets to checkRR's own (more lenient) 1.0/2.0 R:R floors to adjudicate.
+const MIN_T1_REWARD_TO_STOP_RATIO = 0.25
+
 // Options for the entry/stop derivation. Everything here is opt-in: omitting `opts` entirely must
 // reproduce the pre-2026-08-20 behaviour byte-for-byte, which is what keeps the H4 callers (and
 // every published H4 baseline) unchanged while the intraday path opts into the ATR stop floor.
+//
+// 2026-09-26 (three alert-volume levers, see the long comment above findFirstEntryAfterBos's
+// candidate-search loop): retryLaterSwings, entryFreshnessWindow, and entrySwingRightLookaround
+// were added the same day for the same reason as atrStopFloorMult originally was -- each is
+// independently measured and independently roll-backable, and the two existing no-opts callers
+// (validate-bos.ts, validate-bos-intraday.ts via confluence.ts) must see zero behavioral change.
 export interface BosEntryOptions {
   // Minimum stop distance as a multiple of ATR(14), measured from entry. See the long note at the
   // stop derivation in findFirstEntryAfterBos for the measurement behind this and why it is
   // intraday-only.
   atrStopFloorMult?: number
+  // LEVER 1: when true, every confirmed counter-trend swing after the break is tried as a candidate
+  // entry swing (freshest first), not just the single closest-to-break one. Default (false/undefined)
+  // reproduces the original single-candidate behavior exactly.
+  retryLaterSwings?: boolean
+  // LEVER 2: overrides ENTRY_FRESHNESS_WINDOW (default 3 completed candles) for both the bar-count
+  // freshness check and the real-time staleness bound it feeds into entryTooStale.
+  entryFreshnessWindow?: number
+  // LEVER 3: overrides the `rightLookaround` used ONLY for entry-swing fractal confirmation (not for
+  // detecting the BOS structural break itself, which always uses the standard 2-bar fractal).
+  // Passing 1 matches the relaxed confirmation this repo already trusts for zone derivation
+  // (deriveProvisionalSwingOriginZone) -- cuts the entry-swing confirmation lag from 2 bars to 1.
+  // Default 2 reproduces the original entry-swing detection byte-for-byte.
+  entrySwingRightLookaround?: number
 }
 
 // ATR(14) over a candle series -- simple (non-Wilder) mean of True Range, matching the convention
@@ -159,6 +222,24 @@ function mostRecentHigherLow(lows: SwingPoint[]): SwingPoint | undefined {
 function mostRecentLowerHigh(highs: SwingPoint[]): SwingPoint | undefined {
   for (let i = highs.length - 1; i >= 1; i--) {
     if (highs[i].price < highs[i - 1].price) return highs[i]
+  }
+  return undefined
+}
+
+// Real-structure anchor for T2 (see the long comment at the target-ladder derivation in
+// findFirstEntryAfterBos). Searches for the most recent CONFIRMED swing of the type that would
+// serve as a target -- swing lows for a SHORT, swing highs for a LONG -- that already sits beyond
+// `nearTarget` (T1) in the trade's direction: a genuine prior support/resistance level price would
+// have to travel through to get there, not a projection. Walks the swing list backward from "now"
+// and returns the first (i.e. most recent in time, not necessarily nearest in price) qualifying
+// one -- same backward-scan convention as mostRecentHigherLow/mostRecentLowerHigh above. Returns
+// undefined when no confirmed swing beyond T1 exists yet, in which case the caller falls back to a
+// guaranteed-ratio projection instead (see T2_FALLBACK_REWARD_MULTIPLE).
+function nextStructuralTarget(candles: OhlcCandle[], nearTarget: number, direction: Direction): number | undefined {
+  const swings = direction === 'SHORT' ? findSwingLows(candles) : findSwingHighs(candles)
+  for (let i = swings.length - 1; i >= 0; i--) {
+    const qualifies = direction === 'SHORT' ? swings[i].price < nearTarget : swings[i].price > nearTarget
+    if (qualifies) return swings[i].price
   }
   return undefined
 }
@@ -284,6 +365,30 @@ export function detectBos(h4Candles: OhlcCandle[]): BosEvent | undefined {
 // swing forms *between* the level and the stop), which is what puts the level<->entrySwing leg on
 // the correct side to project the targets below beyond the level, in the trade's direction, rather
 // than back toward entry.
+// ALERT-VOLUME LEVERS (2026-09-26, measured against a 3.2-3.8yr/11-pair/282,700-step walk-forward):
+// the two largest kills in this function, by a wide margin over the R:R/session/Friday floors
+// downstream, were (a) only ever trying the SINGLE closest-to-break confirmed swing and never
+// retrying when it wasn't fresh (avg 3.93 correct-type counter-trend swings exist per BOS event,
+// 2.93 structurally never considered), and (b) the freshness window (3 bars) minus the swing
+// detector's own 2-bar confirmation lag leaving exactly ONE usable bar of freshness. All three
+// levers below are opt-in via BosEntryOptions and independently measured/rollback-able -- see
+// CLAUDE.md's Round 16 (or the nearest dated entry documenting this sweep) for the actual
+// trades/month and Arm-A/Arm-D numbers each was shipped or rejected on.
+//
+// LEVER 1 -- retryLaterSwings: candidate SELECTION, not a quality relaxation. Every candidate below
+// still has to independently clear every existing invariant (freshness, real-time staleness,
+// degenerate-geometry guard, geometry guard, the T2 farther-of-structural-or-fallback rule, the ATR
+// floor) via buildSetupFromEntrySwing -- nothing about what makes a setup valid changes, only how
+// many chances a BOS event gets to produce one. DESIGN CHOICE: freshest-candidate-first, not
+// "return every qualifying candidate and let the caller pick" -- the two existing callers
+// (validate-bos.ts, validate-bos-intraday.ts) each re-detect a SINGLE claimed setup and compare it
+// to ONE candidate; handing them an array would require changing the return shape they depend on,
+// which the no-opts-unchanged constraint forecloses. Freshest-first also matches the freshness
+// window's own intent (a live-entry signal should prefer its most current read of the retest), and
+// only falls back to an older-but-still-fresh candidate when the freshest fails a downstream
+// invariant it has nothing to do with freshness (e.g. degenerate geometry) -- so falling back never
+// trades a fresher signal for a stale one on quality grounds, only recovers a signal the single-
+// candidate design would have discarded outright.
 export function findFirstEntryAfterBos(
   h4Candles: OhlcCandle[],
   bos: BosEvent,
@@ -294,21 +399,61 @@ export function findFirstEntryAfterBos(
   if (breakEndIndex === -1) return undefined // bos wasn't produced from (a prefix of) this candle set
 
   const direction = bos.newDirection
-  const swings = direction === 'SHORT' ? findSwingHighs(h4Candles) : findSwingLows(h4Candles)
-  const entrySwing = swings.find((s) => s.index > breakEndIndex)
-  if (!entrySwing) return undefined
 
-  // FRESHNESS: same convention as continuation.ts -- this is a live-entry signal, so the entry
-  // swing must be confirmed within the last 3 completed candles of the array.
-  const freshCutoff = h4Candles.length - ENTRY_FRESHNESS_WINDOW
-  if (entrySwing.index < freshCutoff) return undefined
+  // LEVER 3 -- entrySwingRightLookaround: relaxes ONLY the entry-swing fractal's right-side
+  // confirmation (default 2, matching findSwingHighs/findSwingLows's own default). The BOS
+  // structural break's own swing detection (detectUptrendBreak/detectDowntrendBreak, above) is
+  // untouched by this option -- relaxing the break's own confirmation is a different, unmeasured
+  // change this lever does not make.
+  const rightLookaround = opts?.entrySwingRightLookaround ?? 2
+  const swings = direction === 'SHORT' ? findSwingHighs(h4Candles, 2, rightLookaround) : findSwingLows(h4Candles, 2, rightLookaround)
+  const candidates = swings.filter((s) => s.index > breakEndIndex)
+  if (candidates.length === 0) return undefined
 
-  // REAL-TIME FRESHNESS BOUND: reject a swing that only passes the bar-count check because a
-  // weekend close suppressed candle prints (see entryTooStale's doc above). Timeframe-derived so
-  // this also binds correctly when h4Candles is actually an H1 series (intraday-BOS reuse). Skipped
-  // only if timestamps fail to parse (defensive; live OANDA candles always have valid ISO times).
-  if (entryTooStale(h4Candles, entrySwing.time)) return undefined
+  // LEVER 2 -- entryFreshnessWindow: overrides ENTRY_FRESHNESS_WINDOW for both the bar-count check
+  // below and the real-time bound entryTooStale derives from the same value (see its doc above for
+  // why the two must scale together).
+  const freshnessWindow = opts?.entryFreshnessWindow ?? ENTRY_FRESHNESS_WINDOW
+  const freshCutoff = h4Candles.length - freshnessWindow
 
+  // LEVER 1 -- retryLaterSwings: default (false/undefined) tries ONLY candidates[0], the single
+  // closest-to-break swing `swings.find(...)` always returned before this date -- byte-identical to
+  // the pre-2026-09-26 behavior, which is what keeps every existing no-opts caller unchanged. When
+  // enabled, every candidate is tried, freshest (highest index) first.
+  const tryOrder = opts?.retryLaterSwings ? [...candidates].reverse() : [candidates[0]]
+
+  for (const entrySwing of tryOrder) {
+    // FRESHNESS: same convention as continuation.ts -- this is a live-entry signal, so the entry
+    // swing must be confirmed within the last `freshnessWindow` completed candles of the array.
+    if (entrySwing.index < freshCutoff) continue
+
+    // REAL-TIME FRESHNESS BOUND: reject a swing that only passes the bar-count check because a
+    // weekend close suppressed candle prints (see entryTooStale's doc above). Timeframe-derived so
+    // this also binds correctly when h4Candles is actually an H1 series (intraday-BOS reuse). Skipped
+    // only if timestamps fail to parse (defensive; live OANDA candles always have valid ISO times).
+    if (entryTooStale(h4Candles, entrySwing.time, freshnessWindow)) continue
+
+    const setup = buildSetupFromEntrySwing(h4Candles, bos, pair, direction, entrySwing, opts)
+    if (setup) return setup
+    // else: this candidate failed a downstream invariant (degenerate geometry / wrong-side
+    // targets) -- fall through to the next (older, but still within the freshness window)
+    // candidate when retryLaterSwings is on; the default single-candidate tryOrder simply ends here.
+  }
+  return undefined
+}
+
+// Builds entry/stop/targets from ONE already-freshness-checked candidate swing. Split out of
+// findFirstEntryAfterBos (2026-09-26) so Lever 1's candidate loop can call this once per candidate
+// -- the arithmetic and every guard below are unchanged from the pre-split single-candidate version,
+// just parameterized on `entrySwing` instead of closing over a single local.
+function buildSetupFromEntrySwing(
+  h4Candles: OhlcCandle[],
+  bos: BosEvent,
+  pair: string,
+  direction: Direction,
+  entrySwing: SwingPoint,
+  opts?: BosEntryOptions,
+): BosSetup | undefined {
   const swingCandle = h4Candles[entrySwing.index]
   const entry = swingCandle.close
   const buffer = STOP_BUFFER_PIPS * pipSize(pair)
@@ -372,12 +517,17 @@ export function findFirstEntryAfterBos(
   // No lookahead: ATR is computed only from `h4Candles`, the same already-closed array the detector
   // reads for everything else.
   let stop = structuralStop
+  // Tracks whether the floor actually widened the stop (as opposed to opts being passed but not
+  // binding, e.g. a tiny mult on an already-wide structural stop). The degenerate-geometry guard
+  // below is scoped to ONLY this case -- see its own comment for why.
+  let atrFloorWidened = false
   if (opts?.atrStopFloorMult && opts.atrStopFloorMult > 0) {
     const atr = atr14(h4Candles)
     if (atr !== undefined && atr > 0) {
       const floorDistance = opts.atrStopFloorMult * atr
       if (floorDistance > Math.abs(structuralStop - entry)) {
         stop = direction === 'SHORT' ? entry + floorDistance : entry - floorDistance
+        atrFloorWidened = true
       }
     }
   }
@@ -387,13 +537,79 @@ export function findFirstEntryAfterBos(
   // [level, 2*level - entrySwing.price] -- T1 was the level itself, a zero-projection round trip
   // back to the price the trade already broke through (a live 2026-08-03 USD/JPY alert priced T1
   // only 8.4 pips from entry against 34.5 pips of risk, R:R 0.24). Mirrors continuation.ts's
-  // computeTargets in spirit (project the same distance the setup's own reference leg covered, then
-  // 1.5x that distance for T2) but the reference leg here is level<->entrySwing, not
-  // level<->opposing H4 swing, since the doc's BOS/first-entry rule doesn't name a second swing to
-  // measure from.
+  // computeTargets in spirit (project the same distance the setup's own reference leg covered)
+  // but the reference leg here is level<->entrySwing, not level<->opposing H4 swing, since the
+  // doc's BOS/first-entry rule doesn't name a second swing to measure from. T1 is UNCHANGED by the
+  // T2 fix below -- Round 12 already measured that pushing T1 itself further out drops win rate
+  // (62% -> 46%), so this fix only touches T2.
   const leg = Math.abs(level - entrySwing.price)
-  const targets: [number, number] =
-    direction === 'SHORT' ? [level - leg, level - 1.5 * leg] : [level + leg, level + 1.5 * leg]
+  const t1 = direction === 'SHORT' ? level - leg : level + leg
+
+  // T2 FIX (the T2-exit rescue was mathematically unreachable): the OLD T2 was `level +/- 1.5*leg`
+  // -- the SAME leg, scaled from the SAME reference point (the level), by a fixed 1.5x. But R:R is
+  // measured from ENTRY, not from the level, and entry sits roughly `leg` distance from the level
+  // on the correct side (entry approx= entrySwing.price, and leg = |level - entrySwing.price| by
+  // definition) -- so reward(T1) = |entry - t1| approx= 2*leg and reward(T2) = |entry - t2| approx=
+  // 2.5*leg, a ratio of only ~1.25x REGARDLESS of the individual setup's geometry (real-signal
+  // median measured 1.411x). validate-bos.ts's T2-exit rescue fires when the full [T1,T2] R:R check
+  // fails but T2 ALONE clears both floors -- since rrT1 and rrT2 share the same `risk` denominator,
+  // rr(T2)/rr(T1) = reward(T2)/reward(T1) exactly, so a ~1.25x reward ratio requires rrT1 >= 1.6 for
+  // rrT2 to reach 2.0 -- already past the FULL check's own 1.0 floor. The rescue window was empty by
+  // construction. Verified empirically against 100 real live-journal BOS signals: 0 rescues fired.
+  //
+  // Fix, in two tiers:
+  //   1. PREFER real structure: the next confirmed swing of the target's own type (a swing low for
+  //      a SHORT, swing high for a LONG) that already sits beyond T1 in the trade's direction -- a
+  //      genuine prior support/resistance level price would have to travel through, not a blind
+  //      projection. This is deliberately preferred over "just use a bigger multiplier" (which
+  //      would work mathematically -- see the fallback below -- but Round 12 already showed that
+  //      making a target arbitrarily harder to reach costs win rate for no offsetting reason; a
+  //      real structural level at least has a reason to expect price might reach it).
+  //   2. FALL BACK, only when no such swing exists yet, to a projection off T1's OWN reward from
+  //      entry (not off `leg`): T2 = entry +/- T2_FALLBACK_REWARD_MULTIPLE * reward(T1). Because
+  //      the shared `risk` denominator cancels in the ratio (see above), this GUARANTEES
+  //      rr(T2) = T2_FALLBACK_REWARD_MULTIPLE * rr(T1) exactly, with no approximation -- unlike the
+  //      old leg-based formula, it can't silently produce a sub-2x ratio depending on how close
+  //      entry happens to sit to entrySwing.price for a given setup.
+  const structuralT2 = nextStructuralTarget(h4Candles, t1, direction)
+  const rewardT1 = Math.abs(entry - t1)
+  const fallbackT2 = direction === 'SHORT' ? entry - T2_FALLBACK_REWARD_MULTIPLE * rewardT1 : entry + T2_FALLBACK_REWARD_MULTIPLE * rewardT1
+  // Take whichever of the two sits FARTHER from entry. `nextStructuralTarget` only requires a swing
+  // to be *somewhere* beyond T1, with no minimum distance -- so a swing sitting 1 pip past T1 would
+  // make rr(T2) ~= rr(T1), reintroducing the exact sub-2x ratio defect this whole fix exists to
+  // remove, and the T2 rescue would silently die again the same way it died in Round 12. Preferring
+  // the farther of the two keeps a real structural level whenever structure genuinely IS the
+  // farther target, and otherwise falls back to the guaranteed ratio -- so
+  // rr(T2) >= T2_FALLBACK_REWARD_MULTIPLE * rr(T1) holds unconditionally.
+  const t2 =
+    structuralT2 === undefined
+      ? fallbackT2
+      : direction === 'SHORT'
+        ? Math.min(structuralT2, fallbackT2)
+        : Math.max(structuralT2, fallbackT2)
+  const targets: [number, number] = [t1, t2]
+
+  // DEGENERATE-GEOMETRY GUARD (the leg-vs-widened-stop defect): the ATR stop floor above widens
+  // the STOP to defend against noise, but the target ladder above is still sized off `leg` -- the
+  // post-break retracement's own (often tiny) size, unrelated to the pair's actual volatility. Real
+  // live-journal tickets hit exactly this: risk 23.0p / T1 reward 0.5p, risk 33.8p / T1 reward
+  // 1.2p, risk 38.9p / T1 reward 9.9p -- reward(T1)/risk ratios of roughly 0.02, 0.04, 0.25. All
+  // three were correctly rejected downstream by checkRR's rrT1 >= 1.0 floor, so nothing broken ever
+  // reached a live order -- but "T1 is 0.5 pips away" is not a real second reference point and
+  // should never even be CONSTRUCTED, let alone handed to a caller as a signal to display:
+  // confluence.ts surfaces the raw BosSetup as a scan signal before validate-bos-intraday.ts's gate
+  // ever runs on it. Scoped to ONLY the case where the ATR floor actually widened the stop
+  // (`atrFloorWidened`) -- this is specifically an ATR-floor/leg scale mismatch, not a general H4
+  // tightening: H4 never sets atrStopFloorMult, so H4 callers see zero behavioral change from this
+  // guard. 0.25 sits comfortably above the two clearly-degenerate real examples (~0.02, ~0.04) and
+  // right at the edge of the third (~0.25) -- deliberately conservative so this only rejects setups
+  // that are arithmetically closer to noise than to a real second reference point, leaving merely
+  // "thin" targets (which checkRR's own, more lenient 1.0/2.0 floors are the correct place to
+  // adjudicate) alone.
+  if (atrFloorWidened) {
+    const risk = Math.abs(entry - stop)
+    if (risk > 0 && rewardT1 < MIN_T1_REWARD_TO_STOP_RATIO * risk) return undefined
+  }
 
   // Geometry guard, same convention as continuation.ts's: a stop/target on the wrong side of
   // entry is not a soft warning, it's a setup that shouldn't be reported at all. This is what

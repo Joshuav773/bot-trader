@@ -90,11 +90,28 @@ export async function validateBreakRetest(
   const { rrValues, failures: rrFailures } = checkRR(input.entry, input.stop, input.targets, input.direction, instrument)
   failures.push(...rrFailures)
 
-  // 3. Session, Friday cutoff, news — identical policy to validate-setup.ts.
+  // 3. Session, Friday cutoff, news.
+  //
+  // Session fitness DOWNGRADED from a FAIL to a warning (2026-09-26, owner directive: "forex is a
+  // 24hr market" -- mirrors validate-bos.ts's and validate-bos-intraday.ts's identical change made
+  // earlier the same day; this gate was the one left out of that pass, closed here). Informational
+  // only, same as every other conviction-style vote in this codebase -- session fitness affects HOW
+  // GOOD a setup is, not whether it's a real, tradeable one, which the geometry re-detection and R:R
+  // floors above already establish.
+  //
+  // The weekend guard (isFxMarketClosed) and the Friday cutoff below are UNCHANGED hard FAILs, and
+  // deliberately NOT touched by this downgrade -- they are a genuinely different concern from session
+  // fitness (which pair/session combination tends to trade well). isFxMarketClosed means candles
+  // literally aren't printing right now, so nothing detected is a live setup at all; the Friday
+  // cutoff exists so a position isn't opened right before the weekend gap (GBP_USD can rate BEST for
+  // London and still get blocked at 18:00 UTC on a Friday) -- neither is a fitness preference, and
+  // both stay blocking.
   const active = activeSessions(d.now)
   const sessionFitness = pairSessionFitness(instrument, active)
   if (sessionFitness === 'AVOID') {
-    failures.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}].`)
+    warnings.push(
+      `Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}] -- informational, not a block ("forex is a 24hr market").`,
+    )
   }
   if (isFridayCutoff(d.now)) {
     failures.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')

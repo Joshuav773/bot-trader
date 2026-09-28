@@ -95,15 +95,39 @@ describe('scanPairFromCandles — structure and session gates', () => {
     expect(result.verdict).toBe('NO_TRADE')
   })
 
-  it('returns MARKUP_ONLY when session fitness is AVOID, even with a valid bullish structure', () => {
+  it('session fitness AVOID no longer forces MARKUP_ONLY when price is away from the zone (2026-09-26 downgrade) -- it disclosures and falls through to SETUP_WATCH', () => {
+    // Same fixture/mid as the zone-origin test above (price sits near the recent high, away from
+    // the true swing-origin zone) -- before the 2026-09-26 downgrade this unconditionally forced
+    // MARKUP_ONLY regardless of the underlying read; now AVOID is disclosure-only (see the reasons
+    // assertion below) and the verdict falls through to whatever the actual geometry says.
     const h4 = bullishStructureCandles()
     const result = scanPairFromCandles('GBP_USD', h4, [], 1.3413, 'AVOID', ['tokyo'], {
       session: 'london',
       startsInHours: 5,
       startUtc: 7,
     })
-    expect(result.verdict).toBe('MARKUP_ONLY')
+    expect(result.verdict).toBe('SETUP_WATCH')
     expect(result.nextBestSession?.session).toBe('london')
+    expect(result.reasons.some((r) => r.startsWith('Session fitness AVOID'))).toBe(true)
+    expect(result.reasons.some((r) => /informational, not a block/.test(r))).toBe(true)
+  })
+
+  it('an AVOID-session zone that IS actually at-zone now produces AT_ZONE, not MARKUP_ONLY (the exact gap this closes)', () => {
+    // Identical to the "the same structure DOES register at-zone" test above, but with AVOID
+    // fitness instead of BEST -- this is the precise scenario CLAUDE.md's Goal 2 describes: "a
+    // session-AVOID zone can never produce an AT_ZONE alert." Before the downgrade this always came
+    // back MARKUP_ONLY here regardless of the rejection candle / score / reachability all being
+    // clean; now the session-fitness read is disclosed but does not block the verdict.
+    const h4 = bullishStructureCandles()
+    const mid = 1.3397 // inside the [1.3395, 1.34] origin zone
+    const h1: Candle[] = [
+      { time: 't0', complete: true, volume: 10, open: 1.3398, high: 1.34, low: 1.3396, close: 1.3397 },
+      { time: 't1', complete: true, volume: 10, open: 1.3395, high: 1.3409, low: 1.3375, close: 1.3405 },
+    ]
+    const result = scanPairFromCandles('GBP_USD', h4, h1, mid, 'AVOID', ['tokyo'], undefined)
+    expect(result.atZoneNow).toBe(true)
+    expect(result.verdict).toBe('AT_ZONE')
+    expect(result.reasons.some((r) => r.startsWith('Session fitness AVOID'))).toBe(true)
   })
 
   it('flags CONSOLIDATION structure (neither HH/HL nor LH/LL) as NO_TRADE', () => {
@@ -166,6 +190,21 @@ describe('scanPairFromCandles — zone reachability (the 2026-07-15 GBP/JPY fix)
     expect(result.zoneBasis).toBe('confirmed')
     expect(result.reasons.some((r) => r.startsWith('REACHABILITY'))).toBe(true)
     expect(result.verdict).toBe('NO_TRADE')
+  })
+
+  // Same fixture also independently trips checkZoneStructureBreak (swings.ts, 2026-09-26) — its
+  // own leg has run 7 bars past the Higher High with no fresh counter-swing, against a 5-bar leg
+  // duration. Asserted on its own distinct wording ("Higher Low" / "no fresh counter-swing
+  // forming") so this is verifiably the NEW check firing, not just checkZoneReachability's older
+  // ("near-term base") touch-based one — both fire independently, matching the codebase's
+  // convention (e.g. checkZoneChopDecay) that a gate isn't bypassed by clearing only one check.
+  it('the same hard-block also carries the structure-break check\'s own reasoning, independent of the touch-based check', () => {
+    const h4 = bullishWithTail([1.32, 1.321, 1.322, 1.323, 1.324, 1.325, 1.326])
+    const result = scanPairFromCandles('EUR_USD', h4, [], 1.3395, 'BEST', ['london'], undefined)
+    const reachabilityReasons = result.reasons.filter((r) => r.startsWith('REACHABILITY'))
+    expect(reachabilityReasons.length).toBe(2)
+    expect(reachabilityReasons.some((r) => /near-term base/.test(r))).toBe(true)
+    expect(reachabilityReasons.some((r) => /Higher Low/.test(r) && /no fresh counter-swing forming/.test(r))).toBe(true)
   })
 })
 
@@ -411,6 +450,28 @@ describe('scanPairFromCandles — still-forming-candle leak in the zone/structur
       rrT1: 1.2999999999997114,
     })
     expect(result.distanceToZonePips).toBe(-13)
+  })
+})
+
+describe('scanPairFromCandles — distance disclosure (Goal 2, 2026-09-26)', () => {
+  it('discloses distanceToZonePips in a DISTANCE reason when the zone has not been reached yet', () => {
+    const h4 = bullishStructureCandles()
+    const result = scanPairFromCandles('GBP_USD', h4, [], 1.3413, 'BEST', ['london'], undefined)
+    expect(result.atZoneNow).toBe(false)
+    expect(result.distanceToZonePips).toBe(-13)
+    expect(result.reasons.some((r) => r.startsWith('DISTANCE') && r.includes('13 pips'))).toBe(true)
+  })
+
+  it('does not disclose DISTANCE once price is already at the zone — not equivalent to a far-away watch', () => {
+    const h4 = bullishStructureCandles()
+    const mid = 1.3397 // inside the [1.3395, 1.34] origin zone
+    const h1: Candle[] = [
+      { time: 't0', complete: true, volume: 10, open: 1.3398, high: 1.34, low: 1.3396, close: 1.3397 },
+      { time: 't1', complete: true, volume: 10, open: 1.3395, high: 1.3409, low: 1.3375, close: 1.3405 },
+    ]
+    const result = scanPairFromCandles('GBP_USD', h4, h1, mid, 'BEST', ['london'], undefined)
+    expect(result.atZoneNow).toBe(true)
+    expect(result.reasons.some((r) => r.startsWith('DISTANCE'))).toBe(false)
   })
 })
 
