@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   checkZoneChopDecay,
   checkZoneReachability,
+  checkZoneStructureBreak,
   deriveProvisionalSwingOriginZone,
   deriveSwingOriginZone,
   findSwingHighs,
@@ -244,5 +245,150 @@ describe('checkZoneChopDecay — the 2026-07-16 USD/JPY false-positive fix', () 
     // last 30 = 5 clear (tail of `old`) + 25 touching = 25/30 touches, above 50%.
     expect(result.decayed).toBe(true)
     expect(result.sample).toBe(30)
+  })
+})
+
+describe('checkZoneStructureBreak — the 2026-09-26 structure-break reachability fix', () => {
+  // Shared 20-row bearish (LH/LL) skeleton, same anchor spacing confluence.test.ts's bullish
+  // fixtures use (swings at 2/7/12/17), mirrored bearish: H1 (older, higher) @2, L1 (older) @7,
+  // H2 -- the Lower High that anchors the confirmed SHORT zone -- @12, L2 (Lower Low) @17. Flat
+  // filler (high 1.3355 / low 1.335) sits strictly inside every anchor's own extreme so no stray
+  // fractal forms anywhere else. idx12's open/close are chosen so deriveSwingOriginZone reproduces
+  // the exact reported GBP/USD zone (1.3357-1.3387) and last-LH price (reported ~1.33873, 1.3387
+  // here) byte for byte -- what happens AFTER idx12 (the `tail`, idx20+) is what each scenario
+  // below varies.
+  function bearishSkeleton(): OhlcCandle[] {
+    const filler = { high: 1.3355, low: 1.335, open: 1.3351, close: 1.3354 }
+    const anchors: Record<number, Partial<OhlcCandle>> = {
+      2: { high: 1.345, low: 1.335, open: 1.3352, close: 1.3448 }, // H1 (older, higher LH candidate)
+      7: { high: 1.3355, low: 1.33, open: 1.3345, close: 1.3302 }, // L1 (older)
+      12: { high: 1.3387, low: 1.335, open: 1.3357, close: 1.338 }, // H2 -- the Lower High / zone anchor
+      17: { high: 1.3355, low: 1.328, open: 1.335, close: 1.3282 }, // L2 -- the Lower Low
+    }
+    return Array.from({ length: 20 }, (_, i) => ({ time: `t${i}`, ...filler, ...anchors[i] }))
+  }
+
+  // Monotonic decline, no bounce -- price runs straight down to 1.3258/1.326-ish (the reported
+  // GBP/USD price, 1.3260) with zero pullback anywhere in it. A strictly decreasing high/low
+  // sequence can never contain a local peak, so no fresh swing high forms -- confirmed OR
+  // provisional -- anywhere in the tail; the confirmed (stale) zone from idx12 is all there is.
+  function withDeclineTail(base: OhlcCandle[]): OhlcCandle[] {
+    const tail = [
+      { high: 1.334, low: 1.332, open: 1.3338, close: 1.3322 },
+      { high: 1.332, low: 1.33, open: 1.3318, close: 1.3302 },
+      { high: 1.33, low: 1.328, open: 1.3298, close: 1.3282 },
+      { high: 1.328, low: 1.326, open: 1.3278, close: 1.3262 },
+      { high: 1.3262, low: 1.3255, open: 1.326, close: 1.3258 },
+    ]
+    return [...base, ...tail.map((c, i) => ({ time: `tail${i}`, ...c }))]
+  }
+
+  // A genuine pullback: two candles of continued decline, then a real bounce at idx22 (high
+  // 1.3315, clearly below the confirmed LH at 1.3387) with only ONE candle after it (idx23) at
+  // this array length -- the strict 5-bar fractal cannot confirm idx22 yet (not enough right-side
+  // candles), but the relaxed/provisional detector (deriveProvisionalSwingOriginZone's own
+  // mechanism) can see it already. idx22's low is set below idx21's so idx21 doesn't itself
+  // become a stray confirmed swing low (irrelevant to this SHORT check, but keeps the fixture
+  // clean of incidental swings).
+  function withPullbackTail(base: OhlcCandle[]): OhlcCandle[] {
+    const tail = [
+      { high: 1.33, low: 1.328, open: 1.3298, close: 1.3282 },
+      { high: 1.328, low: 1.326, open: 1.3278, close: 1.3262 },
+      { high: 1.3315, low: 1.3245, open: 1.3292, close: 1.3312 }, // the bounce
+      { high: 1.3305, low: 1.3285, open: 1.3303, close: 1.3287 }, // one right-side confirming candle
+    ]
+    return [...base, ...tail.map((c, i) => ({ time: `tail${i}`, ...c }))]
+  }
+
+  it('rejects the GBP/USD SHORT example: zone 1.3357-1.3387 against the last confirmed LH (1.3387), price fallen away with no bounce', () => {
+    const candles = withDeclineTail(bearishSkeleton())
+    const zone = deriveSwingOriginZone(candles, 'SHORT')!
+    expect(zone).toEqual({ lo: 1.3357, hi: 1.3387 })
+    const result = checkZoneStructureBreak(candles, zone, 'SHORT')
+    expect(result.reachable).toBe(false)
+    expect(result.reason).toMatch(/Lower High/)
+  })
+
+  it('rejects the AUD/USD SHORT example: zone sits entirely beyond the last LH, price run away in a clean decline', () => {
+    // Same skeleton shape, AUD/USD-scaled: H1 0.7150, L1 0.7080, H2/LH 0.71211 (zone anchor,
+    // reproducing the reported 0.71061-0.71211 zone exactly), L2 0.7070, tail declining with no
+    // bounce to 0.70283 -- the reported price.
+    const filler = { high: 0.709, low: 0.7085, open: 0.7086, close: 0.7089 }
+    const anchors: Record<number, Partial<OhlcCandle>> = {
+      2: { high: 0.715, low: 0.708, open: 0.7086, close: 0.7148 },
+      7: { high: 0.709, low: 0.708, open: 0.7085, close: 0.7081 },
+      12: { high: 0.71211, low: 0.709, open: 0.71061, close: 0.7118 }, // H2 / LH / zone anchor
+      17: { high: 0.709, low: 0.707, open: 0.7085, close: 0.7071 }, // L2 / LL
+    }
+    const skeleton: OhlcCandle[] = Array.from({ length: 20 }, (_, i) => ({ time: `t${i}`, ...filler, ...anchors[i] }))
+    const tail = [
+      { high: 0.706, low: 0.7045 },
+      { high: 0.7045, low: 0.703 },
+      { high: 0.703, low: 0.7015 },
+      { high: 0.7015, low: 0.70283 },
+    ].map((c, i) => ({ time: `tail${i}`, open: c.high - 0.0002, close: c.low + 0.0002, ...c }))
+    const candles = [...skeleton, ...tail]
+    const zone = deriveSwingOriginZone(candles, 'SHORT')!
+    expect(zone).toEqual({ lo: 0.71061, hi: 0.71211 })
+    const result = checkZoneStructureBreak(candles, zone, 'SHORT')
+    expect(result.reachable).toBe(false)
+    expect(result.reason).toMatch(/Lower High/)
+  })
+
+  it('rejects the USD/JPY LONG example (mirrored): zone 157.797-158.065 sits at/below the last confirmed HL while H4 reads BULLISH and price keeps climbing away from it', () => {
+    // Mirror skeleton: L1 157.5 (older), H1 158.3 (older), L2/HL 157.797 (zone anchor,
+    // reproducing the reported 157.797-158.065 zone exactly), H2/HH 158.9, tail climbing with no
+    // pullback to 158.824 -- the reported price.
+    const filler = { high: 158.2, low: 158.1, open: 158.12, close: 158.18 }
+    const anchors: Record<number, Partial<OhlcCandle>> = {
+      2: { high: 158.3, low: 157.5, open: 157.55, close: 158.28 }, // L1 (older, lower)
+      7: { high: 158.3, low: 158.1, open: 158.12, close: 158.28 }, // H1 (older)
+      12: { high: 158.065, low: 157.797, open: 158.065, close: 157.9 }, // L2 / HL / zone anchor
+      17: { high: 158.9, low: 158.1, open: 158.12, close: 158.85 }, // H2 / HH
+    }
+    const skeleton: OhlcCandle[] = Array.from({ length: 20 }, (_, i) => ({ time: `t${i}`, ...filler, ...anchors[i] }))
+    const tail = [
+      { high: 158.35, low: 158.25 },
+      { high: 158.45, low: 158.35 },
+      { high: 158.55, low: 158.45 },
+      { high: 158.7, low: 158.6 },
+      { high: 158.824, low: 158.75 },
+    ].map((c, i) => ({ time: `tail${i}`, open: c.low + 0.02, close: c.high - 0.02, ...c }))
+    const candles = [...skeleton, ...tail]
+    const zone = deriveSwingOriginZone(candles, 'LONG')!
+    expect(zone).toEqual({ lo: 157.797, hi: 158.065 })
+    const result = checkZoneStructureBreak(candles, zone, 'LONG')
+    expect(result.reachable).toBe(false)
+    expect(result.reason).toMatch(/Higher Low/)
+  })
+
+  it('does NOT over-block a legitimate nearby pullback: a fresh (provisional) swing high closer to price clears the check even though the same candles still read bearish', () => {
+    const candles = withPullbackTail(bearishSkeleton())
+    // Production preference order (confluence.ts): provisional zone when one exists.
+    const provisional = deriveProvisionalSwingOriginZone(candles, 'SHORT')!
+    expect(provisional).toBeDefined()
+    // The provisional swing (1.3315ish) is genuinely closer to price than the stale confirmed LH
+    // (1.3387) -- deriveSwingOriginZone still points at the old one, unchanged by the pullback.
+    const confirmed = deriveSwingOriginZone(candles, 'SHORT')!
+    expect(confirmed.hi).toBe(1.3387)
+    expect(provisional.hi).toBeLessThan(confirmed.hi)
+
+    const result = checkZoneStructureBreak(candles, provisional, 'SHORT')
+    expect(result.reachable).toBe(true)
+  })
+
+  it('does not block on indeterminate/insufficient structure -- a gate that can only refuse must have positive evidence first', () => {
+    // Fewer than 2 swings of either kind possible at all (5 candles, default lookaround=2 can only
+    // ever evaluate a single candidate index) -- structureDirection is undefined regardless of
+    // the zone or claimed direction, so this must never block.
+    const thin: OhlcCandle[] = [1, 2, 3, 2, 1].map((h, i) => ({
+      time: `t${i}`,
+      high: h,
+      low: h - 1,
+      open: h - 0.5,
+      close: h - 0.3,
+    }))
+    expect(checkZoneStructureBreak(thin, { lo: 0, hi: 10 }, 'SHORT').reachable).toBe(true)
+    expect(checkZoneStructureBreak(thin, { lo: 0, hi: 10 }, 'LONG').reachable).toBe(true)
   })
 })

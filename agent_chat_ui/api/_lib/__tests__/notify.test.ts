@@ -139,6 +139,84 @@ describe('formatSignalDigest — exit guidance', () => {
   })
 })
 
+describe('formatSignalDigest — Tier 2 (below R:R floor, informational)', () => {
+  function tier2Signal(overrides: Partial<StoredSignal> = {}): StoredSignal {
+    return makeSignal({
+      kind: 'bos_intraday',
+      pair: 'USD_CAD',
+      direction: 'LONG',
+      summary: 'BOS-intraday (H1) first-entry LONG: H1 structure broke, first counter-swing confirmed.',
+      details: { entry: 1.410125, stop: 1.40975, targets: [1.41027, 1.41059] },
+      notifyGate: {
+        passes: false,
+        rrT1: 0.387,
+        rrLast: 1.24,
+        reason: 'rrT1 < 1.0 (computed 0.387, required >= 1.0). rrLastTarget < 2.0 (computed 1.240, required >= 2.0).',
+      },
+      ...overrides,
+    })
+  }
+
+  it('Tier 1 output is byte-identical whether or not a third (empty or non-empty) tier2 arg is passed', () => {
+    const signal = makeSignal({ kind: 'bos', details: EUR_USD_MODERATE_RISK })
+    const withoutTier2Arg = formatSignalDigest([signal], NOW)
+    const withEmptyTier2 = formatSignalDigest([signal], NOW, [])
+    expect(withEmptyTier2).toEqual(withoutTier2Arg)
+  })
+
+  it('renders a below-floor signal in a separate, clearly labeled section with the real R:R numbers', () => {
+    const signal = tier2Signal()
+    const { subject, text, html } = formatSignalDigest([], NOW, [signal])
+    // No Tier 1 signals -> the subject/headline says so plainly, never implying a green-light.
+    expect(subject).toMatch(/informational only/i)
+    for (const output of [text, html]) {
+      expect(output).toMatch(/below r:r floor/i)
+      expect(output).toMatch(/informational, not a green-light/i)
+      // The real numbers, not a vague adjective ("thin"/"weak"/etc.) — verbatim rrT1/rrLast.
+      expect(output).toMatch(/0\.39/) // rrT1 rendered to 2dp
+      expect(output).toMatch(/1\.24/) // rrLast rendered to 2dp
+      expect(output).toMatch(/computed 0\.387/) // the underlying checkRR reason, verbatim
+      expect(output).toMatch(/required (>=|&gt;=) 1\.0/) // html-escapes >= to &gt;=
+      // The health warning, present and not softened.
+      expect(output).toMatch(/-0\.21R/)
+      expect(output).toMatch(/-0\.12R/)
+      expect(output).not.toMatch(/these are (good|solid|fine) trades/i)
+    }
+  })
+
+  it('never renders a Tier 2 signal with Tier 1s "what to do, in order" / "yes / place it" green-light language', () => {
+    const { text, html } = formatSignalDigest([], NOW, [tier2Signal()])
+    for (const output of [text, html]) {
+      expect(output).not.toMatch(/what to do, in order/i)
+      expect(output).not.toMatch(/yes.*place it/i)
+    }
+  })
+
+  it('keeps Tier 1 fully unchanged when a Tier 2 signal is also present, and orders Tier 1 before Tier 2', () => {
+    const tier1 = makeSignal({ id: 'sig_tier1', kind: 'bos', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    const tier2 = tier2Signal({ id: 'sig_tier2' })
+    const soloTier1 = formatSignalDigest([tier1], NOW)
+    const { text, html, subject } = formatSignalDigest([tier1], NOW, [tier2])
+    // Tier 1's own card content is untouched by Tier 2 existing alongside it.
+    expect(text).toContain(signalCardTextFor(soloTier1.text))
+    expect(subject).toBe(soloTier1.subject) // Tier 1 still drives the subject/headline
+    for (const output of [text, html]) {
+      const tier1Index = output.indexOf('EUR/USD')
+      const tier2Index = output.indexOf('BELOW R:R FLOOR', 0) === -1 ? output.search(/below r:r floor/i) : output.indexOf('BELOW R:R FLOOR')
+      expect(tier1Index).toBeGreaterThanOrEqual(0)
+      expect(tier2Index).toBeGreaterThan(tier1Index)
+    }
+  })
+
+  function signalCardTextFor(soloText: string): string {
+    // Extract just the per-signal card (between the "Detected ..." header and the disclaimer) so
+    // the comparison isn't sensitive to the shared header/disclaimer text.
+    const start = soloText.indexOf('\n\n') + 2
+    const end = soloText.lastIndexOf('\n\nThese are code-detected signals')
+    return soloText.slice(start, end)
+  }
+})
+
 describe('formatSignalDigest — risk-quality readout', () => {
   it('shows stop distance in pips and spread share for a known entry/stop/pair, no warning below 20%', () => {
     const signal = makeSignal({ pair: 'EUR_USD', kind: 'bos', details: EUR_USD_MODERATE_RISK })

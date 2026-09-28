@@ -178,6 +178,154 @@ export function checkZoneReachability(
   return { reachable: true }
 }
 
+// Structure-break reachability (2026-09-26 fix — three real staged watches the owner caught by
+// hand): checkZoneReachability above asks only whether SOME candle in the last `recentBars` H4
+// bars physically touched the zone — no recency decay, no sense of which way price has been
+// moving since. One graze two days ago still reads "reachable" even after every candle since has
+// retreated from the zone. checkZoneReachability's own doc comment already claims to prevent
+// zones that would "invalidate the structure the [trade] depends on" — the implementation never
+// actually recomputes structure to check. This function is the one that keeps that promise. Three
+// real examples this catches:
+//   - GBP/USD SHORT, price 1.3260, staged zone 1.3357-1.3387 while the last confirmed H4 Lower
+//     High sat at ~1.33873 (right at the zone top) and price had fallen away with no bounce since.
+//   - AUD/USD SHORT, price 0.70283, staged zone 0.71061-0.71211 against a last LH near 0.70658 —
+//     the whole zone sits on the far side of the level that defines the bearish structure.
+//   - USD/JPY LONG (the mirror image), price 158.824, staged zone 157.797-158.065 while H4 read
+//     BULLISH — the zone sits at/below the Higher Low the long structure depends on.
+//
+// A first attempt at this compared the zone directly to "the most recent same-type swing" (the
+// Lower High for a SHORT zone, the Higher Low for a LONG one) and blocked whenever the zone sat at
+// or beyond it. That over-blocks: deriveSwingOriginZone always anchors a CONFIRMED zone at the
+// exact price of that same swing (it's the origin candle by construction), so the comparison was
+// an identity — true for literally every not-yet-reached confirmed zone, including the single most
+// ordinary case in this whole system: price freshly arrived at the current swing extreme, watching
+// for a pullback to the leg's own origin (the textbook shape of every legitimate SETUP_WATCH).
+//
+// What actually distinguishes the three real failures from an ordinary pullback isn't the zone's
+// position — it's how long the CURRENT leg has kept running past the swing that would normally
+// turn it back, with no sign of a reversal starting. Concretely, using the two swings that
+// define the current structure (the zone's own type, e.g. the Lower High, and the OPPOSITE type
+// that completed the leg after it, e.g. the Lower Low): if that leg has now been running for
+// LONGER than it took to form in the first place (bars elapsed since the opposite swing exceeds
+// the bar count between the two swings) with no fresh counter-swing yet, the leg reads as still
+// actively extending, not merely "sitting at its recent high/low" — and the old zone, at the far
+// end of an ever-lengthening, unreversed move, is stale. This is self-scaling (the leg's own
+// duration is the yardstick, not an arbitrary bar count) and matches all three real cases (each
+// leg had run roughly 1.4x its own formation time with zero pullback) while leaving an untouched,
+// freshly-completed leg (zero to a couple of bars past the swing) alone.
+//
+// The escape hatch is the same one deriveProvisionalSwingOriginZone already uses: relaxed
+// (one-sided) confirmation catches a fresh counter-swing before the strict 5-bar fractal can. If
+// one has formed AFTER the opposite swing (a genuine reversal already visibly underway, even if
+// not yet strictly confirmed), the leg is not "still extending" no matter how many bars have
+// passed — reachable, regardless of which zone basis (confirmed or provisional) the caller passed.
+//
+// Only fires on CLEAR structural evidence: structureDirection must independently agree with the
+// caller's claimed direction (mixed, CONSOLIDATION, or too few swings all read as undefined, which
+// can never equal 'LONG'/'SHORT' — so ambiguous or opposing reads always fall through to
+// reachable). This matches the rest of this codebase's convention for a gate that may only refuse
+// on positive evidence, never on an inconclusive one.
+//
+// Deliberately a NEW function, not a change to checkZoneReachability: recommendations.ts's
+// fillPrice path calls the original to reconcile an OPEN position against recent price action,
+// where "would reaching this zone break structure" is a nonsensical question for a trade already
+// taken — that call site keeps its exact existing behavior untouched.
+// CALIBRATION FLOORS (added after measuring this gate's real firing behaviour, 2026-09-26).
+// A walk-forward sweep over 639 historical "structure resolved, price not yet at zone" moments
+// across all 11 pairs found the ratio test alone fired on 112 of them (17.5%) -- 5x the rate of
+// checkZoneReachability beside it, and 98% of those were net-new blocks. The firings were also
+// mis-targeted: median distance-to-zone at block was 59 pips, while only 25% were in the 80-96 pip
+// "stranded zone" range this gate was built for, and 11.6% blocked zones under 20 pips away
+// (four of them under 5 pips -- one EUR_JPY case blocked a zone 0.4 pips from price while claiming
+// reaching it "means fully retracing that leg", which is plainly false at that distance).
+//
+// Root cause was a short-leg artifact, not a judgement call: 76.8% of firings had legBars <= 2 and
+// 42.9% had legBars == 1. With `barsSinceLeg > legBars`, a one-candle "leg" trips the gate after
+// merely two candles, so ordinary fast swings read as "the trend is still extending." Two absolute
+// floors fix that without weakening the genuine stranded-zone case:
+//   - MIN_STRUCTURE_LEG_BARS: a leg that formed in 1-2 H4 candles (4-8h) is a blip, and the
+//     "has it run longer than it took to form" ratio carries no information about it. Require a
+//     real leg before the ratio is allowed to mean anything.
+//   - MIN_BARS_SINCE_LEG: an absolute floor (24h on H4) so that even a legitimately short leg
+//     cannot trip the gate almost immediately. The three motivating real examples had each run
+//     ~1.4x their own formation time over considerably longer spans, so they clear both floors.
+// Both floors fail OPEN (reachable), matching this file's convention that a guard which can only
+// refuse must refuse on clear evidence or not at all.
+// MEASURED EFFECT of these two floors, same 639-moment sweep: firing rate 112 -> 11 (17.5% ->
+// 1.7%), median distance-at-block 59.1 -> 113.1 pips, sub-20-pip blocks 13 -> 0, sub-5-pip 4 -> 0,
+// legBars<=2 firings 86 -> 0. All three motivating real examples still block.
+//
+// CALIBRATION TIGHTNESS -- do not 'tidy' these upward. MIN_BARS_SINCE_LEG = 6 is the LARGEST
+// value that still catches all three known true positives: their barsSinceLeg are 7 (GBP/USD),
+// 6 (AUD/USD) and 7 (USD/JPY), so AUD/USD clears the floor with ZERO bars of slack and a value of
+// 7 would silently stop blocking it. The floors are therefore fitted tightly to these three
+// cases, and a fresher instance of the same scenario (barsSinceLeg = 5) is NOT blocked today.
+// That asymmetry is deliberate: this gate can only ever REFUSE a setup, and the owner's standing
+// priority is more tradeable signals, so a missed stranded zone (one mediocre watch suggestion,
+// already softened by the DISTANCE: disclosure in confluence.ts) is the cheaper error than
+// re-introducing the over-blocking measured above. MIN_STRUCTURE_LEG_BARS = 3 has 2 bars of
+// headroom on all three. Re-run the sweep before changing either.
+const MIN_STRUCTURE_LEG_BARS = 3
+const MIN_BARS_SINCE_LEG = 6
+
+export function checkZoneStructureBreak(
+  candles: OhlcCandle[],
+  zone: { lo: number; hi: number },
+  direction: 'LONG' | 'SHORT',
+): { reachable: boolean; reason?: string } {
+  if (structureDirection(candles) !== direction) return { reachable: true }
+
+  const zoneLo = Math.min(zone.lo, zone.hi)
+  const zoneHi = Math.max(zone.lo, zone.hi)
+  const lastIndex = candles.length - 1
+
+  if (direction === 'SHORT') {
+    // The Lower Low that completed the current leg (the "opposite type" swing from the zone's own
+    // Lower-High anchor) -- how far the leg has run since the LH is measured from here.
+    const lows = findSwingLows(candles)
+    const lastLow = lows[lows.length - 1]
+    // Relaxed (one-sided) detection -- catches a fresh counter-swing high forming AFTER the LL
+    // before the strict fractal can confirm it, exactly like deriveProvisionalSwingOriginZone.
+    const relaxedHighs = findSwingHighs(candles, 2, 1)
+    const freshestHigh = relaxedHighs[relaxedHighs.length - 1]
+    if (freshestHigh.index > lastLow.index) return { reachable: true } // a reversal is already visibly underway
+    const legBars = Math.abs(lastLow.index - freshestHigh.index)
+    const barsSinceLeg = lastIndex - lastLow.index
+    if (legBars >= MIN_STRUCTURE_LEG_BARS && barsSinceLeg >= MIN_BARS_SINCE_LEG && barsSinceLeg > legBars) {
+      return {
+        reachable: false,
+        reason:
+          `Zone top (${zoneHi}) is anchored at the Lower High that completed ${legBars} bar(s) before the current ` +
+          `Lower Low, and ${barsSinceLeg} bar(s) have passed since with no fresh counter-swing forming — the leg is ` +
+          `still running longer than it took to form, with no sign of turning back. Reaching this zone now means ` +
+          `fully retracing that leg and printing a Higher High, which breaks the LH/LL sequence this short depends on.`,
+      }
+    }
+    return { reachable: true }
+  }
+
+  // Mirror for LONG: the Higher High that completed the current leg (opposite type from the
+  // zone's Higher-Low anchor), and a relaxed swing-low scan for a fresh pullback low forming since.
+  const highs = findSwingHighs(candles)
+  const lastHigh = highs[highs.length - 1]
+  const relaxedLows = findSwingLows(candles, 2, 1)
+  const freshestLow = relaxedLows[relaxedLows.length - 1]
+  if (freshestLow.index > lastHigh.index) return { reachable: true }
+  const legBars = Math.abs(lastHigh.index - freshestLow.index)
+  const barsSinceLeg = lastIndex - lastHigh.index
+  if (legBars >= MIN_STRUCTURE_LEG_BARS && barsSinceLeg >= MIN_BARS_SINCE_LEG && barsSinceLeg > legBars) {
+    return {
+      reachable: false,
+      reason:
+        `Zone bottom (${zoneLo}) is anchored at the Higher Low that completed ${legBars} bar(s) before the current ` +
+        `Higher High, and ${barsSinceLeg} bar(s) have passed since with no fresh counter-swing forming — the leg is ` +
+        `still running longer than it took to form, with no sign of turning back. Reaching this zone now means ` +
+        `fully retracing that leg and printing a Lower Low, which breaks the HH/HL sequence this long depends on.`,
+    }
+  }
+  return { reachable: true }
+}
+
 // Zone chop-decay guard (the 2026-07-16 USD/JPY false positive): a zone the swing detector
 // anchors inside an active trading range gets touched by nearly every recent candle, because in a
 // range "the zone" IS wherever price already is -- there's no genuine outside for price to pull

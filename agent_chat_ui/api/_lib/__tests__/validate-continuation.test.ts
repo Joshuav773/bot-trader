@@ -116,6 +116,42 @@ describe('validateBreakRetest — the break-retest continuation gate', () => {
     expect(result.failures.join(' ')).toMatch(/rrT1 < 1\.0|rrLastTarget < 2\.0/)
   })
 
+  it('no longer FAILs on session fitness AVOID -- downgraded to a warning (2026-09-26, "forex is a 24hr market")', async () => {
+    // ASIA_SUNDAY-ish instant unnecessary -- just force pairSessionFitness to read AVOID by picking
+    // a currency pair/session combo known to rate AVOID. EUR_USD during Sydney-only hours (deep
+    // Asia, ~21:00-23:00 UTC) rates AVOID in trading-sessions.ts's fitness matrix, and is nowhere
+    // near the Friday cutoff or the weekend guard.
+    const SYDNEY_ONLY = new Date('2026-07-13T22:00:00Z') // Monday 22:00 UTC -- Sydney session only
+    const result = await validateBreakRetest(
+      { instrument: 'EUR_USD', direction: 'LONG', entry: 1.3528, stop: 1.349, targets: [1.357, 1.361] },
+      { ...deps(), now: SYDNEY_ONLY },
+    )
+    expect(result.sessionFitness).toBe('AVOID')
+    // The setup itself is otherwise clean (same fixture the first PASS test uses), so a hard FAIL
+    // here would be entirely attributable to session fitness -- must not happen anymore.
+    expect(result.verdict).toBe('PASS')
+    expect(result.failures).toEqual([])
+    expect(result.warnings.join(' ')).toMatch(/Session fitness for EUR_USD is AVOID.*informational, not a block/)
+  })
+
+  it('still hard-FAILs the Friday cutoff and the weekend guard regardless of the session-fitness downgrade', async () => {
+    const FRIDAY_EVENING = new Date('2026-07-17T19:00:00Z') // Friday 19:00 UTC -- past the 18:00 cutoff
+    const fridayResult = await validateBreakRetest(
+      { instrument: 'EUR_USD', direction: 'LONG', entry: 1.3528, stop: 1.349, targets: [1.357, 1.361] },
+      { ...deps(), now: FRIDAY_EVENING },
+    )
+    expect(fridayResult.verdict).toBe('FAIL')
+    expect(fridayResult.failures.join(' ')).toMatch(/Friday cutoff/)
+
+    const SATURDAY = new Date('2026-07-18T12:00:00Z') // Saturday -- market closed
+    const weekendResult = await validateBreakRetest(
+      { instrument: 'EUR_USD', direction: 'LONG', entry: 1.3528, stop: 1.349, targets: [1.357, 1.361] },
+      { ...deps(), now: SATURDAY },
+    )
+    expect(weekendResult.verdict).toBe('FAIL')
+    expect(weekendResult.failures.join(' ')).toMatch(/Market closed \(weekend\)/)
+  })
+
   it('degrades a calendar outage to a warning, not a failure', async () => {
     const d = deps()
     const result = await validateBreakRetest(

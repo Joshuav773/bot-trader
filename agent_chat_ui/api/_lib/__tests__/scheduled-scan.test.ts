@@ -311,12 +311,13 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(appended).toHaveLength(0)
   })
 
-  it('scans only session-favored pairs, journals the new signal, and notifies once', async () => {
+  it('scans the full pair universe ordered BEST-fitness-first, journals the new signal, and notifies once', async () => {
     const { deps, appended } = makeDeps()
     const summary = await runScheduledScan(deps)
-    // NY-only: every pair in the universe rates BEST or OK (none AVOID), so all are scanned —
+    // NY-only: every pair in DEFAULT_PAIRS rates BEST or OK (none AVOID), so all 11 are scanned —
     // but the BEST pairs (XAU_USD, USD_JPY, USD_CAD) come first in the scan order.
     const scannedPairs = deps.scanPair.mock.calls.map((c) => c[0])
+    expect(scannedPairs).toHaveLength(11)
     expect(scannedPairs).toContain('XAU_USD')
     expect(['XAU_USD', 'USD_JPY', 'USD_CAD']).toContain(scannedPairs[0])
     expect(summary.newSignals).toHaveLength(1)
@@ -324,6 +325,23 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(summary.newSignals[0].notified).toBe(true)
     expect(summary.email).toEqual({ sent: true })
     expect(appended).toHaveLength(1)
+  })
+
+  it('scans EVERY pair every run, including ones rated AVOID for the current session (Goal 3, "forex is a 24hr market")', async () => {
+    // ASIA: EUR_USD, GBP_USD, GBP_JPY, USD_CAD, USD_CHF, and XAU_USD all rate AVOID (sessionFavoredPairs
+    // would drop every one of them) — before this change the scan would never have looked at them
+    // at all during this window, and any BOS/break-retest signal on one of them would go undetected
+    // until their session came back around, hours later.
+    const { deps } = makeDeps({ now: ASIA })
+    await runScheduledScan(deps)
+    const scannedPairs = deps.scanPair.mock.calls.map((c) => c[0])
+    expect(scannedPairs).toHaveLength(11)
+    for (const avoidPair of ['EUR_USD', 'GBP_USD', 'GBP_JPY', 'USD_CAD', 'USD_CHF', 'XAU_USD']) {
+      expect(scannedPairs).toContain(avoidPair)
+    }
+    // Still ordered BEST-first even though the whole universe is scanned — AUD_USD/AUD_JPY/NZD_USD
+    // rate BEST during Sydney/Tokyo and should come ahead of the AVOID-rated pairs.
+    expect(['AUD_USD', 'AUD_JPY', 'NZD_USD']).toContain(scannedPairs[0])
   })
 
   it('suppresses a duplicate of an already-journaled signal and sends nothing', async () => {
@@ -345,6 +363,39 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(summary.duplicatesSkipped).toBe(1)
     expect(summary.newSignals).toHaveLength(0)
     expect(deps.sendEmail).not.toHaveBeenCalled()
+  })
+
+  it('dedupe is time-based, not run-count-based — tightening the cron cadence cannot spam duplicate emails (Goal 3/4)', async () => {
+    // Simulates a real persisted signal store across three consecutive scans only 5 minutes apart
+    // (a plausible cadence once the workflow schedule is tightened) all detecting the identical
+    // XAU/USD break-retest. isDuplicateSignal's window is 6 hours regardless of how often the scan
+    // runs, so a tighter cadence should mean the setup is caught SOONER, never that it re-notifies
+    // more often.
+    let store: StoredSignal[] = []
+    const shared = {
+      loadSignals: vi.fn(async () => store),
+      appendSignals: vi.fn(async (s: StoredSignal[]) => {
+        store = [...store, ...s]
+      }),
+      sendEmail: vi.fn(async () => ({ sent: true })),
+    }
+    const base = NY_ONLY
+    const runs = [0, 5, 10].map((minutesLater) => new Date(base.getTime() + minutesLater * 60_000))
+
+    const summaries = []
+    for (const now of runs) {
+      const { deps } = makeDeps({ ...shared, now })
+      summaries.push(await runScheduledScan(deps))
+    }
+
+    expect(summaries[0].newSignals).toHaveLength(1) // first run: genuinely new
+    expect(summaries[0].duplicatesSkipped).toBe(0)
+    expect(summaries[1].newSignals).toHaveLength(0) // 5 min later: same setup, suppressed
+    expect(summaries[1].duplicatesSkipped).toBe(1)
+    expect(summaries[2].newSignals).toHaveLength(0) // 10 min later: still suppressed
+    expect(summaries[2].duplicatesSkipped).toBe(1)
+    expect(shared.sendEmail).toHaveBeenCalledOnce() // only the first run ever notified
+    expect(store).toHaveLength(1) // the journal never accumulates duplicate copies
   })
 
   it('records signals with notified=false when email fails, and reports the failure', async () => {
@@ -388,7 +439,7 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(summary.autoExecuted.some((r) => r.placed)).toBe(true)
   })
 
-  it('journals but does NOT email the exact 2026-07-27 USD_CAD bos_intraday regression', async () => {
+  it('emails the exact 2026-07-27 USD_CAD bos_intraday regression in Tier 2, never as a Tier 1 green light (2026-09-26 tiering reverses the old suppress-entirely policy)', async () => {
     const badSetup = {
       direction: 'LONG' as const,
       entry: 1.410125,
@@ -396,20 +447,28 @@ describe('runScheduledScan — orchestration with injected deps', () => {
       targets: [1.41027, 1.41059] as [number, number],
       entrySwing: { index: 145, price: 1.40975, time: '2026-07-27T10:00:00Z' },
     }
+    const digestSpy = vi.fn(async (digest: { subject: string; text: string }) => ({ sent: true, ...digest }))
     const { deps, appended } = makeDeps({
       scanPair: vi.fn(async (pair: string) =>
         pair === 'USD_CAD' ? scanResult({ pair, bosSetupIntraday: badSetup }) : scanResult({ pair, verdict: 'NO_TRADE' }),
       ),
+      sendEmail: digestSpy,
     })
     const summary = await runScheduledScan(deps)
-    // Journaled regardless of the gate outcome.
+    // Journaled regardless of the gate outcome (unchanged).
     expect(summary.newSignals).toHaveLength(1)
     expect(summary.newSignals[0].notifyGate?.passes).toBe(false)
     expect(appended).toHaveLength(1)
     expect(appended[0]).toHaveLength(1)
-    // Never emailed.
-    expect(deps.sendEmail).not.toHaveBeenCalled()
-    expect(summary.email).toEqual({ sent: false, reason: 'no notify-worthy signals' })
+    // Now DOES get emailed — but only ever in Tier 2, never presented as a green light.
+    expect(deps.sendEmail).toHaveBeenCalledOnce()
+    expect(summary.email.sent).toBe(true)
+    const digest = digestSpy.mock.calls[0][0] as { subject: string; text: string }
+    expect(digest.subject).toMatch(/informational only/)
+    expect(digest.text).toContain('USD/CAD')
+    expect(digest.text).toContain('BELOW R:R FLOOR')
+    expect(digest.text).toMatch(/-0\.21R/)
+    expect(summary.newSignals[0].notified).toBe(true)
     expect(summary.suppressedUnactionable).toBe(1)
   })
 
@@ -426,7 +485,7 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(appended).toHaveLength(1)
   })
 
-  it('mixed batch: emails only the healthy signal, journals both, and counts the suppression', async () => {
+  it('mixed batch: emails BOTH — the healthy signal in Tier 1, the gate-failing one in Tier 2 — journals both, and counts the Tier 2 population', async () => {
     const badSetup = {
       direction: 'LONG' as const,
       entry: 1.410125,
@@ -446,18 +505,59 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(summary.newSignals).toHaveLength(2)
     expect(summary.suppressedUnactionable).toBe(1)
     expect(appended[0]).toHaveLength(2) // both journaled
-    // Only the healthy signal was passed to the email formatter — the digest it produced mentions
-    // XAU/USD but not USD_CAD.
+    // Both signals now reach the email formatter in ONE call — one tiered digest, not two.
     expect(digestSpy).toHaveBeenCalledOnce()
-    const digest = digestSpy.mock.calls[0][0]
-    expect(digest.subject).toContain('XAU/USD')
-    expect(digest.text).not.toContain('USD_CAD')
-    expect(digest.text).not.toContain('USD/CAD')
-    // The suppressed one is journaled with notified: false.
-    const suppressedRecord = summary.newSignals.find((s) => s.pair === 'USD_CAD')
-    expect(suppressedRecord?.notified).toBe(false)
-    const healthyRecord = summary.newSignals.find((s) => s.pair === 'XAU_USD')
-    expect(healthyRecord?.notified).toBe(true)
+    const digest = digestSpy.mock.calls[0][0] as { subject: string; text: string }
+    expect(digest.subject).toContain('XAU/USD') // Tier 1 still drives the headline/subject
+    expect(digest.text).toContain('USD/CAD') // Tier 2 is no longer scrubbed from the email
+    // Tier separation is real, not just presence: the healthy (Tier 1) signal renders BEFORE the
+    // Tier 2 marker, the gate-failing one only AFTER it — Tier 2 is a distinct, later section.
+    const tier2Marker = digest.text.indexOf('BELOW R:R FLOOR')
+    expect(tier2Marker).toBeGreaterThan(-1)
+    expect(digest.text.indexOf('XAU/USD')).toBeGreaterThanOrEqual(0)
+    expect(digest.text.indexOf('XAU/USD')).toBeLessThan(tier2Marker)
+    expect(digest.text.indexOf('USD/CAD')).toBeGreaterThan(tier2Marker)
+    // Both are notified now — Tier 2 is emailed too, just never as a green light and never
+    // auto-executed (see the autoCandidates test above, unaffected by this change).
+    const tier2Record = summary.newSignals.find((s) => s.pair === 'USD_CAD')
+    expect(tier2Record?.notified).toBe(true)
+    const tier1Record = summary.newSignals.find((s) => s.pair === 'XAU_USD')
+    expect(tier1Record?.notified).toBe(true)
+  })
+
+  it('dedupe still applies to Tier 2 — a re-detected gate-failing setup within the 6h/15-pip window does not re-notify', async () => {
+    const badSetup = {
+      direction: 'LONG' as const,
+      entry: 1.410125,
+      stop: 1.40975,
+      targets: [1.41027, 1.41059] as [number, number],
+      entrySwing: { index: 145, price: 1.40975, time: '2026-07-27T10:00:00Z' },
+    }
+    const existingTier2: StoredSignal = {
+      id: 'sig_prev_tier2',
+      at: '2026-07-16T15:30:00Z', // 2h before NY_ONLY — well inside the 6h dedupe window
+      pair: 'USD_CAD',
+      kind: 'bos_intraday',
+      direction: 'LONG',
+      level: badSetup.targets[0], // matches extractSignals' level for a bos_intraday signal
+      summary: '',
+      sessionFitness: 'BEST',
+      activeSessions: ['ny'],
+      details: {},
+      notified: true,
+      notifyGate: { passes: false, rrT1: 0.387, rrLast: 1.24, reason: 'rrT1 < 1.0' },
+    }
+    const { deps } = makeDeps({
+      loadSignals: vi.fn(async () => [existingTier2]),
+      scanPair: vi.fn(async (pair: string) =>
+        pair === 'USD_CAD' ? scanResult({ pair, bosSetupIntraday: badSetup }) : scanResult({ pair, verdict: 'NO_TRADE' }),
+      ),
+    })
+    const summary = await runScheduledScan(deps)
+    expect(summary.duplicatesSkipped).toBe(1)
+    expect(summary.newSignals).toHaveLength(0)
+    expect(summary.suppressedUnactionable).toBe(0)
+    expect(deps.sendEmail).not.toHaveBeenCalled()
   })
 
   it('still notifies an at_zone signal (unfiltered by design — it has no notifyGate)', async () => {

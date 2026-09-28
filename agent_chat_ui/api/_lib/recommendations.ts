@@ -152,16 +152,28 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
     name: 'log_recommendation',
     description:
       'Persist a trade recommendation. REQUIRED before telling the user any setup is enterable — the record IS the ' +
-      'ticket. Omit entry for a watch-only zone (status "watching"). NEW ENTRIES: entryType "bos" (H4, primary — ' +
-      'the sole entry type with a measured post-cost edge, +0.219R), "bos_intraday" (H1, from the scan\'s ' +
-      'bosSetupIntraday field — multi-year backtest-validated on all 11 pairs, +0.954R/719 trades, but the ' +
-      'realistic-fill test that flipped the H4 variant negative has NOT been re-run at this timeframe — disclose ' +
-      'that caveat when presenting it), and "break_retest" (≈breakeven after real costs — disclose that) can ' +
-      'green-light; each is independently re-detected server-side and rejects on mismatch. Reversal-type entries ' +
-      'are DISABLED as of 2026-07-17 (measured negative in three independent evaluations) — reversal zones may ' +
-      'only be staged as watches. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — ' +
-      'the position is reality and must be recorded no matter what the gate thinks of it; the gate result is stored ' +
-      'as advisory context (a FAILed gate on an open trade means "manage by structure", never "dump the position").',
+      'ticket. Omit entry for a watch-only zone (status "watching"). NEW ENTRIES, each independently re-detected ' +
+      'and gated server-side, rejecting on mismatch — quote BOTH numbers below every time, never just the bigger ' +
+      'one (current as of the 2026-08-05/2026-09-10 fill-price + ATR-floor corrections; re-verify against the ' +
+      'system prompt\'s measured-hierarchy section before quoting from memory, these move between backtest rounds): ' +
+      'entryType "bos" (H4, from the scan\'s bosSetup field) — backtest-positive at an IDEALIZED signal-price fill ' +
+      '(+1.269R/294 trades, 45.9% win, all 11 pairs positive), but at a REALISTIC fill (the real, structurally-' +
+      'stale price this detector actually obtains) it is only +0.064R/180 trades/27.2% win and that entire positive ' +
+      'total is ONE pair (AUD_JPY); ex-AUD_JPY it is net negative — never call this "the entry type with a proven ' +
+      'edge" without both numbers. "bos_intraday" (H1, current 3.0x ATR stop floor, from the scan\'s ' +
+      'bosSetupIntraday field) — idealized +0.2704R/131 trades/42.0% win, realistic-fill +0.1610R/96 trades/37.5% ' +
+      'win: the only type positive at BOTH fills, but still concentrated (top 2 of 11 pairs supply ~86% of the ' +
+      'total) — disclose the pair-breadth, not just the headline number. "break_retest" (from the scan\'s ' +
+      'breakRetest field) — idealized-fill only, +0.1317R/505 trades gated; NO realistic-fill measurement exists ' +
+      'for this type, so its honest tradeable expectancy is UNKNOWN, not positive — present as marginal/unproven, ' +
+      'never as an edge. A gate-PASSing bos/bos_intraday/break_retest signal must never be demoted because an ' +
+      'unrelated confluence-zone score for the same pair reads low — they are independent mechanisms (the ' +
+      '2026-09-24 USD/CHF incident: a PASSing break_retest was verbally discarded as "0/5 NO TRADE, context only" ' +
+      'minutes after passing this gate). Reversal-type entries are DISABLED as of 2026-07-17 (measured negative ' +
+      'in three independent evaluations, most recently -0.458R/52 trades) — reversal zones may only be staged as ' +
+      'watches. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — the position is reality and must ' +
+      'be recorded no matter what the gate thinks of it; the gate result is stored as advisory context (a FAILed ' +
+      'gate on an open trade means "manage by structure", never "dump the position").',
     input_schema: {
       type: 'object' as const,
       properties: {

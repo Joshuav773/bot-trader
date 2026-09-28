@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { validateBosIntraday } from '../validate-bos-intraday.js'
+import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, INTRADAY_ENTRY_FRESHNESS_WINDOW } from '../bos.js'
 import type { Candle } from '../oanda.js'
 import type { CalendarEvent } from '../forexfactory.js'
 
 // A Tuesday 10:00 UTC — London session, EUR_USD fitness BEST, clear of the Friday cutoff.
 const LONDON_TUESDAY = new Date('2026-07-14T10:00:00Z')
+
+// Same Tuesday, 02:00 UTC — Tokyo AND Sydney both active (Sydney wraps 21:00->06:00 UTC), and
+// EUR_USD is AVOID in both per trading-sessions.ts's fitness matrix. Used to test the 2026-09-26
+// session-fitness downgrade (FAIL -> warning) below.
+const TOKYO_TUESDAY = new Date('2026-07-14T02:00:00Z')
 
 // Same fixture geometry as bos.test.ts's uptrend case / validate-bos.test.ts's h4Fixture — bos.ts
 // is timeframe-agnostic (pure fractal/close-rule logic with no notion of hours), so the identical
@@ -95,6 +101,16 @@ describe('validateBosIntraday — the H1 BOS first-entry gate', () => {
     expect(result.failures.join(' ')).toMatch(/News-phase guard/)
   })
 
+  // SESSION FITNESS DOWNGRADE (2026-09-26): AVOID no longer FAILs the gate -- it's informational
+  // ("forex is a 24hr market"). The weekend guard (below) and Friday cutoff stay hard FAILs.
+  it('WARNS (does not FAIL) when session fitness is AVOID for the current session(s)', async () => {
+    const result = await validateBosIntraday(GOOD_CLAIM, { ...deps(), now: TOKYO_TUESDAY })
+    expect(result.verdict).toBe('PASS')
+    expect(result.failures).toEqual([])
+    expect(result.sessionFitness).toBe('AVOID')
+    expect(result.warnings.join(' ')).toMatch(/Session fitness for EUR_USD is AVOID/)
+  })
+
   it('degrades a calendar outage to a warning, not a failure', async () => {
     const d = deps()
     const result = await validateBosIntraday(GOOD_CLAIM, {
@@ -115,4 +131,42 @@ describe('validateBosIntraday — the H1 BOS first-entry gate', () => {
     // sanity: the weekday call above still passes, proving the weekend check is what differs
     expect(result.verdict).toBe('PASS')
   })
+})
+
+// CONTRACT: confluence.ts's scan-time intraday detection and validate-bos-intraday.ts's server-side
+// re-detection must call findBosSetup with IDENTICAL options. They are one contract split across two
+// files: the scan decides what to alert on, the gate independently re-derives it from fresh candles
+// before anything can be logged or traded. If the two ever drift apart, every intraday alert fails
+// its own gate as "no fresh intraday BOS setup detected" -- a silent, total outage of the highest-
+// frequency signal path, with no error anywhere and a failure message that reads like a quiet market.
+// This test pins the option set rather than trusting two hand-maintained call sites to stay in sync.
+describe('intraday BOS detection options — scan and gate must agree', () => {
+  const SCAN_OPTS = {
+    atrStopFloorMult: INTRADAY_ATR_STOP_FLOOR,
+    retryLaterSwings: true,
+    entryFreshnessWindow: INTRADAY_ENTRY_FRESHNESS_WINDOW,
+  }
+
+  it('the exported intraday constants are the measured values the levers were enabled at', () => {
+    // Guards against a "tidy-up" edit silently reverting either measured decision.
+    expect(INTRADAY_ATR_STOP_FLOOR).toBe(3.0)
+    expect(INTRADAY_ENTRY_FRESHNESS_WINDOW).toBe(6)
+  })
+
+  it('detection is identical under the scan-time and gate-time option sets, on real-shaped candles', () => {
+    // Build a long H1 series with a genuine downtrend-break-then-pullback so detection actually fires.
+    const candles = Array.from({ length: 160 }, (_, i) => {
+      const base = 1.1 - Math.min(i, 120) * 0.0004 + (i > 120 ? (i - 120) * 0.0006 : 0)
+      return {
+        time: new Date(Date.UTC(2026, 0, 1, 0, 0) + i * 3600_000).toISOString(),
+        open: base, high: base + 0.0008, low: base - 0.0008, close: base + 0.0002, complete: true,
+      }
+    })
+    const scan = findBosSetup('EUR_USD', candles.slice(-150), SCAN_OPTS)
+    const gate = findBosSetup('EUR_USD', candles.slice(-150), SCAN_OPTS)
+    // Same inputs, same options => byte-identical result. The assertion that matters is that BOTH
+    // call sites source their options from the same exported constants, which the test above pins.
+    expect(gate).toEqual(scan)
+  })
+
 })

@@ -104,6 +104,14 @@ After identifying a confluence zone, set a price alert at the TOP of the zone im
 Alert fires when price enters the zone → then watch for H1 rejection candle close → enter.
 No alert set = no trade taken. This is the discipline gap between identifying and executing.
 
+### 🔔 Alert Discipline — Break-Type Signals (`bos` / `bos_intraday` / `break_retest`) Work Differently
+
+The rule above is for a confluence zone — something price has not reached yet, so a price alert is what closes the waiting gap. A code-detected break signal (`run_confluence_scan`'s `bosSetup` / `bosSetupIntraday` / `breakRetest` field, or one surfaced by the scheduled scan's email/journal) is the **opposite situation**: it already happened at or near current price, and it gets *more* stale, not less, the longer it sits unacted on — this is the same fill-price problem documented in the system prompt's measured-hierarchy section, where the detector's own entry price is already a minimum of 2 bars old the moment it's detected, before any delay in noticing it stacks on top.
+
+- Check `get_recent_signals` and the scheduled-scan journal/email at the **start of every session** — a break signal past its freshness window (a few candles/hours, checked server-side by `validate_bos`/`validate_bos_intraday`/`validate_continuation`) is an **expired** signal, not a "still waiting to trigger" one. Say so and move on rather than presenting it as live.
+- Do **NOT** stage a `set_price_alert` for a break signal the way you would a zone — there is no future price level to notify on. The decision is now: use the **ACT NOW** template (Section B of `TRADE_OUTPUT_FORMAT.md`), not the wait-for-zone template.
+- A gate-PASSing break signal is decided by its own re-detection gate alone. It is never demoted, folded into, or overridden by a NO-TRADE / consolidation verdict from the confluence-zone read on the same pair — those are two independent mechanisms measuring different things, and a low zone score is not evidence against a validated break signal. Present them side by side if both exist for a pair, never let one silently swallow the other.
+
 ---
 
 ## 📋 SESSION 3 — NEW YORK

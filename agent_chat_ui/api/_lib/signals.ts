@@ -35,6 +35,12 @@ export interface StoredSignal {
   // trade the system would have refused to place. Optional: only populated for entry-type kinds
   // ('bos', 'bos_intraday', 'break_retest'); 'at_zone' is a watch-only staging alert and is left
   // unfiltered, so it carries no notifyGate.
+  //
+  // USAGE CHANGED 2026-09-26 (scheduled-scan.ts's tier split): `passes: false` no longer means
+  // "withheld from the email" — it means "lands in the email's Tier 2, below-R:R-floor section
+  // instead of Tier 1." rrT1/rrLast/reason are exactly what Tier 2's copy renders so the email
+  // carries real numbers, not a vague adjective. Still never fed to the auto-executor and never
+  // usable to place a live order (oanda_place_order still requires a genuine PASS).
   notifyGate?: {
     passes: boolean
     rrT1: number | null

@@ -1,5 +1,5 @@
 import { DEFAULT_PAIRS, scanPair, type PairScanResult } from './confluence.js'
-import { activeSessions, isFxMarketClosed, sessionFavoredPairs } from './trading-sessions.js'
+import { activeSessions, isFxMarketClosed, orderPairsBySessionFitness, sessionFavoredPairs } from './trading-sessions.js'
 import { appendSignals, isDuplicateSignal, loadSignals, newSignalId, type StoredSignal } from './signals.js'
 import { formatSignalDigest, sendSignalEmail, type SendResult } from './notify.js'
 import { formatConviction } from './conviction.js'
@@ -9,12 +9,20 @@ import { executeRecommendationTool } from './recommendations.js'
 import { checkRR } from './validate-setup.js'
 import type { Direction } from './trade-math.js'
 
-// The scheduled session-aware scan (2026-07-16): scans only the pairs the fitness matrix favors
-// for the sessions active right now, journals every notable signal, and notifies once per new
-// physical setup. Built after the XAU/USD break-retest formed during NY (where XAU_USD rates
-// BEST), gate-PASSed, and expired unobserved between manual scans — detection worked, delivery
-// didn't exist. Pure orchestration over injected deps so the selection/dedupe/notify logic is
-// unit-testable without OANDA or Resend.
+// The scheduled session-aware scan (2026-07-16). Built after the XAU/USD break-retest formed
+// during NY (where XAU_USD rates BEST), gate-PASSed, and expired unobserved between manual scans
+// — detection worked, delivery didn't exist. Pure orchestration over injected deps so the
+// selection/dedupe/notify logic is unit-testable without OANDA or Resend.
+//
+// Scan universe (CHANGED 2026-09-26, "forex is a 24hr market" directive): every run now scans
+// ALL of DEFAULT_PAIRS, not just the session-favored subset. The original design (scan only what
+// sessionFavoredPairs returns, dropping AVOID pairs entirely) made sense when this scan only
+// looked for session-sensitive mean-reversion zone entries — but BOS and break-retest read
+// structure, not the session clock, and a pair rated AVOID for reversal entries this session could
+// still throw a fresh BOS signal that a filtered scan would simply never see until its session came
+// back around, hours later. `favored` (sessionFavoredPairs, AVOID-dropped) is still computed below
+// for disclosure/summary purposes; `orderPairsBySessionFitness` (unfiltered, BEST-first) is what
+// actually drives the scan loop now.
 
 export interface ScheduledScanDeps {
   scanPair: typeof scanPair
@@ -60,18 +68,26 @@ const defaultDeps: ScheduledScanDeps = {
 export interface ScheduledScanSummary {
   at: string
   activeSessions: string[]
+  // Session-favored subset (sessionFavoredPairs, AVOID pairs dropped) — disclosure only as of
+  // 2026-09-26; it no longer describes what got scanned (that's now every pair, see `scanned`).
   favored: { pair: string; fitness: string }[]
   scanned: number
   errors: { pair: string; error: string }[]
   newSignals: StoredSignal[]
   duplicatesSkipped: number
-  email: SendResult | { sent: false; reason: 'no new signals' | 'market closed (weekend)' | 'no notify-worthy signals' }
+  // 'no notify-worthy signals' retired 2026-09-26 (Tier 2 change below) — every fresh signal now
+  // gets emailed in one tier or the other, so this branch is no longer reachable. Left documented
+  // rather than silently deleted from history: if `fresh.length > 0`, an email is always attempted.
+  email: SendResult | { sent: false; reason: 'no new signals' | 'market closed (weekend)' }
   // Auto paper-execute outcomes for the fresh BOS / intraday-BOS signals (empty unless
   // AUTO_PAPER_EXECUTE is set and practice-mode; see auto-execute.ts).
   autoExecuted: AutoExecResult[]
-  // Fresh signals that were journaled but withheld from the email because they FAIL the same R:R
-  // floors the real entry gates enforce (evaluateNotifyGate, added 2026-07-27). Journaled always;
-  // never emailed.
+  // RENAMED IN SPIRIT, KEPT AS THE SAME FIELD (2026-09-26 tiered-alert change, see the comment
+  // above the tier split below): this used to count signals withheld from the email entirely. It
+  // now counts fresh signals that FAIL the same R:R floors the real entry gates enforce
+  // (evaluateNotifyGate, added 2026-07-27) and therefore land in the Tier 2 "below R:R floor"
+  // section of the email — still journaled, now ALSO emailed (just never as a green light, and
+  // never fed to the auto-executor below, which only ever consumes Tier 1).
   suppressedUnactionable: number
 }
 
@@ -203,7 +219,12 @@ export function extractSignals(results: PairScanResult[], now: Date): Omit<Store
 export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): Promise<ScheduledScanSummary> {
   const d = { ...defaultDeps, ...deps }
   const active = activeSessions(d.now)
+  // Disclosure-only subset (AVOID pairs dropped) — see the interface comment on `favored` above.
   const favored = sessionFavoredPairs(DEFAULT_PAIRS, d.now)
+  // What actually gets scanned: every pair, every run, ordered BEST-fitness-first so the
+  // highest-priority pairs are still journaled/notified first within a run — see the module
+  // comment above (Goal 3, 2026-09-26) for why AVOID pairs are no longer dropped from the scan.
+  const scanOrder = orderPairsBySessionFitness(DEFAULT_PAIRS, d.now)
 
   const summary: ScheduledScanSummary = {
     at: d.now.toISOString(),
@@ -220,15 +241,15 @@ export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): P
   // Weekend guard (2026-07-18): no candles print while the market is closed, so the detectors'
   // candle-count freshness windows freeze and Friday's setups re-alert every time the 6h dedupe
   // expires (the triple XAU/USD weekend alert). Nothing scanned on a closed market is actionable;
-  // skip the whole run and say so.
+  // skip the whole run and say so. Unaffected by the Goal 3 universe change above — the market
+  // being shut is a fact about the clock, not about which pairs' sessions currently favor them.
   if (isFxMarketClosed(d.now)) {
     summary.email = { sent: false, reason: 'market closed (weekend)' }
     return summary
   }
-  if (favored.length === 0) return summary // every pair AVOID for this session mix — nothing to scan
 
   const results: PairScanResult[] = []
-  for (const { pair } of favored) {
+  for (const { pair } of scanOrder) {
     try {
       results.push(await d.scanPair(pair))
       summary.scanned++
@@ -251,22 +272,32 @@ export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): P
   }
   if (fresh.length === 0) return summary
 
-  // Filter which fresh signals are worth putting in front of the user. A signal with no
-  // notifyGate (at_zone — watch-only, unfiltered by design) stays notify-worthy; one whose gate
-  // ran and explicitly failed is suppressed from the email but still journaled below. Owner
-  // decision (2026-07-27): suppress entirely — no footer, no tally, no labeled section for a
-  // gate-failing setup in the email itself.
-  const notifyWorthy = fresh.filter((s) => s.notifyGate?.passes !== false)
-  const suppressed = fresh.filter((s) => s.notifyGate?.passes === false)
-  summary.suppressedUnactionable = suppressed.length
+  // TIERED ALERTS (2026-09-26). This REVERSES the owner decision recorded here on 2026-07-27:
+  // "suppress entirely — no footer, no tally, no labeled section for a gate-failing setup in the
+  // email itself." That was right for its moment — a bos_intraday alert had just gone out for a
+  // USD_CAD setup the live gate would have FAILed outright (rrT1 0.387 against a 1.0 floor), and
+  // the fix was to make sure a rejected setup could never look like a green light.
+  //
+  // The owner has since given the opposite directive: the current cadence (~7 alerts/month against
+  // a 24/5 market) is too sparse, every trade here is executed manually (there is no auto-execution
+  // on this notify path — the auto-executor below only ever consumes Tier 1), and they explicitly
+  // do not want this system to be "the most strict" — they'd rather see a borderline setup and
+  // judge it themselves than have it silently vanish. So: gate-failing setups are no longer
+  // invisible, but they are ALSO never relabeled as a green light. They get a second, clearly
+  // marked, health-warned section (formatSignalDigest's Tier 2) — still never fed to the
+  // auto-executor, still never rendered with Tier 1's "yes/place it" confidence.
+  //
+  // Tier 1 = passes (or has no gate at all — at_zone is watch-only and unfiltered by design,
+  // unchanged from before this split). Tier 2 = the gate ran and explicitly FAILed the R:R floor.
+  const tier1 = fresh.filter((s) => s.notifyGate?.passes !== false)
+  const tier2 = fresh.filter((s) => s.notifyGate?.passes === false)
+  summary.suppressedUnactionable = tier2.length
 
-  let email: SendResult | { sent: false; reason: 'no notify-worthy signals' }
-  if (notifyWorthy.length > 0) {
-    email = await d.sendEmail(formatSignalDigest(notifyWorthy, d.now))
-  } else {
-    email = { sent: false, reason: 'no notify-worthy signals' }
-  }
-  for (const s of fresh) s.notified = notifyWorthy.includes(s) && email.sent
+  // Every fresh signal lands in one tier or the other, so an email is now always attempted here
+  // (fresh.length > 0 is already guaranteed by the return above) — the old "no notify-worthy
+  // signals" skip branch is gone, see the ScheduledScanSummary.email doc comment.
+  const email = await d.sendEmail(formatSignalDigest(tier1, d.now, tier2))
+  for (const s of fresh) s.notified = email.sent
   await d.appendSignals(fresh)
 
   summary.newSignals = fresh
@@ -276,11 +307,12 @@ export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): P
   // and practice-mode — see auto-execute.ts). Built from the journaled signal's own details, which
   // carry the setup's entry/stop/targets verbatim from the detector. Numbers that don't parse cleanly
   // sink to computeUnits -> 0 -> skipped, so a malformed detail can never place a bad order.
-  // Also restricted to notify-worthy signals (2026-07-27): a gate-failing setup would just get
-  // rejected by log_recommendation's own re-detection anyway (auto-execute.ts routes through the
-  // same gates as a manual entry), so filtering here is behaviour-neutral — it only avoids a
-  // wasted OANDA API round-trip for a setup already known to fail.
-  const autoCandidates: AutoExecCandidate[] = notifyWorthy
+  // Restricted to Tier 1 ONLY (unchanged by the 2026-09-26 tiering split above): a Tier 2 setup
+  // failed the exact same R:R floor log_recommendation's own re-detection enforces, so it would
+  // just be rejected there anyway (auto-execute.ts routes through the same gates as a manual
+  // entry) — filtering here is behaviour-neutral, it only avoids a wasted OANDA API round-trip for
+  // a setup already known to fail, and keeps the auto-executor from ever touching a Tier 2 lead.
+  const autoCandidates: AutoExecCandidate[] = tier1
     .filter((s) => s.kind === 'bos' || s.kind === 'bos_intraday')
     .map((s) => ({
       pair: s.pair,

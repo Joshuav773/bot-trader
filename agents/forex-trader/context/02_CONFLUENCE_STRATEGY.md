@@ -3,6 +3,20 @@
 
 ---
 
+## ⚠️ READ THIS FIRST — CURRENT STATE (updated 2026-09-26, supersedes the rest of this document wherever they conflict)
+
+This document was written before, and never fully brought current through, 15 rounds of backtesting (2026-07-16 → 2026-09-10). Large parts of it below — everything from "## 1. Core Philosophy" onward — still read as though confluence-zone reversal trading is the only, or the primary, strategy. **It is not, and has not been since 2026-07-17.** The current, code-enforced picture:
+
+- **BOS (H4) and BOS-intraday (H1)** — code-detected breaks of structure (`run_confluence_scan`'s `bosSetup` / `bosSetupIntraday` fields), gated by `validate_bos` / `validate_bos_intraday`, entered via `log_recommendation` with `entryType: "bos"` / `"bos_intraday"` — are the enabled break-type entries, and neither one uses the confluence-zone mechanics documented in Sections 1–14 below at all. Both have a real, measured backtest edge at an **idealized signal-price fill**. At a **realistic fill** (the real, structurally-stale price this detector can actually obtain), BOS-intraday is the only one still positive, and even that is concentrated in 2 of 11 pairs; BOS (H4) is roughly breakeven at a realistic fill and its entire positive total is a single pair (AUD_JPY) — ex that pair it's net negative. **Quote the exact current numbers from the system prompt's measured-hierarchy section (`claude.ts`'s `recommendationSection`) or `recommendations.ts`'s `log_recommendation` tool description — not from this file, which goes stale between backtest rounds and is not updated every round.**
+- **break_retest** — also code-detected (level break → retest → confirmation), independent of the confluence mechanics below, gated by `validate_continuation`, entered via `entryType: "break_retest"`. Positive at an idealized fill; **no realistic-fill measurement exists** — present as unproven, not as a strong edge.
+- **Reversal (zone + rejection candle — the 5-Step protocol immediately below, AND everything in Sections 1–14 further down this file)** has its **entry path DISABLED in code** as of 2026-07-17 (measured −0.458R over 52 trades, the third consecutive negative evaluation across independent backtests). Everything below built on that mechanics — Sections 1–14 in particular — is kept as **HISTORICAL REFERENCE**, per this codebase's convention of documenting measured-and-rejected material rather than deleting it. It remains genuinely useful for H4/Daily structure reading, zone-staging (watch-only, never a direct entry), and macro-filter framing — just not as a source of a green-light.
+- **PRZ ladder** (38.2/50/61.8 shallow-fib zones, Section 4/5 mechanics) — measured −0.487R, never enabled as an entry type.
+- **A gate-PASSing break signal (bos/bos_intraday/break_retest) must never be silently demoted** because this same pair's confluence-zone score (Step 2 below) reads low or NO_TRADE — they are independent mechanisms measuring different things. This is the exact failure that discarded a gate-PASSing 2026-09-24 USD/CHF `break_retest` as "0/5 — NO TRADE ... context only" minutes after it passed the code gate.
+
+The 5-Step protocol immediately below (STRUCTURE → CONFLUENCE ZONE → REJECTION CANDLE → TRADE PARAMETERS → MACRO) remains genuinely load-bearing for structure reads and zone-staging — read it as "how to stage a watch zone and read H4/Daily bias," not "how to get a green-light."
+
+---
+
 # ⚠️ MANDATORY PRE-ANALYSIS PROTOCOL — READ BEFORE EVERY TRADE
 
 > This protocol was added after a critical direction error on 2025-07-14.
@@ -139,7 +153,7 @@ The backtest engine had modeled trading as FREE until 2026-07-17 — zero spread
 
 | Entry type | Trades | Win% | Net expectancy | Status |
 |---|---|---|---|---|
-| **BOS first-entry** | 160 | 66.3% | **+0.219R** | ✅ **PRIMARY — the only entry type with a measured post-cost edge** |
+| **BOS first-entry** | 160 | 66.3% | **+0.219R** | ⚠️ **Superseded 2026-08-05 (Round 13) — see the CURRENT STATE box at the top of this file.** This "PRIMARY — the only entry type with a measured post-cost edge" framing was accurate at Round 3 and stopped being the honest framing once the Round 13 realistic-fill measurement showed the edge holds only at an idealized signal-price fill, not the fill this system can actually obtain. |
 | Break-retest (H4-confirmed, post same-timeframe fix) | 177 | 37.9% | **−0.022R** | ⚠️ Demoted — gate-able but ≈breakeven after costs; always disclose this number |
 | Reversal (zone + rejection candle) | 52 | 23.1% | **−0.458R** | ❌ **Entry path DISABLED in code** (third consecutive negative measurement); zones may be staged as watches only |
 | Harmonic D | 51 | 39.2% | +0.028R | 👁 Context only, unchanged |
@@ -188,6 +202,10 @@ Every stored "scan this morning" before 2026-07-13 produced an actionable setup 
 - Move stop to breakeven after T1 — house money runs free
 
 ---
+
+## 📜 HISTORICAL REFERENCE FROM HERE DOWN — Sections 1–14 (Confluence/Fibonacci/Harmonic Reversal Mechanics)
+
+> Everything from here to the end of this file describes the **reversal entry path**, whose entry has been **DISABLED in code since 2026-07-17** (measured −0.458R over 52 trades — see the CURRENT STATE box at the top of this file). It is kept here as historical reference, not deleted, per this codebase's convention of documenting measured-and-rejected material rather than erasing it. It is still genuinely useful for: reading H4/Daily market structure (Section 2), staging watch-only zones (never a direct entry), and framing macro context — just not as a source of a green-light. Do not present a setup built purely from Sections 1–14 below as enterable; it is watch-only until price is reached, and even then it goes through `log_recommendation` as a watch, not an `entry` — an actual entry only ever comes from one of the code-detected break types (bos / bos_intraday / break_retest) described in the CURRENT STATE box above.
 
 ## 1. Core Philosophy
 

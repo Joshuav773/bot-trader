@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { detectBos, findBosSetup, findFirstEntryAfterBos, pickMoreRecentBreak, type BosEvent, type BosSetup } from '../bos.js'
+import { checkRR } from '../validate-setup.js'
 import type { OhlcCandle } from '../swings.js'
 
 // Shared fixture technique (same as continuation.test.ts / confluence.test.ts): flat spacer
@@ -263,13 +264,42 @@ describe('findFirstEntryAfterBos -- ATR stop floor', () => {
     const candles = uptrendBosAndEntryCandles()
     const bos = detectBos(candles) as BosEvent
     const base = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
-    // A deliberately large multiple guarantees the floor binds on this fixture regardless of its
-    // exact ATR, which is what we want to assert -- the mechanism, not a magic number.
-    const floored = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 50 }) as BosSetup
+    // mult 3 (this fixture's ATR14 is ~0.008, so floorDistance ~0.024) clearly widens the stop past
+    // the ~0.0052 structural distance without tripping the degenerate-geometry guard (rewardT1
+    // 0.035 / risk 0.024 ~= 1.46, comfortably above MIN_T1_REWARD_TO_STOP_RATIO's 0.25) -- this
+    // test is about the widening mechanism leaving targets alone, not about the guard, which gets
+    // its own dedicated test below. (A mult of 50 used to be used here to "guarantee the floor
+    // binds regardless of exact ATR" -- but at that size it now trips the new guard and the setup
+    // is rejected outright; see 'rejects a degenerate ATR-floor-vs-tiny-leg ticket outright' below.)
+    const floored = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 3 }) as BosSetup
     expect(Math.abs(floored.stop - floored.entry)).toBeGreaterThan(Math.abs(base.stop - base.entry))
     expect(floored.stop).toBeGreaterThan(base.stop) // SHORT: stop sits above entry, floor pushes it further up
     expect(floored.entry).toBe(base.entry)
     expect(floored.targets).toEqual(base.targets)
+  })
+
+  // DEGENERATE-GEOMETRY GUARD (the leg-vs-widened-stop defect): once the ATR floor pushes the stop
+  // far enough out that reward(T1) is only a tiny fraction of the risk, the ticket is not "thin,"
+  // it's nonsensical (a target a fraction of a pip from entry) -- bos.ts now rejects it outright
+  // rather than emitting it for a caller to display or a downstream gate to merely FAIL. mult 50 on
+  // this fixture drives risk to ~0.4 against a fixed rewardT1 of 0.035 (ratio ~0.0875, far under
+  // the 0.25 MIN_T1_REWARD_TO_STOP_RATIO threshold) -- exactly the real live-journal shape
+  // (risk 23-39 pips / T1 reward 0.5-9.9 pips) this guard exists to catch.
+  it('rejects a degenerate ATR-floor-vs-tiny-leg ticket outright instead of emitting a nonsensical target', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeDefined() // sanity: valid without the floor
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 50 })).toBeUndefined()
+  })
+
+  // The guard is scoped to ONLY the case where the ATR floor actually widened the stop -- H4
+  // callers (which never pass atrStopFloorMult) must see zero behavioral change from it, however
+  // small `leg` happens to be relative to the plain structural stop.
+  it('does NOT apply the degenerate-geometry guard when no ATR floor is in play (H4 path unaffected)', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeDefined()
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 0 })).toBeDefined()
   })
 
   it('does NOT tighten a stop that is already wider than the floor', () => {
@@ -285,7 +315,10 @@ describe('findFirstEntryAfterBos -- ATR stop floor', () => {
     const bos = detectBos(candles) as BosEvent
     const base = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
     expect(base.direction).toBe('LONG')
-    const floored = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 50 }) as BosSetup
+    // mult 3 (this fixture's ATR14 is ~0.0073) widens the stop without tripping the degenerate
+    // guard (rewardT1 0.036 / risk ~0.0218 ~= 1.65) -- see the SHORT-side test above for why 50 is
+    // no longer used here.
+    const floored = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 3 }) as BosSetup
     expect(floored.stop).toBeLessThan(base.stop) // LONG: stop below entry, floor pushes it further down
     expect(Math.abs(floored.stop - floored.entry)).toBeGreaterThan(Math.abs(base.stop - base.entry))
     expect(floored.entry).toBe(base.entry)
@@ -294,9 +327,106 @@ describe('findFirstEntryAfterBos -- ATR stop floor', () => {
   it('findBosSetup threads the option through to the entry derivation', () => {
     const candles = uptrendBosAndEntryCandles()
     const base = findBosSetup('EUR_USD', candles) as BosSetup
-    const floored = findBosSetup('EUR_USD', candles, { atrStopFloorMult: 50 }) as BosSetup
+    const floored = findBosSetup('EUR_USD', candles, { atrStopFloorMult: 3 }) as BosSetup
     expect(floored.stop).not.toBe(base.stop)
     expect(floored.entry).toBe(base.entry)
+  })
+})
+
+// T2-EXIT-RESCUE REACHABILITY (the defect-1 fix). validate-bos.ts's T2-exit rescue retries the R:R
+// check against T2 ALONE when the full [T1, T2] check fails -- but under the OLD formula
+// (T2 = level +/- 1.5*leg) that retry could never succeed while the full check was failing: the
+// reward ratio reward(T2)/reward(T1) was a near-constant ~1.25x regardless of the setup's own
+// geometry, and rr(T2)/rr(T1) equals that same ratio (the shared `risk` denominator cancels), so
+// rr(T2) >= 2.0 always implied rr(T1) >= 1.6 -- already past the full check's own 1.0 floor. These
+// tests prove the fix opens a real window using bos.ts's OWN computed output (not hand-picked
+// numbers) fed through the actual checkRR gate function. atrStopFloorMult is used purely as a
+// convenient, realistic way to grow `risk` independently of `leg` on this fixture -- see bos.ts's
+// ATR-floor comment for why real intraday setups routinely have this exact shape (a structural
+// stop far below the pair's real volatility).
+describe('T2-exit rescue reachability (checkRR against real findFirstEntryAfterBos output)', () => {
+  it('produces a geometry where the full [T1,T2] check fails but T2 alone clears both floors', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    // mult 5 on this fixture: risk 0.04, rewardT1 0.035 -> rrT1 = 0.875 (fails the 1.0 floor).
+    // T2 falls back to entry - 2.5*rewardT1, so rewardT2 = 2.5*0.035 = 0.0875 -> rrT2 = 2.1875
+    // (clears the 2.0 floor) -- exactly the [0.8, 1.0) rescue window T2_FALLBACK_REWARD_MULTIPLE
+    // (2.5) is designed to open.
+    const setup = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 5 }) as BosSetup
+    expect(setup).toBeDefined()
+
+    const full = checkRR(setup.entry, setup.stop, setup.targets, setup.direction)
+    expect(full.failures.length).toBeGreaterThan(0)
+    expect(full.rrValues[0]).not.toBeNull()
+    expect((full.rrValues[0] as number)).toBeLessThan(1.0) // rrT1 fails the floor
+
+    const t2Only = checkRR(setup.entry, setup.stop, [setup.targets[1]], setup.direction)
+    expect(t2Only.failures).toEqual([]) // T2 alone clears BOTH floors (it's the sole/last target)
+    expect((t2Only.rrValues[0] as number)).toBeGreaterThanOrEqual(2.0)
+  })
+
+  it('still fails both the full check and the T2-only retry when neither target clears the floors', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    // mult 10: risk 0.08, rewardT1 0.035 -> rrT1 = 0.4375 (fails 1.0). rrT2 = 2.5*0.4375 = 1.09375
+    // (fails 2.0 too, since 0.4375 < 0.8) -- a genuinely un-rescuable setup, correctly left to the
+    // downstream gate to reject outright rather than being force-rescued.
+    const setup = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { atrStopFloorMult: 10 }) as BosSetup
+    expect(setup).toBeDefined()
+
+    const full = checkRR(setup.entry, setup.stop, setup.targets, setup.direction)
+    expect(full.failures.length).toBeGreaterThan(0)
+
+    const t2Only = checkRR(setup.entry, setup.stop, [setup.targets[1]], setup.direction)
+    expect(t2Only.failures.length).toBeGreaterThan(0)
+  })
+})
+
+// STRUCTURAL-VS-FALLBACK SELECTION. Both fixtures above (uptrendBosAndEntryCandles /
+// downtrendBosAndEntryCandles) only ever exercise the FALLBACK branch of the T2 ternary --
+// their swing lows/highs (1.1, 1.105, 1.096 for the SHORT fixture) never sit beyond T1 (1.085), so
+// nextStructuralTarget always returns undefined and every T2 assertion in this file so far hits the
+// `structuralT2 === undefined` arm only. That leaves the OTHER arm -- "a real structural swing
+// exists, but the code must still pick the farther of it and the fallback" -- completely untested:
+// a regression there (e.g. a flipped Math.min/Math.max, or preferring structure unconditionally
+// once it exists) would silently kill the T2 rescue again exactly the way the OLD `level +/-
+// 1.5*leg` formula did, and nothing above would catch it.
+describe('T2 target selection -- a real structural candidate exists but sits CLOSER than the fallback', () => {
+  it('still picks the farther guaranteed-ratio fallback over the closer real swing', () => {
+    // idx16: one extra swing low at 1.084 -- just barely beyond T1 (1.085), so it legitimately
+    // qualifies as a structural candidate for nextStructuralTarget -- but far closer to entry than
+    // the fallback (reward ~0.036 vs the fallback's ~0.0875), so the "farther of the two" rule must
+    // still choose the fallback. Placed AFTER the break (idx12/13) and BEFORE the entry swing
+    // (idx17), deliberately NOT between idx7 (the level) and idx13: a low inserted there would
+    // become idx13's new immediate predecessor in the swing-low list and could flip which swing
+    // mostRecentHigherLow picks as the level itself (verified by hand this placement does not --
+    // the BOS assertion just below confirms it stays byte-identical to the base fixture).
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, ...validEntry, 16: { low: 1.084 } }, 20)
+    const bos = detectBos(candles) as BosEvent
+    // Sanity: the extra anchor changed nothing about the detected break itself.
+    expect(bos).toEqual<BosEvent>({
+      brokenDirection: 'UPTREND',
+      newDirection: 'SHORT',
+      level: 1.105,
+      levelTime: 't7',
+      breakCandleTimes: ['t12', 't13'],
+    })
+
+    const setup = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
+    expect(setup).toBeDefined()
+    expect(setup.targets[0]).toBeCloseTo(1.085, 6) // T1 unaffected, same as the base fixture
+    // T2 lands at the SAME guaranteed-fallback value as the no-structural-candidate case (1.0325),
+    // not at the nearer real swing (1.084) -- proving the farther-of-the-two comparison actually
+    // ran the structural branch and rejected it, rather than the fallback winning by default because
+    // nextStructuralTarget never found anything.
+    expect(setup.targets[1]).toBeCloseTo(1.0325, 6)
+
+    // The invariant the whole T2 fix exists to guarantee, checked directly (not just via the
+    // hardcoded target above): a regression that let the closer structural swing win would drop
+    // this ratio to ~1.03 and fail here even if a future refactor changed the exact numeric targets.
+    const rewardT1 = Math.abs(setup.entry - setup.targets[0])
+    const rewardT2 = Math.abs(setup.entry - setup.targets[1])
+    expect(rewardT2).toBeGreaterThanOrEqual(2.5 * rewardT1)
   })
 })
 
@@ -313,10 +443,13 @@ describe('findFirstEntryAfterBos -- SHORT (first Lower High after BOS)', () => {
     expect(s.entry).toBeCloseTo(1.12, 6) // close of the t17 candle
     // stop = entrySwing.price + 2 pips (pipSize('EUR_USD') = 0.0001) = 1.125 + 0.0002
     expect(s.stop).toBeCloseTo(1.1252, 6)
-    // leg = |level - entrySwing.price| = |1.105 - 1.125| = 0.02
-    // targets = [level - leg, level - 1.5*leg] = [1.105 - 0.02, 1.105 - 0.03] = [1.085, 1.075]
+    // T1: leg = |level - entrySwing.price| = |1.105 - 1.125| = 0.02; t1 = level - leg = 1.085
+    // (unchanged by the T2 fix -- see the target-ladder comment in bos.ts). T2: no confirmed swing
+    // low in this fixture sits below t1 (the fixture's lows are 1.1, 1.105, 1.096 -- all above
+    // 1.085), so nextStructuralTarget finds nothing and T2 falls back to the guaranteed-ratio
+    // projection: entry - 2.5*rewardT1 = 1.12 - 2.5*(1.12-1.085) = 1.12 - 0.0875 = 1.0325.
     expect(s.targets[0]).toBeCloseTo(1.085, 6)
-    expect(s.targets[1]).toBeCloseTo(1.075, 6)
+    expect(s.targets[1]).toBeCloseTo(1.0325, 6)
   })
 
   it('rejects a stale entry swing: confirmed more than 3 candles before the end of the array', () => {
@@ -446,10 +579,13 @@ describe('findFirstEntryAfterBos -- LONG (first Higher Low after BOS), mirror', 
     expect(s.entry).toBeCloseTo(1.112, 6) // close of the t17 candle
     // stop = entrySwing.price - 2 pips = 1.108 - 0.0002
     expect(s.stop).toBeCloseTo(1.1078, 6)
-    // leg = |level - entrySwing.price| = |1.128 - 1.108| = 0.02
-    // targets = [level + leg, level + 1.5*leg] = [1.128 + 0.02, 1.128 + 0.03] = [1.148, 1.158]
+    // T1: leg = |level - entrySwing.price| = |1.128 - 1.108| = 0.02; t1 = level + leg = 1.148
+    // (unchanged by the T2 fix). T2: no confirmed swing high in this fixture sits above t1 (the
+    // fixture's highs are 1.132, 1.128, 1.133 -- all below 1.148), so T2 falls back to the
+    // guaranteed-ratio projection: entry + 2.5*rewardT1 = 1.112 + 2.5*(1.148-1.112) = 1.112 + 0.09
+    // = 1.202.
     expect(s.targets[0]).toBeCloseTo(1.148, 6)
-    expect(s.targets[1]).toBeCloseTo(1.158, 6)
+    expect(s.targets[1]).toBeCloseTo(1.202, 6)
   })
 
   // 2026-08-03: targets must be a measured-move projection BEYOND the level, not the level itself
@@ -490,5 +626,218 @@ describe('findBosSetup -- composed one-call form', () => {
   it('returns undefined when there is no BOS at all', () => {
     const flat: OhlcCandle[] = Array.from({ length: 15 }, (_, i) => ({ time: `t${i}`, high: 1, low: 1, open: 1, close: 1 }))
     expect(findBosSetup('EUR_USD', flat)).toBeUndefined()
+  })
+})
+
+// ============================================================================================
+// ALERT-VOLUME LEVERS (2026-09-26) -- Lever 1 (retryLaterSwings), Lever 2 (entryFreshnessWindow),
+// Lever 3 (entrySwingRightLookaround). See the long comment above findFirstEntryAfterBos's
+// candidate-search loop in bos.ts for the measured diagnosis these three levers target.
+// ============================================================================================
+
+describe('findFirstEntryAfterBos -- opts is a no-op when omitted (existing no-opts callers unchanged)', () => {
+  it('produces byte-identical output whether opts is omitted, empty, or explicitly set to the defaults', () => {
+    const candles = uptrendBosAndEntryCandles()
+    const bos = detectBos(candles) as BosEvent
+    const base = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
+    const empty = findFirstEntryAfterBos(candles, bos, 'EUR_USD', {}) as BosSetup
+    const explicitDefaults = findFirstEntryAfterBos(candles, bos, 'EUR_USD', {
+      retryLaterSwings: false,
+      entryFreshnessWindow: 3,
+      entrySwingRightLookaround: 2,
+    }) as BosSetup
+    expect(empty).toEqual(base)
+    expect(explicitDefaults).toEqual(base)
+  })
+})
+
+describe('findFirstEntryAfterBos -- Lever 1 (retryLaterSwings): multiple distinct entries from one BOS event', () => {
+  // Adds a SECOND confirmed counter-trend swing (idx14, high 1.121 -- a genuine 5-bar fractal high,
+  // well clear of the level and every neighbor) closer to the break than the existing idx17
+  // (validEntry). Two real, independent candidates now exist after the same single BOS event --
+  // exactly the measured defect (avg 3.93 correct-type swings exist per event, only the first is
+  // ever considered). idx14 is stale under the default 3-bar freshness window (freshCutoff = 20-3 =
+  // 17; 14 < 17); idx17 is fresh.
+  const secondCandidate: Record<number, Partial<OhlcCandle>> = { 14: { high: 1.121 } }
+
+  it('default (no opts): the FIRST (closest-to-break, stale) candidate is the only one tried, and the whole detection is lost even though a fresh one exists', () => {
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, ...validEntry, ...secondCandidate }, 20)
+    const bos = detectBos(candles) as BosEvent
+    expect(bos.breakCandleTimes).toEqual(['t12', 't13']) // sanity: unaffected by the extra candidate
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeUndefined()
+  })
+
+  it('retryLaterSwings: true recovers the fresh idx17 candidate, landing on the exact numbers a single-candidate detection at idx17 would produce', () => {
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, ...validEntry, ...secondCandidate }, 20)
+    const bos = detectBos(candles) as BosEvent
+    const setup = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { retryLaterSwings: true }) as BosSetup
+    expect(setup).toBeDefined()
+    expect(setup.entrySwing.index).toBe(17)
+    expect(setup.entry).toBeCloseTo(1.12, 6)
+    expect(setup.stop).toBeCloseTo(1.1252, 6)
+    expect(setup.targets[0]).toBeCloseTo(1.085, 6)
+    expect(setup.targets[1]).toBeCloseTo(1.0325, 6)
+  })
+
+  it('sanity: the older idx14 candidate is independently constructible on its own (proves it fails on FRESHNESS, not because it is somehow invalid)', () => {
+    // Length must be EXACTLY 17, and the arithmetic is the whole point of this test: findSwingHighs'
+    // rightLookaround=2 means the newest confirmable index is length-3, so idx14 needs length >= 17
+    // to be confirmed at all; ENTRY_FRESHNESS_WINDOW=3 requires index >= length-3, so it needs
+    // length <= 17 to still be fresh. 17 is the only value satisfying both -- the same one-bar
+    // squeeze (confirmation lag eats 2 of the 3 freshness bars) that Lever 2 exists to widen.
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, ...secondCandidate }, 17) // no idx17 candidate at all
+    const bos = detectBos(candles) as BosEvent
+    const setup = findFirstEntryAfterBos(candles, bos, 'EUR_USD') as BosSetup
+    expect(setup).toBeDefined()
+    expect(setup.entrySwing.index).toBe(14)
+  })
+})
+
+describe('findFirstEntryAfterBos -- Lever 1 (retryLaterSwings) still enforces every invariant per candidate', () => {
+  // A THIRD candidate, idx21, fresher than idx17 but on the WRONG side of the broken level (its
+  // swing price, 1.095, sits below the level, 1.105 -- the geometry guard's job, per its own
+  // comment, is exactly to reject an entry swing "on the level's far side"). Neighbors 19/20/22/23
+  // are pushed below 1.095 so idx21 is a genuine fractal peak in its own right, not an artifact.
+  const wrongSideCandidate: Record<number, Partial<OhlcCandle>> = {
+    19: { open: 1.088, high: 1.09, low: 1.086, close: 1.089 },
+    20: { open: 1.086, high: 1.088, low: 1.084, close: 1.087 },
+    21: { open: 1.092, high: 1.095, low: 1.089, close: 1.09 },
+    22: { open: 1.084, high: 1.085, low: 1.082, close: 1.083 },
+    23: { open: 1.082, high: 1.082, low: 1.08, close: 1.081 },
+  }
+
+  it('rejects the fresher wrong-side candidate via the geometry guard and falls back to the older, valid one', () => {
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, ...validEntry, ...wrongSideCandidate }, 24)
+    const bos = detectBos(candles) as BosEvent
+    expect(bos.breakCandleTimes).toEqual(['t12', 't13']) // sanity: the tail doesn't disturb the break
+
+    const opts = { entryFreshnessWindow: 8 } // widened so both idx17 and idx21 are bar-count-fresh
+    // Without retry this happens to also land on idx17 (it's candidates[0], the closest to the
+    // break) -- not the interesting case; the retry case below is what proves the guard still runs.
+    const withoutRetry = findFirstEntryAfterBos(candles, bos, 'EUR_USD', opts) as BosSetup
+    expect(withoutRetry.entrySwing.index).toBe(17)
+
+    // With retry on, idx21 (freshest) is tried FIRST -- if the loop trusted it blindly, this would
+    // return an invalid or undefined result. It must instead reject idx21 (geometry guard) and fall
+    // through to idx17, landing on identical numbers to a plain single-candidate detection.
+    const withRetry = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { ...opts, retryLaterSwings: true }) as BosSetup
+    expect(withRetry.entrySwing.index).toBe(17)
+    expect(withRetry.entry).toBeCloseTo(1.12, 6)
+    expect(withRetry.stop).toBeCloseTo(1.1252, 6)
+    expect(withRetry.targets[0]).toBeCloseTo(1.085, 6)
+    expect(withRetry.targets[1]).toBeCloseTo(1.0325, 6)
+  })
+
+  it('sanity: idx21 in isolation really is geometrically invalid (proves the rejection above is the guard, not something else)', () => {
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, ...wrongSideCandidate }, 24)
+    const bos = detectBos(candles) as BosEvent
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD', { entryFreshnessWindow: 8 })).toBeUndefined()
+  })
+})
+
+describe('findFirstEntryAfterBos -- Lever 2 (entryFreshnessWindow) preserves the weekend real-time guard', () => {
+  // Same fixture as the existing weekend-gap regression test above (Friday 13:00 entry swing,
+  // Friday 17:00 last pre-weekend candle -- sets the derived 4h interval -- Monday 03:53 "now",
+  // ~63h later), replayed at every window the task's sweep asks for (3/4/5/6/8). The real-time bound
+  // scales as `window * intervalMs`, so at 4h intervals this stays 12h/16h/20h/24h/32h -- all still
+  // far short of the real ~63h gap, so the weekend protection must keep firing at every one.
+  it('still rejects the ~63h weekend-gap swing at every swept window (3/4/5/6/8)', () => {
+    const candles = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' } // entry swing, Friday
+      if (i === 18) return { ...c, time: '2026-07-17T17:00:00Z' } // +4h -- sets the derived interval
+      if (i === 19) return { ...c, time: '2026-07-20T03:53:00Z' } // Monday "now" -- ~63h later
+      return c
+    })
+    const bos = detectBos(candles) as BosEvent
+    expect(bos).toBeDefined()
+    for (const w of [3, 4, 5, 6, 8]) {
+      expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD', { entryFreshnessWindow: w })).toBeUndefined()
+    }
+  })
+
+  it('still accepts the same swing when the elapsed real gap is a normal weekday one, at a widened window', () => {
+    const candles = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' }
+      if (i === 18) return { ...c, time: '2026-07-17T17:00:00Z' }
+      if (i === 19) return { ...c, time: '2026-07-17T21:00:00Z' } // normal +8h total, no weekend gap
+      return c
+    })
+    const bos = detectBos(candles) as BosEvent
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD', { entryFreshnessWindow: 6 })).toBeDefined()
+  })
+
+  // Documents where the protection stops, rather than pretending it holds unconditionally at any
+  // window: none of the sweep's proposed values (3/4/5/6/8) reach this regime.
+  it('documents (does not endorse): a wide enough window eventually admits the weekend-gap swing -- outside the swept range', () => {
+    const candles = uptrendBosAndEntryCandles(20).map((c, i) => {
+      if (i === 17) return { ...c, time: '2026-07-17T13:00:00Z' }
+      if (i === 18) return { ...c, time: '2026-07-17T17:00:00Z' }
+      if (i === 19) return { ...c, time: '2026-07-20T03:53:00Z' } // ~63h later
+      return c
+    })
+    const bos = detectBos(candles) as BosEvent
+    // bound = 20 * 4h = 80h > ~63h real gap -- no longer caught. Bar-count freshness is trivially
+    // satisfied too (freshCutoff = 20-20 = 0).
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD', { entryFreshnessWindow: 20 })).toBeDefined()
+  })
+})
+
+describe('findFirstEntryAfterBos -- Lever 3 (entrySwingRightLookaround)', () => {
+  it('default (2-bar) right-side confirmation cannot see an entry swing only 1 bar past it; rightLookaround=1 detects it a bar earlier', () => {
+    // idx18 (second-to-last candle in a 20-length array) is a genuine local peak against its left
+    // neighbors AND its one existing right neighbor (idx19) -- but findSwingHighs' default
+    // rightLookaround=2 loop bound (`i < candles.length - rightLookaround`) never even evaluates
+    // idx18 as a candidate at all when only one candle has printed after it, exactly the "2-bar
+    // confirmation lag consumes 2 of the 3 freshness bars" defect described in bos.ts.
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, 18: { open: 1.122, high: 1.125, low: 1.118, close: 1.12 } }, 20)
+    const bos = detectBos(candles) as BosEvent
+    expect(bos).toBeDefined()
+
+    expect(findFirstEntryAfterBos(candles, bos, 'EUR_USD')).toBeUndefined()
+
+    const relaxed = findFirstEntryAfterBos(candles, bos, 'EUR_USD', { entrySwingRightLookaround: 1 }) as BosSetup
+    expect(relaxed).toBeDefined()
+    expect(relaxed.entrySwing.index).toBe(18)
+    expect(relaxed.entry).toBeCloseTo(1.12, 6)
+    expect(relaxed.stop).toBeCloseTo(1.1252, 6)
+    expect(relaxed.targets[0]).toBeCloseTo(1.085, 6)
+    expect(relaxed.targets[1]).toBeCloseTo(1.0325, 6)
+  })
+
+  it('does NOT relax the BOS structural-break detection itself -- only entry-swing confirmation', () => {
+    // The break level/timing (detectUptrendBreak -> mostRecentHigherLow -> findSwingLows at the
+    // standard lookaround) must be identical regardless of entrySwingRightLookaround, since that
+    // option only threads into the entry-swing search inside findFirstEntryAfterBos, never into
+    // detectBos.
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, 18: { open: 1.122, high: 1.125, low: 1.118, close: 1.12 } }, 20)
+    const bosDefault = detectBos(candles)
+    expect(bosDefault).toEqual<BosEvent>({
+      brokenDirection: 'UPTREND',
+      newDirection: 'SHORT',
+      level: 1.105,
+      levelTime: 't7',
+      breakCandleTimes: ['t12', 't13'],
+    })
+  })
+})
+
+describe('findFirstEntryAfterBos -- levers combined', () => {
+  it('Lever 1 + Lever 2 + Lever 3 together still respect every candidate-level invariant', () => {
+    // Combine the Lever-1 fixture (stale idx14 + fresh idx17) with a relaxed lookaround and a wider
+    // freshness window -- proves the three options compose without interfering with each other.
+    const secondCandidate: Record<number, Partial<OhlcCandle>> = { 14: { high: 1.121 } }
+    const candles = buildH4({ ...uptrendStructure, ...validBreak, ...validEntry, ...secondCandidate }, 20)
+    const bos = detectBos(candles) as BosEvent
+    const setup = findFirstEntryAfterBos(candles, bos, 'EUR_USD', {
+      retryLaterSwings: true,
+      entryFreshnessWindow: 5,
+      entrySwingRightLookaround: 2,
+    }) as BosSetup
+    expect(setup).toBeDefined()
+    // Both idx14 and idx17 are now bar-count-fresh (freshCutoff = 20-5 = 15), so the freshest
+    // (idx17) is tried first and succeeds immediately -- same numbers as the Lever-1-only case.
+    expect(setup.entrySwing.index).toBe(17)
+    expect(setup.entry).toBeCloseTo(1.12, 6)
+    expect(setup.targets[0]).toBeCloseTo(1.085, 6)
   })
 })

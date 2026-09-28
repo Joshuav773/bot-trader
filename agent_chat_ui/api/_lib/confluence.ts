@@ -3,10 +3,10 @@ import { pips, pipSize, rr, type Direction } from './trade-math.js'
 import { fetchCandles, fetchPrice, type Candle } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { activeSessions, isFridayCutoff, nextBestSession, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
-import { checkZoneChopDecay, checkZoneReachability, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, structureDirection, type SwingPoint } from './swings.js'
+import { checkZoneChopDecay, checkZoneReachability, checkZoneStructureBreak, deriveProvisionalSwingOriginZone, deriveSwingOriginZone, findSwingHighs, findSwingLows, isDistributing, structureDirection, type SwingPoint } from './swings.js'
 import { checkNews, checkRejectionCandle } from './validate-setup.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
-import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, type BosSetup } from './bos.js'
+import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, INTRADAY_ENTRY_FRESHNESS_WINDOW, type BosSetup } from './bos.js'
 import { findXabcdPatterns, type HarmonicPattern } from './harmonics.js'
 import { formatConviction, gradeSetup, type ConvictionGrade } from './conviction.js'
 import { checkMomentumContradiction } from './indicators.js'
@@ -210,8 +210,18 @@ export function scanPairFromCandles(
     reasons: [],
   }
 
+  // Session fitness AVOID DOWNGRADED to disclosure-only (2026-09-26, owner directive: "forex is a
+  // 24hr market" -- mirrors the same-day downgrade in validate-bos.ts/validate-bos-intraday.ts/
+  // validate-continuation.ts). It no longer forces the final verdict -- see the hasBlocks comment
+  // near the bottom of this function for why, and for the distinction from Friday cutoff, which
+  // stays a genuine hard block. It IS still baked into the two early-return branches just below
+  // (insufficient swing data / CONSOLIDATION) as MARKUP_ONLY vs NO_TRADE -- that's not a re-block,
+  // there's no zone or entry logic in those branches for AVOID to have blocked in the first place;
+  // it's purely a display label for "nothing here, and the session doesn't favor this pair either."
   if (sessionFitness === 'AVOID') {
-    base.reasons.push(`Session fitness AVOID during [${active.join(', ')}] — markup only, no new entries.`)
+    base.reasons.push(
+      `Session fitness AVOID during [${active.join(', ')}] — informational, not a block ("forex is a 24hr market"); zone/entry logic still runs.`,
+    )
   }
   if (isFridayCutoff(new Date())) {
     base.reasons.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
@@ -250,7 +260,29 @@ export function scanPairFromCandles(
   // INTRADAY_ATR_STOP_FLOOR: intraday-only, see bos.ts's stop-derivation note. Must stay in sync
   // with validate-bos-intraday.ts, which re-detects server-side and would reject every ticket this
   // produces if the two used different floors.
-  const bosIntraday = findBosSetup(pair, closedH1.slice(-150), { atrStopFloorMult: INTRADAY_ATR_STOP_FLOOR })
+  // INTRADAY ALERT-VOLUME LEVERS (measured 2026-09-27, ~3yr x 11 pairs, H1 exit resolution).
+  // A funnel audit found alert volume was capped by two architectural limits, not by the gates:
+  // (1) findFirstEntryAfterBos considered only the FIRST counter-swing after a break and never
+  // retried, while an average of 3.93 correct-type swings existed per event (2.93 ignored, on 99% of
+  // events); (2) the freshness window was exactly ONE bar wide, because findSwingHighs' 2-bar
+  // right-side confirmation lag consumes 2 of ENTRY_FRESHNESS_WINDOW's 3 bars. By contrast the R:R
+  // floors killed only 242 H4 / 1,582 H1 candidates -- rounding error next to 41,482 lost at those
+  // two stages. Measured at a realistic (next-H1-open, 10-pip-drift-skipped) fill, these two together
+  // are Pareto-better than the shipped defaults on all three axes at once: 6.16 -> 10.60 trades/month
+  // (+72%), avg R -0.0272 -> -0.0203, portfolio maxDD 25.9R -> 25.8R. One real cost, disclosed rather
+  // than buried: pairs-positive slips 5/11 -> 4/11, so the gain is slightly less broad-based.
+  // A THIRD lever was tested and REJECTED: entrySwingRightLookaround: 1 (relaxing the entry fractal's
+  // confirmation the way deriveProvisionalSwingOriginZone does for zones) collapsed expectancy to
+  // -0.1223R, nearly doubled maxDD to 49.2R and cut breadth to 2/11 -- a less-confirmed swing is a
+  // weaker swing. Kept unset here, and kept in bos.ts as a documented negative result per this repo's
+  // PRZ/reversal convention. DO NOT enable it without re-measuring.
+  // Scoped deliberately to the INTRADAY call sites only: ENTRY_FRESHNESS_WINDOW is shared with the H4
+  // path, which was NOT measured with these levers, so the constant itself is left at 3.
+  const bosIntraday = findBosSetup(pair, closedH1.slice(-150), {
+    atrStopFloorMult: INTRADAY_ATR_STOP_FLOOR,
+    retryLaterSwings: true,
+    entryFreshnessWindow: INTRADAY_ENTRY_FRESHNESS_WINDOW,
+  })
   if (bosIntraday) {
     base.bosSetupIntraday = bosIntraday
     base.reasons.push(
@@ -436,6 +468,17 @@ export function scanPairFromCandles(
   base.distanceToZonePips = distanceToZonePips
   base.atZoneNow = zoneLo <= mid && mid <= zoneHi
 
+  // Distance disclosure (2026-09-26): distanceToZonePips was computed above but never read by
+  // anything — a watch 90 pips away and a watch 3 pips away both just said "SETUP_WATCH" with no
+  // sense of scale. Not a hard cap (the structure-break check below is the principled gate for
+  // "can this even be reached"; distance alone doesn't mean a zone is bad) — this is disclosure
+  // only, so a far-away zone is never read as equivalent to price already sitting at the level.
+  if (!base.atZoneNow) {
+    base.reasons.push(
+      `DISTANCE: zone is ${Math.abs(distanceToZonePips)} pips from current price — this is a staged watch, not an imminent trigger.`,
+    )
+  }
+
   // Reachability (2026-07-15 GBP/JPY): a zone price can only reach by breaking the near-term
   // base/ceiling is not a watchable setup — reaching it invalidates the very structure the
   // trade direction depends on. Hard block, same tier as STRUCTURE. closedH4 (not h4) as of
@@ -446,6 +489,19 @@ export function scanPairFromCandles(
   if (!base.atZoneNow) {
     const reach = checkZoneReachability(closedH4, zone, direction)
     if (!reach.reachable) base.reasons.push(`REACHABILITY: ${reach.reason}`)
+
+    // Structure-break reachability (2026-09-26): checkZoneReachability above only asks whether a
+    // recent candle physically touched the zone -- no recency decay, no direction of travel, so
+    // one graze days ago still passes even after every candle since has retreated from the zone.
+    // This is the check that actually delivers what checkZoneReachability's OWN doc comment always
+    // claimed ("would invalidate the structure") but never implemented: does reaching this zone
+    // require price to first undo the swing that currently defines the trend? Independently
+    // re-checked alongside the touch-based test above (same pattern as the chop-decay guard below,
+    // and the same convention CLAUDE.md documents for checkZoneChopDecay: two gates that can't be
+    // bypassed by going through only one of them). See swings.ts for the three real staged
+    // watches (GBP/USD, AUD/USD, USD/JPY) this was built from.
+    const structureBreak = checkZoneStructureBreak(closedH4, zone, direction)
+    if (!structureBreak.reachable) base.reasons.push(`REACHABILITY: ${structureBreak.reason}`)
   }
 
   // Chop-decay (2026-07-16 USD/JPY false positive): a zone price has been oscillating through
@@ -460,11 +516,18 @@ export function scanPairFromCandles(
     base.rejectionCandle = checkRejectionCandle(last, prior, direction)
   }
 
-  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|REACHABILITY|CHOP|DISTRIBUTION|ACCUMULATION|Session fitness AVOID|Friday cutoff)/.test(r))
+  // hasBlocks: genuine blocks only. 'Session fitness AVOID' REMOVED from this regex and the verdict
+  // override that used to sit here (2026-09-26, owner directive: "forex is a 24hr market" -- same
+  // change as validate-bos.ts/validate-bos-intraday.ts/validate-continuation.ts made the same day;
+  // this scanner was the one spot left over). Before this change, ANY AVOID-rated pair was forced to
+  // MARKUP_ONLY unconditionally right here, no matter how clean the zone/structure/R:R read --
+  // meaning a session-AVOID zone could NEVER produce an AT_ZONE alert, a real loss of signal on a
+  // 24-hour market, not just a label. 'Friday cutoff' STAYS in this list -- it is a genuinely
+  // different concern (not opening a position right before the weekend gap), not a session-fitness
+  // preference, and remains a hard block here exactly as before.
+  const hasBlocks = base.reasons.some((r) => /^(STRUCTURE|CONFLUENCE|R:R|REACHABILITY|CHOP|DISTRIBUTION|ACCUMULATION|Friday cutoff)/.test(r))
 
-  if (sessionFitness === 'AVOID') {
-    base.verdict = 'MARKUP_ONLY'
-  } else if (hasBlocks) {
+  if (hasBlocks) {
     base.verdict = 'NO_TRADE'
   } else if (base.atZoneNow) {
     base.verdict = 'AT_ZONE'
@@ -526,8 +589,19 @@ export async function executeConfluenceTool(name: string, input: Record<string, 
       }),
     )
     // Session-aware ordering: BEST-fitness pairs first, then OK, then AVOID (markup-only) last.
+    // Secondary key (2026-09-26): within the same fitness bucket, closer zones sort first —
+    // distanceToZonePips is disclosure, not a hard cap (see the comment at its call site), but a
+    // 90-pip watch should never rank ahead of a 3-pip one just because they share a fitness tier.
+    // Missing/undefined distance (no zone at all, e.g. INSUFFICIENT/CONSOLIDATION structure) sorts
+    // last within its bucket rather than winning ties by array-position accident.
     const order: Record<Fitness, number> = { BEST: 0, OK: 1, AVOID: 2 }
-    results.sort((a, b) => (order[a.sessionFitness] ?? 1) - (order[b.sessionFitness] ?? 1))
+    results.sort((a, b) => {
+      const fitnessDiff = (order[a.sessionFitness] ?? 1) - (order[b.sessionFitness] ?? 1)
+      if (fitnessDiff !== 0) return fitnessDiff
+      const da = a.distanceToZonePips !== undefined ? Math.abs(a.distanceToZonePips) : Number.POSITIVE_INFINITY
+      const db = b.distanceToZonePips !== undefined ? Math.abs(b.distanceToZonePips) : Number.POSITIVE_INFINITY
+      return da - db
+    })
     return { content: JSON.stringify(results) }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)

@@ -2,7 +2,7 @@ import { fetchCandles } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
 import { checkNews, checkRR } from './validate-setup.js'
 import { newsPhaseGuard } from './news-phases.js'
-import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, type BosSetup } from './bos.js'
+import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, INTRADAY_ENTRY_FRESHNESS_WINDOW, type BosSetup } from './bos.js'
 import { activeSessions, isFridayCutoff, isFxMarketClosed, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
 import { pipSize, type Direction } from './trade-math.js'
 
@@ -83,6 +83,12 @@ export async function validateBosIntraday(
     // the scanner emits.
     setup = findBosSetup(instrument, h1.filter((c) => c.complete !== false).slice(-H1_LOOKBACK), {
       atrStopFloorMult: INTRADAY_ATR_STOP_FLOOR,
+      // These MUST stay identical to confluence.ts's scan-time call (see the rationale block
+      // there). If the scan detects with these levers and this re-detection runs without them,
+      // every intraday alert fails this gate as 'no fresh setup detected' -- the two calls are
+      // one contract, not two independent choices.
+      retryLaterSwings: true,
+      entryFreshnessWindow: INTRADAY_ENTRY_FRESHNESS_WINDOW,
     })
   } catch (err) {
     failures.push(`Could not fetch H1 candles for intraday BOS re-detection: ${err instanceof Error ? err.message : String(err)}`)
@@ -112,10 +118,15 @@ export async function validateBosIntraday(
 
   // 3. Session, Friday cutoff, weekend market-closed, news (pre-event window + post-event
   // three-phase guard) — same universal floors every entry type is held to regardless of timeframe.
+  //
+  // Session fitness DOWNGRADED from a FAIL to a warning (2026-09-26, owner directive: "forex is a
+  // 24hr market" -- see validate-bos.ts's matching change and its comment for the full reasoning).
+  // The weekend guard (isFxMarketClosed) and the Friday cutoff below stay hard FAILs unchanged --
+  // those are genuine market-closed/book-closing blocks, not a session-fitness preference.
   const active = activeSessions(d.now)
   const sessionFitness = pairSessionFitness(instrument, active)
   if (sessionFitness === 'AVOID') {
-    failures.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}].`)
+    warnings.push(`Session fitness for ${instrument} is AVOID during the current session(s) [${active.join(', ')}] -- informational, not a block ("forex is a 24hr market").`)
   }
   if (isFridayCutoff(d.now)) {
     failures.push('Friday cutoff: no new entries at or after 2:00 PM ET (18:00 UTC).')
