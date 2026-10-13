@@ -10,12 +10,12 @@
 
 | Field | Value |
 |---|---|
-| Approximate equity | ~$25,365 (Aug 11, 2026) |
+| Approximate equity | ~$24,167 (Oct 13, 2026 est.) |
 | Tier | Transition (growth → preservation) |
 | Risk per trade | 3% of equity |
 | Max concurrent positions | 2 |
 | Permitted instruments | Options preferred; stocks permitted |
-| Daily loss limit | −5% of equity (~$1,268) |
+| Daily loss limit | −5% of equity (~$1,208) |
 
 ---
 
@@ -32,8 +32,9 @@
 | 7 | Jul 1, 2026 | MSFT stock | BUY stock | 83 | ~$393.94 | — | — | — | 🔴 Closed | Jul 23, 2026 | ~$382.00 | **~−$965** | MSFT stock long. No hard stop placed. Closed manually on Jul 23. |
 | 8 | Jul 23, 2026 | AAPL stock | BUY stock | 101 | ~$312.74 | — | — | — | 🟢 Closed | Jul 23, 2026 | ~$319.89 | **+$722 (+2.3%)** | AAPL long — unprotected position detected. Closed at market immediately. |
 | 9 | Aug 10, 2026 | AMZN260814C00275000 | BUY call | 1 | ~$4.55 | $2.28 | $6.90 | 73 | 🟢 Closed | Aug 10, 2026 | ~$6.50 | **+$195 (+42.9%)** | AMZN C275 Aug14. User instruction to sell at market. Near original TP. |
-| 10 | Aug 10, 2026 | META260814C00600000 | BUY call | 1 | ~$10.50 | $5.25 | $15.75 | TBD | 🟡 OPEN | — | — | — | META C600 Aug14. SL $5.25 (manual alert), TP $15.75. 4DTE remaining. |
-| 11 | Aug 11, 2026 | SPY stock | BUY stock | 16 | $773.55 (limit) | $769.00 (broker) | $779.00 (broker) | 72 | 🟡 OPEN | — | — | — | QQQ V-bottom recovery above VWAP. Swing mode VIX ~15. Bracket enforced. |
+| 10 | Aug 10, 2026 | META260814C00600000 | BUY call | 1 | ~$10.50 | $5.25 | $15.75 | TBD | 🔴 Expired (est) | Aug 14, 2026 | ~$0.00 (est) | **~−$1,050 (est)** | META C600 Aug14. Held past expiry — logged as expired worthless. |
+| 11 | Aug 11, 2026 | SPY stock | BUY stock | 16 | $773.55 (limit) | $769.00 (broker) | $779.00 (broker) | 72 | 🔴 Closed (est) | — | — | — | QQQ V-bottom recovery above VWAP. Swing mode VIX ~15. Bracket enforced. Status unconfirmed. |
+| 12 | Oct 13, 2026 | AAPL261023C00345000 | BUY call | 1 | $6.25 (limit GTC) | $3.13 (manual alert −50%) | $10.94 (+75%) | 76 | 🟡 OPEN — pending fill | — | — | — | AAPL strongest mega-cap +1.46% vs flat SPY. BSM underpriced +21% ($6.25 market vs $7.55 fair). Delta 0.54 ATM, IV 24.52%, 10 DTE. Spread 4.0%. Order ID: c8758d55-10f3-4c50-9bba-3f1a4571efdf |
 
 ---
 
@@ -41,28 +42,23 @@
 
 | Strategy | Trades | Wins | Losses | Win Rate | Total P&L |
 |---|---|---|---|---|---|
-| Directional Swing (options) | 7 | 2 | 5 | 29% | −$1,614 |
-| Stock long | 4 | 2 | 1 | 67% | +$120 + open |
+| Directional Swing (options) | 8 | 2 | 5 | 25% | ~−$2,664 + open |
+| Stock long | 4 | 2 | 1 | 67% | +$120 (est) |
 
-**Combined Total P&L: −$1,494 (from starting equity)**
-**Starting equity: $20,000 → Current: ~$25,365 est.**
+**Combined Total P&L: ~−$2,544 (est.)**
+**Starting equity: $20,000 → Current: ~$24,167 est.**
 
 ---
 
-## 🚨 OPEN POSITIONS (Aug 11, 2026)
+## 🚨 OPEN POSITIONS (Oct 13, 2026)
 
-**Position 1 — META C600 Aug14:**
-- **Symbol:** META260814C00600000 | Qty: 1 contract
-- **Entry:** ~$10.50 | **Current:** ~$9.75 | **Unrealized P&L:** −$75 (−7.1%)
-- 🔴 **Manual SL Alert:** Close if META C600 drops to **$5.25**
-- 🟢 **Manual TP Alert:** Close if META C600 reaches **$15.75**
-- **Expiration:** Aug 14, 2026 (3DTE) — must exit by Aug 14 EOD
-
-**Position 2 — SPY Stock Long:**
-- **Symbol:** SPY | Qty: 16 shares
-- **Entry:** $773.55 (limit, pending fill) | **Stop:** $769.00 | **Target:** $779.00
-- **Order ID:** e0344d19-8e13-4140-b44a-6a77feac68cb
-- **Status:** Working limit order
+**Position 1 — AAPL Oct23 $345 Call (Trade #12):**
+- **Symbol:** AAPL261023C00345000 | Qty: 1 contract
+- **Entry:** $6.25 limit GTC (pending fill) | **Order ID:** c8758d55-10f3-4c50-9bba-3f1a4571efdf
+- 🔴 **Manual SL Alert:** Close if AAPL261023C00345000 drops to **$3.13** (−50%)
+- 🟢 **Manual TP Alert:** Close if AAPL261023C00345000 reaches **$10.94** (+75%)
+- **Expiration:** Oct 23, 2026 (10 DTE) — exit by Oct 23 EOD
+- **Partial profit rule:** Take 50% off at +50% gain ($9.38)
 
 ---
 
@@ -73,6 +69,9 @@
 - **Always set broker bracket on stock entries** — MSFT stock had no hard stop. Never again.
 - **Zero tolerance on unprotected positions** — close at market immediately.
 - **AMZN C275 Aug10** — closed at +42.9% on user instruction. Clean win.
-- **Aug 11:** SPY swing long added. VIX ~15 = swing mode confirmed. Both positions now bracketed.
+- **Aug 11:** SPY swing long added. VIX ~15 = swing mode confirmed.
+- **Oct 13:** AAPL Oct23 $345C — BSM framework firing cleanly. Market $6.25 vs fair $7.55 = +21% edge. 10 DTE gives enough time for AAPL's +1.46% momentum to extend. Spread 4% = clean execution. Conviction 76 = 75% tier risk.
 
-**Last Updated:** Aug 11, 2026 — 10:44 AM GMT-4
+**Last Updated:** Oct 13, 2026 — 11:01 AM GMT-4 (Trade #12 AAPL call entered)
+**Positions:** 1 open (AAPL261023C00345000, 1 contract, limit working $6.25)
+**Account:** ~$24,167 est. (Alpaca PAPER — mid)
