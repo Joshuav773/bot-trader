@@ -1,10 +1,10 @@
 import { DEFAULT_PAIRS, scanPair, type PairScanResult } from './confluence.js'
 import { activeSessions, isFxMarketClosed, orderPairsBySessionFitness, sessionFavoredPairs } from './trading-sessions.js'
 import { appendSignals, isDuplicateSignal, loadSignals, newSignalId, type StoredSignal } from './signals.js'
-import { formatSignalDigest, sendSignalEmail, type SendResult } from './notify.js'
+import { formatSignalDigest, sendSignalEmail, type PriceQuote, type SendResult } from './notify.js'
 import { formatConviction } from './conviction.js'
 import { autoExecuteBosSetups, type AutoExecCandidate, type AutoExecResult, type AutoExecDeps } from './auto-execute.js'
-import { fetchOpenTradeInstruments, fetchSizingInputs, placeOrderProgrammatic, tradingEnv } from './oanda.js'
+import { fetchOpenTradeInstruments, fetchPrice, fetchSizingInputs, placeOrderProgrammatic, tradingEnv } from './oanda.js'
 import { executeRecommendationTool } from './recommendations.js'
 import { checkRR } from './validate-setup.js'
 import type { Direction } from './trade-math.js'
@@ -32,6 +32,15 @@ export interface ScheduledScanDeps {
   // Auto paper-executor. Injected (default = the real one below) so the scan is testable without
   // OANDA. The default is env-gated OFF and hard practice-only — see auto-execute.ts's four layers.
   autoExecute: (candidates: AutoExecCandidate[]) => Promise<AutoExecResult[]>
+  // Live price resolution for the email's drift line (2026-10-01 — see notify.ts's driftLine doc
+  // comment for the Trade #8/#9/#10 forensics this fixes). Injected so the scan stays
+  // unit-testable without OANDA; the default wraps oanda.ts's fetchPrice. MUST resolve to
+  // `undefined`, never reject/throw, on any failure — runScheduledScan also wraps every call in its
+  // own try/catch (belt-and-suspenders: a test or future caller that supplies a throwing
+  // implementation must not be able to take down the whole digest/send), but the contract here is
+  // "no price" on failure, not "no email." One pair's bad fetch must only ever degrade that pair's
+  // ticket to "drift unknown" — it must never suppress or fail the signals it has no bearing on.
+  getCurrentPrice: (pair: string) => Promise<PriceQuote | undefined>
   now: Date
 }
 
@@ -56,12 +65,29 @@ function realAutoExecDeps(): AutoExecDeps {
   }
 }
 
+// Default live-price resolution for the email's drift line. Caught here AND wrapped again at the
+// call site in runScheduledScan below — see the interface doc comment on getCurrentPrice for why
+// both layers exist. fetchPrice throws when OANDA_API_KEY/OANDA_ACCOUNT_ID are unset (the same
+// precondition every other OANDA read in this app has); that must degrade this one ticket's drift
+// line to "unknown," never take down the scan or the send.
+async function defaultGetCurrentPrice(pair: string): Promise<PriceQuote | undefined> {
+  try {
+    const q = await fetchPrice(pair)
+    if (!Number.isFinite(q.bid) || !Number.isFinite(q.ask)) return undefined
+    return q
+  } catch (err) {
+    console.warn(`[scheduled-scan] live price fetch failed for ${pair}, drift will render as unknown: ${err instanceof Error ? err.message : String(err)}`)
+    return undefined
+  }
+}
+
 const defaultDeps: ScheduledScanDeps = {
   scanPair,
   loadSignals,
   appendSignals,
   sendEmail: sendSignalEmail,
   autoExecute: (candidates) => autoExecuteBosSetups(candidates, realAutoExecDeps()),
+  getCurrentPrice: defaultGetCurrentPrice,
   now: new Date(),
 }
 
@@ -293,10 +319,31 @@ export async function runScheduledScan(deps: Partial<ScheduledScanDeps> = {}): P
   const tier2 = fresh.filter((s) => s.notifyGate?.passes === false)
   summary.suppressedUnactionable = tier2.length
 
+  // Live-price resolution for the drift line (2026-10-01, see notify.ts's driftLine). Only the
+  // single-price-ticket kinds (bos/bos_intraday/break_retest) need a live quote at all —
+  // at_zone is a watch-only zone range, not a ticket to drift from (notify.ts's driftLine already
+  // excludes it independently; skipping the fetch here too just avoids a wasted OANDA round-trip
+  // for a pair whose only fresh signal is an at_zone alert). Per-pair, not per-signal: two fresh
+  // signals on the same pair share one quote. Wrapped in its own try/catch even though
+  // defaultGetCurrentPrice already catches internally — an injected test/future dep that throws
+  // instead of resolving to undefined must degrade that one pair's ticket, not the whole send.
+  const pairsNeedingPrice = Array.from(new Set(fresh.filter((s) => s.kind !== 'at_zone').map((s) => s.pair)))
+  const priceEntries = await Promise.all(
+    pairsNeedingPrice.map(async (pair): Promise<[string, PriceQuote | undefined]> => {
+      try {
+        return [pair, await d.getCurrentPrice(pair)]
+      } catch (err) {
+        console.warn(`[scheduled-scan] getCurrentPrice threw for ${pair}, drift will render as unknown: ${err instanceof Error ? err.message : String(err)}`)
+        return [pair, undefined]
+      }
+    }),
+  )
+  const prices: Record<string, PriceQuote | undefined> = Object.fromEntries(priceEntries)
+
   // Every fresh signal lands in one tier or the other, so an email is now always attempted here
   // (fresh.length > 0 is already guaranteed by the return above) — the old "no notify-worthy
   // signals" skip branch is gone, see the ScheduledScanSummary.email doc comment.
-  const email = await d.sendEmail(formatSignalDigest(tier1, d.now, tier2))
+  const email = await d.sendEmail(formatSignalDigest(tier1, d.now, tier2, prices))
   for (const s of fresh) s.notified = email.sent
   await d.appendSignals(fresh)
 

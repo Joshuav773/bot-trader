@@ -44,6 +44,17 @@ export interface ValidateSetupResult {
 
 // ── Constants (tune later) ──────────────────────────────────────────────
 
+// How far a claimed entry may sit from the gate's own independently re-detected entry before the
+// setup is refused. EXPORTED as the single source of truth: this was independently redefined as a
+// local `const` in FOUR files (validate-bos.ts, validate-bos-intraday.ts, validate-continuation.ts,
+// and notify.ts when live drift disclosure was added 2026-10-01). Four copies of a threshold that
+// must agree is a silent-divergence bug waiting to happen -- notify.ts tells the owner "past the
+// N-pip tolerance the entry gate enforces", so if its copy ever drifts from the gates' copy the
+// email states a falsehood about what the gate will do. Collapsed to one definition 2026-10-01.
+// Live-observed drift for context (owner's own trades): break_retest ~0 pips (#10), bos/bos_intraday
+// 11.2 and 28.6 pips (#8/#9 -- the latter's ticket never triggered at all).
+export const ENTRY_TOLERANCE_PIPS = 10
+
 const RR_T1_MIN = 1.0
 const RR_LAST_TARGET_MIN = 2.0
 const MIN_SCORE = 2

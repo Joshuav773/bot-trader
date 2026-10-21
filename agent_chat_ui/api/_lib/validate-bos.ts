@@ -1,6 +1,6 @@
 import { fetchCandles } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
-import { checkNews, checkRR } from './validate-setup.js'
+import { checkNews, checkRR, ENTRY_TOLERANCE_PIPS } from './validate-setup.js'
 import { newsPhaseGuard } from './news-phases.js'
 import { findBosSetup, type BosSetup } from './bos.js'
 import { structureDirection } from './swings.js'
@@ -35,7 +35,6 @@ export interface ValidateBosResult {
   rescuedViaT2?: boolean
 }
 
-const ENTRY_TOLERANCE_PIPS = 10
 
 export interface ValidateBosDeps {
   fetchCandles: typeof fetchCandles

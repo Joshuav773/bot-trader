@@ -1,6 +1,6 @@
 import { fetchCandles } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
-import { checkNews, checkRR } from './validate-setup.js'
+import { checkNews, checkRR, ENTRY_TOLERANCE_PIPS } from './validate-setup.js'
 import { newsPhaseGuard } from './news-phases.js'
 import { findBosSetup, INTRADAY_ATR_STOP_FLOOR, INTRADAY_ENTRY_FRESHNESS_WINDOW, type BosSetup } from './bos.js'
 import { activeSessions, isFridayCutoff, isFxMarketClosed, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
@@ -53,7 +53,6 @@ export interface ValidateBosIntradayResult {
   activeSessions: SessionName[]
 }
 
-const ENTRY_TOLERANCE_PIPS = 10
 const H1_LOOKBACK = 150 // matches backtest-intraday.mts's LIVE_STEP_WINDOW
 
 export interface ValidateBosIntradayDeps {

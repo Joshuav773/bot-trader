@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatSignalDigest } from '../notify.js'
+import { formatSignalDigest, type PriceQuote } from '../notify.js'
 import type { StoredSignal } from '../signals.js'
 
 const NOW = new Date('2026-09-08T14:00:00Z')
@@ -270,6 +270,105 @@ describe('formatSignalDigest — risk-quality readout', () => {
     const { text, html } = formatSignalDigest([signal], NOW)
     for (const output of [text, html]) {
       expect(output).not.toMatch(/pips \(typical spread/)
+    }
+  })
+})
+
+// ── Live entry drift (2026-10-01) ───────────────────────────────────────────
+// Verified against the real store/journal before this was built: Trade #8 (GBP/JPY bos) filled
+// 11.2 pips beyond its alerted entry, Trade #9 (USD/JPY bos_intraday) drifted 28.6 pips and "the
+// alert ticket never triggered," Trade #10 (EUR/USD break_retest) drifted near-zero. All three were
+// real outcomes, not backtest. These tests exercise formatSignalDigest's new 4th (`prices`) arg,
+// which lets the drift line be tested with no network — see scheduled-scan.test.ts for the
+// live-price-resolution/degrade-on-failure half of this, which happens in runScheduledScan instead.
+describe('formatSignalDigest — live entry drift', () => {
+  // EUR_USD, pipSize 0.0001: entry 1.1000. A quote with mid 1.1005 is exactly 5.0 pips away --
+  // inside ENTRY_TOLERANCE_PIPS (10).
+  const WITHIN_TOLERANCE: PriceQuote = { bid: 1.10045, ask: 1.10055 }
+  // A quote with mid 1.1015 is exactly 15.0 pips away -- past the 10-pip tolerance.
+  const BEYOND_TOLERANCE: PriceQuote = { bid: 1.10145, ask: 1.10155 }
+
+  it('renders the drift line with real pip numbers when a live quote is supplied, inside tolerance', () => {
+    const signal = makeSignal({ kind: 'bos', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    const { text, html } = formatSignalDigest([signal], NOW, [], { EUR_USD: WITHIN_TOLERANCE })
+    for (const output of [text, html]) {
+      expect(output).toMatch(/Live drift/)
+      expect(output).toMatch(/5\.0 pips/)
+      expect(output).toMatch(/inside the 10-pip tolerance/)
+      expect(output).not.toMatch(/FAIL on drift/)
+    }
+  })
+
+  it('renders the explicit "likely to FAIL on drift / trade is gone" verdict when drift exceeds ENTRY_TOLERANCE_PIPS', () => {
+    const signal = makeSignal({ kind: 'bos_intraday', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    const { text, html } = formatSignalDigest([signal], NOW, [], { EUR_USD: BEYOND_TOLERANCE })
+    for (const output of [text, html]) {
+      expect(output).toMatch(/15\.0 pips/)
+      expect(output).toMatch(/past the 10-pip tolerance/)
+      expect(output).toMatch(/re-verification will very likely FAIL on drift/i)
+      expect(output).toMatch(/this trade is gone, not that the alert was wrong/i)
+    }
+  })
+
+  it('degrades to "drift unknown" (not omitted, not a crash) when no live quote is available', () => {
+    const signal = makeSignal({ kind: 'bos', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    // No 4th arg at all -- the default-{} path every pre-existing call site takes.
+    const { text, html } = formatSignalDigest([signal], NOW)
+    for (const output of [text, html]) {
+      expect(output).toMatch(/Live drift: unknown \(current price unavailable\)/)
+      expect(output).toMatch(/re-verify in chat before acting/)
+    }
+  })
+
+  it('also degrades to "drift unknown" when the prices map is passed but has no entry for this pair', () => {
+    const signal = makeSignal({ kind: 'bos', pair: 'GBP_JPY', details: { entry: 190.0, stop: 189.5, targets: [191.0] } })
+    const { text } = formatSignalDigest([signal], NOW, [], { EUR_USD: WITHIN_TOLERANCE })
+    expect(text).toMatch(/Live drift: unknown/)
+  })
+
+  it('gives break_retest a structurally distinct, near-zero-drift note citing Trade #10, never the bos Trade #8/#9 note', () => {
+    const signal = makeSignal({ kind: 'break_retest', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    const { text, html } = formatSignalDigest([signal], NOW)
+    for (const output of [text, html]) {
+      expect(output).toMatch(/Trade #10, 2026-10-01/)
+      expect(output).toMatch(/near-zero live drift/)
+      expect(output).not.toMatch(/Trades #8\/#9/)
+    }
+  })
+
+  it('gives bos and bos_intraday the higher-drift structural note citing Trades #8/#9, never the break_retest Trade #10 note', () => {
+    const bos = makeSignal({ id: 'sig_bos', kind: 'bos', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    const bosIntraday = makeSignal({ id: 'sig_bosi', kind: 'bos_intraday', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    for (const signal of [bos, bosIntraday]) {
+      const { text, html } = formatSignalDigest([signal], NOW)
+      for (const output of [text, html]) {
+        expect(output).toMatch(/Trades #8\/#9, 2026-10-01: 11\.2 and 28\.6 pips/)
+        expect(output).not.toMatch(/Trade #10, 2026-10-01\)/)
+      }
+    }
+  })
+
+  it('never renders a drift line for an at_zone signal, even if its details carry a numeric "entry" key', () => {
+    const signal = makeSignal({ kind: 'at_zone', pair: 'EUR_USD', details: EUR_USD_MODERATE_RISK })
+    const { text, html } = formatSignalDigest([signal], NOW, [], { EUR_USD: BEYOND_TOLERANCE })
+    for (const output of [text, html]) {
+      expect(output).not.toMatch(/Live drift/)
+    }
+  })
+
+  it('renders the drift line in Tier 2 cards too, using the same prices map', () => {
+    const signal = makeSignal({
+      kind: 'bos_intraday',
+      pair: 'USD_CAD',
+      direction: 'LONG',
+      details: { entry: 1.410125, stop: 1.40975, targets: [1.41027, 1.41059] },
+      notifyGate: { passes: false, rrT1: 0.387, rrLast: 1.24, reason: 'rrT1 < 1.0' },
+    })
+    // USD_CAD pipSize 0.0001: entry 1.410125, mid 1.410425 is exactly 3.0 pips away.
+    const { text, html } = formatSignalDigest([], NOW, [signal], { USD_CAD: { bid: 1.41042, ask: 1.41043 } })
+    for (const output of [text, html]) {
+      expect(output).toMatch(/Live drift/)
+      expect(output).toMatch(/3\.0 pips/)
     }
   })
 })
