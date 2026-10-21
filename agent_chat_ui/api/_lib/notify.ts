@@ -1,6 +1,7 @@
 import { dualTimeLabel } from './clock.js'
 import type { StoredSignal } from './signals.js'
-import { pipSize, typicalSpreadPips } from './trade-math.js'
+import { pips, pipSize, typicalSpreadPips } from './trade-math.js'
+import { ENTRY_TOLERANCE_PIPS } from './validate-setup.js'
 
 // Outbound notification channel for the scheduled scan (2026-07-16). Email via Resend's plain
 // HTTP API (no SDK dependency), gated on RESEND_API_KEY + ALERT_EMAIL_TO — when either is
@@ -127,11 +128,89 @@ function ticketRows(pair: string, details: Record<string, unknown>): { label: st
   return rows
 }
 
+// ── Live entry drift (2026-10-01) ────────────────────────────────────────
+// Added after verifying three real outcomes against the account/journal, not backtest: Trade #8
+// (GBP/JPY `bos`) filled 11.2 pips beyond the alerted entry; Trade #9 (USD/JPY `bos_intraday`) was
+// worse — "Alert ticket never triggered — price already 30.5 pips above alerted entry", drift 28.6
+// pips, nearly 3x ENTRY_TOLERANCE_PIPS, and the owner entered manually at a completely different
+// price than the one this email sent; Trade #10 (EUR/USD `break_retest`) drifted near-zero. All
+// three were wins, but #8 and #9 were won by improvising outside the system's own parameters — an
+// owner reading a `bos`/`bos_intraday` alert had no way to know the entry might already be 30 pips
+// gone. This computes that same live drift at digest-render time and says so plainly.
+//
+// The #8/#9-vs-#10 split is structural, not luck, and is why the two kinds get different copy
+// below: a break_retest entry is pinned to the retested level itself (the level doesn't move once
+// broken), whereas bos/bos_intraday entries are pinned to a swing candle's close that is
+// structurally >=2 bars old at the moment of detection (fractal-confirmation lag pins the entry
+// swing to array index length-3 — see CLAUDE.md's Round 12/13 entries) — before any scan-delivery
+// latency stacks on top. Drift should be expected to run higher on bos/bos_intraday than
+// break_retest as a matter of mechanism, not chance.
+//
+// Mirrors ENTRY_TOLERANCE_PIPS (10), independently defined the same way in validate-bos.ts /
+// validate-bos-intraday.ts / validate-continuation.ts. Duplicated, not imported: those gate files
+// are owned by a concurrent workstream this change must not touch and none of them export the
+// constant. If any of those three ever changes its own tolerance, update this one to match — a
+// drifted-but-"fillable" verdict here that disagrees with the real gate would be worse than no
+// verdict at all.
+
+export interface PriceQuote {
+  bid: number
+  ask: number
+}
+
+// Display-only rounding for the mid price quoted in the drift line — matches pipSize's own
+// per-instrument granularity (JPY pairs quote 3dp, XAU 2dp, everything else 5dp) so the number
+// reads like a real quote instead of raw floating-point noise.
+function formatPrice(pair: string, value: number): string {
+  const size = pipSize(pair)
+  const decimals = size === 0.01 ? 3 : size === 0.1 ? 2 : 5
+  return value.toFixed(decimals)
+}
+
+// Per-ticket live-drift line. Returns undefined for anything without a single trigger price to
+// drift from (at_zone's alert is a zone range, not a ticket — see signalGuidance's own at_zone
+// branch for why that kind is handled separately). `quote` is undefined both when the caller never
+// had a price for this pair and when the price fetch failed — those two cases are
+// indistinguishable on purpose, and BOTH degrade to the same "drift unknown" line rather than
+// omitting the line or blocking the send: this codebase's existing convention for best-effort data
+// (the ForexFactory calendar fetch degrades the same way).
+function driftLine(s: StoredSignal, quote: PriceQuote | undefined): string {
+  // at_zone is a watch-only zone range, not a single-price ticket -- excluded explicitly (not just
+  // by entry-presence) so a future change to what at_zone's `details` carries can never accidentally
+  // grow a drift line for a kind that was never a ticket to drift from.
+  if (s.kind === 'at_zone') return ''
+  const entry = typeof s.details.entry === 'number' ? (s.details.entry as number) : undefined
+  const structuralNote =
+    s.kind === 'break_retest'
+      ? ' Break-retest entries are pinned to the retested level itself and have shown near-zero live drift (Trade #10, 2026-10-01) -- structurally the least stale ticket this system issues.'
+      : ' bos/bos_intraday entries are pinned to a swing candle close that is structurally >= 2 bars old at detection, so live drift runs meaningfully higher than break-retest (Trades #8/#9, 2026-10-01: 11.2 and 28.6 pips).'
+  if (entry === undefined) return ''
+  if (!quote) {
+    return `Live drift: unknown (current price unavailable) -- re-verify in chat before acting.${structuralNote}`
+  }
+  const mid = (quote.bid + quote.ask) / 2
+  const driftPips = Math.abs(pips(s.pair, entry, mid))
+  const priceStr = formatPrice(s.pair, mid)
+  if (driftPips > ENTRY_TOLERANCE_PIPS) {
+    return (
+      `Live drift: price has moved ${driftPips.toFixed(1)} pips from the alerted entry ${entry} ` +
+      `(current ~${priceStr}) -- past the ${ENTRY_TOLERANCE_PIPS}-pip tolerance the entry gate enforces, ` +
+      `re-verification will very likely FAIL on drift. That means this trade is gone, not that the alert ` +
+      `was wrong.${structuralNote}`
+    )
+  }
+  return (
+    `Live drift: price has moved ${driftPips.toFixed(1)} pips from the alerted entry ${entry} ` +
+    `(current ~${priceStr}) -- inside the ${ENTRY_TOLERANCE_PIPS}-pip tolerance, still plausibly fillable. ` +
+    `Re-verify in chat before acting -- this is not a substitute for the gate.${structuralNote}`
+  )
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function signalCardHtml(s: StoredSignal, index: number): string {
+function signalCardHtml(s: StoredSignal, index: number, quote: PriceQuote | undefined): string {
   const dir = DIRECTION_STYLE[s.direction]
   const kindLabel =
     s.kind === 'break_retest'
@@ -144,6 +223,7 @@ function signalCardHtml(s: StoredSignal, index: number): string {
   const rows = ticketRows(s.pair, s.details)
   const { lookFor, steps } = signalGuidance(s)
   const fitness = FITNESS_LABEL[s.sessionFitness] ?? s.sessionFitness
+  const drift = driftLine(s, quote)
 
   const ticketHtml = rows.length
     ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0;border-collapse:collapse;">
@@ -179,6 +259,8 @@ function signalCardHtml(s: StoredSignal, index: number): string {
 
         ${ticketHtml}
 
+        ${drift ? `<p style="margin:0 0 16px;padding:10px 12px;background:#f5f5f7;border-left:3px solid #888;font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;line-height:1.5;color:#444;">${escapeHtml(drift)}</p>` : ''}
+
         <p style="margin:20px 0 6px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:#444;">👀 What to look for</p>
         <ul style="margin:0 0 16px;padding-left:20px;font-size:14px;line-height:1.6;color:#333;">
           ${lookFor.map((l) => `<li style="margin-bottom:4px;">${escapeHtml(l)}</li>`).join('')}
@@ -193,10 +275,11 @@ function signalCardHtml(s: StoredSignal, index: number): string {
   </table>`
 }
 
-function signalCardText(s: StoredSignal): string {
+function signalCardText(s: StoredSignal, quote: PriceQuote | undefined): string {
   const rows = ticketRows(s.pair, s.details)
   const { lookFor, steps } = signalGuidance(s)
   const ticket = rows.length ? rows.map((r) => `${r.label} ${r.value}`).join(' | ') : ''
+  const drift = driftLine(s, quote)
   const kindLabel =
     s.kind === 'break_retest'
       ? 'break-retest'
@@ -209,6 +292,7 @@ function signalCardText(s: StoredSignal): string {
     `${prettyPair(s.pair)} ${s.direction} — ${kindLabel} (session fitness ${s.sessionFitness})\n` +
     `${s.summary}\n` +
     (ticket ? `Ticket: ${ticket}\n` : '') +
+    (drift ? `${drift}\n` : '') +
     `\nWhat to look for:\n${lookFor.map((l) => `- ${l}`).join('\n')}\n` +
     `\nWhat to do:\n${steps.map((st, i) => `${i + 1}. ${st}`).join('\n')}`
   )
@@ -254,15 +338,17 @@ function tier2RRSummary(s: StoredSignal): string {
   return `R:R ${t1} to T1, ${last} to final target`
 }
 
-function signalCardTextTier2(s: StoredSignal): string {
+function signalCardTextTier2(s: StoredSignal, quote: PriceQuote | undefined): string {
   const rows = ticketRows(s.pair, s.details)
   const ticket = rows.length ? rows.map((r) => `${r.label} ${r.value}`).join(' | ') : ''
+  const drift = driftLine(s, quote)
   const kindLabel =
     s.kind === 'break_retest' ? 'break-retest' : s.kind === 'bos' ? 'BOS first-entry' : 'BOS intraday (H1) first-entry'
   return (
     `${prettyPair(s.pair)} ${s.direction} — ${kindLabel} (session fitness ${s.sessionFitness}) — BELOW R:R FLOOR\n` +
     `${s.summary}\n` +
     (ticket ? `Ticket: ${ticket}\n` : '') +
+    (drift ? `${drift}\n` : '') +
     `${tier2RRSummary(s)}\n` +
     `Why it's below the floor: ${s.notifyGate?.reason ?? 'unavailable'}\n` +
     `This did not clear the same R:R gate a real entry must pass. Re-verifying now in chat will very ` +
@@ -270,8 +356,9 @@ function signalCardTextTier2(s: StoredSignal): string {
   )
 }
 
-function signalCardHtmlTier2(s: StoredSignal, index: number): string {
+function signalCardHtmlTier2(s: StoredSignal, index: number, quote: PriceQuote | undefined): string {
   const rows = ticketRows(s.pair, s.details)
+  const drift = driftLine(s, quote)
   const kindLabel =
     s.kind === 'break_retest' ? 'Break-Retest Continuation' : s.kind === 'bos' ? 'BOS First-Entry' : 'BOS Intraday (H1) First-Entry'
   const ticketHtml = rows.length
@@ -306,6 +393,7 @@ function signalCardHtmlTier2(s: StoredSignal, index: number): string {
         ${ticketHtml}
         <p style="margin:8px 0 4px;font-size:13.5px;font-weight:700;">${escapeHtml(tier2RRSummary(s))}</p>
         <p style="margin:0 0 8px;font-size:12.5px;line-height:1.5;color:#7a6a35;">Why it's below the floor: ${escapeHtml(s.notifyGate?.reason ?? 'unavailable')}</p>
+        ${drift ? `<p style="margin:0 0 8px;font-size:12.5px;line-height:1.5;color:#7a6a35;">${escapeHtml(drift)}</p>` : ''}
         <p style="margin:0;font-size:12.5px;line-height:1.5;color:#7a6a35;">This did not clear the same R:R gate a real entry must pass. Re-verifying now in chat will very likely fail the same way unless price has since moved in your favor — this is a lead, not a ticket.</p>
       </td>
     </tr>
@@ -326,10 +414,18 @@ function tier2SectionHeaderHtml(): string {
 // `tier2` is optional and appended, not interleaved — every existing call site that only ever
 // passed one array of (all gate-passing, or gate-unfiltered) signals keeps producing byte-identical
 // output, which is itself the strongest available proof that Tier 1 is unchanged by this addition.
+//
+// `prices` (2026-10-01) is an optional pair -> current-quote map, resolved by the caller
+// (runScheduledScan, via its injected `getCurrentPrice` dep) so this function stays pure/sync and
+// testable with no network — see driftLine above. Defaults to `{}`, meaning every ticket renders
+// "drift unknown" rather than omitting the line; every pre-existing call site that doesn't pass
+// this argument keeps rendering a card, just with an honest "unknown" instead of a number, which is
+// the correct degrade for "no price was ever resolved," not a behavior change worth gating on.
 export function formatSignalDigest(
   tier1: StoredSignal[],
   now: Date,
   tier2: StoredSignal[] = [],
+  prices: Record<string, PriceQuote | undefined> = {},
 ): { subject: string; text: string; html: string } {
   const anchor = tier1[0] ?? tier2[0]
   const headline =
@@ -358,11 +454,11 @@ export function formatSignalDigest(
   const text =
     `Detected ${when} during [${sessions}].\n\n` +
     (tier1.length
-      ? tier1.map(signalCardText).join('\n\n---\n\n')
+      ? tier1.map((s) => signalCardText(s, prices[s.pair])).join('\n\n---\n\n')
       : 'No setups cleared the R:R floor this run — see the below-floor section.') +
     (tier2.length
       ? `\n\n${'='.repeat(60)}\n${TIER2_SECTION_TITLE.toUpperCase()}\n${TIER2_HEALTH_WARNING}\n${'='.repeat(60)}\n\n` +
-        tier2.map(signalCardTextTier2).join('\n\n---\n\n')
+        tier2.map((s) => signalCardTextTier2(s, prices[s.pair])).join('\n\n---\n\n')
       : '') +
     `\n\n${disclaimer}\n`
 
@@ -375,11 +471,11 @@ export function formatSignalDigest(
     </td>
   </tr></table>
 
-  ${tier1.map((s, i) => signalCardHtml(s, i)).join('')}
+  ${tier1.map((s, i) => signalCardHtml(s, i, prices[s.pair])).join('')}
 
   ${
     tier2.length
-      ? tier2SectionHeaderHtml() + tier2.map((s, i) => signalCardHtmlTier2(s, i)).join('')
+      ? tier2SectionHeaderHtml() + tier2.map((s, i) => signalCardHtmlTier2(s, i, prices[s.pair])).join('')
       : ''
   }
 

@@ -142,6 +142,28 @@ Every setup of this type comes with two different backtest numbers, and they mat
 
 This isn't a reason to skip the trade on its own — it's the honest picture so you can size accordingly. Smaller size, not no trade, is usually the right response to "the edge is thin."
 
+> **The verified alert-derived track record, as of 2026-10-01 (state these exact numbers — do not round up, down, or reconstruct a streak from memory):** Three bot-alert-derived trades have closed as wins on the owner's own broker — #8 GBP/JPY +90.8 pips, #9 USD/JPY +22.0 pips, #10 EUR/USD +30 pips. **None of the three had a take-profit set at entry.** Two of them only won after the owner deviated from the alert as sent: #8 filled 11.2 pips beyond `ENTRY_TOLERANCE_PIPS` with one position carrying no stop at all; #9's alert ticket never actually triggered (price was already 30.5 pips past the alerted entry when the owner entered manually), and that manual fill still drifted 28.6 pips — three times the tolerance. The persistent recommendation store (the server-computed, trim-proof record) holds only three total outcomes, and they are **1 win, 2 losses** (-10.9 pips, -21.5 pips, +30 pips) — the three-win streak above exists only in the hand-maintained trade journal, which has no corresponding outcome records in the store for #8/#9. **Do not describe this as "3 for 3," an edge, or a validated win rate — the live sample is far too small to call either way, and the recommendation store's own record is majority losses.**
+
+---
+
+### 🔒 Before You Click Submit — Pre-Commit to Holding This to T1
+
+Answer this honestly, to yourself, before you place the order — not after you're already in the trade and it's moving:
+
+> **"Will I hold this to [TP1_PRICE] unless the Stop Loss hits or the structure breaks — yes or no?"**
+
+If the honest answer is no, the size is wrong, not the plan — reduce size until "yes" is true, or skip the trade.
+
+There are only **three** legitimate reasons to close before Take Profit is hit:
+
+1. **Structure breaks against you** on the entry timeframe — the move this trade was based on is now invalidated, not just paused.
+2. **High-impact news is imminent** on a currency in this pair, and you'd rather not hold through the release.
+3. **You wrote down a partial-exit plan BEFORE entering** (e.g. "scale out half at +20 pips") — decided in advance, not a feeling that shows up mid-trade.
+
+"It felt like enough" and "I wanted to lock in the win" are not on this list. Closing early for a reason not on this list is a discretionary call you're making with eyes open — not something the system recommended.
+
+**A position too large to sit through to Take Profit is too large to enter in the first place.** Size down before the order, not out of the trade after it's live.
+
 ---
 
 ### ✅ Step 3 — Enter the Trade (Now, Not Later)

@@ -1,6 +1,6 @@
 import { fetchCandles } from './oanda.js'
 import { fetchCalendar } from './forexfactory.js'
-import { checkNews, checkRR } from './validate-setup.js'
+import { checkNews, checkRR, ENTRY_TOLERANCE_PIPS } from './validate-setup.js'
 import { newsPhaseGuard } from './news-phases.js'
 import { findBreakRetest, type BreakRetestSetup } from './continuation.js'
 import { activeSessions, isFridayCutoff, isFxMarketClosed, pairSessionFitness, type Fitness, type SessionName } from './trading-sessions.js'
@@ -34,7 +34,6 @@ export interface ValidateBreakRetestResult {
 // The claimed entry must sit within this many pips of the server-detected setup's entry — wide
 // enough for spread/slippage between the model's read and this re-detection, tight enough that a
 // different trade can't be smuggled in under a real setup's name.
-const ENTRY_TOLERANCE_PIPS = 10
 
 export interface ValidateBreakRetestDeps {
   fetchCandles: typeof fetchCandles

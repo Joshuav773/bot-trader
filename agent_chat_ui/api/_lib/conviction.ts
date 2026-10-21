@@ -26,8 +26,18 @@ import type { Fitness } from './trading-sessions.js'
 // HARD DESIGN RULE: conviction NEVER gates. The one time a knowledge-base tool was wired as a
 // binary veto (SMA 66/85 on BOS, measured 2026-07-17) it raised win rate and CUT expectancy
 // −64% by excluding the biggest winners. Conviction is presentation/priority grading only, and
-// it earns sizing teeth only if the pending stratification measurement shows high-conviction
-// setups actually outperform. Pure module, no I/O; every rule documents its convention because
+// it NEVER earns sizing teeth: the stratification measurement this comment used to call "pending"
+// was RUN on 2026-10-01 (~3.3yr, 11 pairs, 5,412 raw detections / 2,215 after the 10-pip drift
+// gate) and the answer is NO. At an idealized fill, win rate does rise with score and avg R rises
+// noisily with it. At a REALISTIC fill, expectancy is negative in nearly every bucket and has no
+// rising trend (combined scores 0-1..6: -0.160 / -0.063 / +0.015 / -0.066 / -0.111 / -0.042R).
+// The decisive case is bos_intraday (n=1,350, largest clean subset): win rate climbs cleanly
+// 52.9 -> 64.1 -> 67.7 -> 69.3 -> 71.8 -> 81.8% while avg R stays negative in EVERY bucket
+// (-0.101 to -0.130R) -- this module's own -64% warning above, reproduced on a far larger sample
+// by the very score it computes. Also: the 2026-07-18 note's "100% win at score 4-5" was 17 and
+// 4 trades; at n=135/n=38 those buckets are 69.6%/81.6%. Conviction orders a scan. It must never
+// size a position, and a high score is not a reason to hold longer or act with more urgency.
+// Pure module, no I/O; every rule documents its convention because
 // the source docs describe these tools for humans, not as exact algorithms.
 
 export interface Confirmation {

@@ -580,4 +580,57 @@ describe('runScheduledScan — orchestration with injected deps', () => {
     expect(deps.sendEmail).toHaveBeenCalledOnce()
     expect(summary.suppressedUnactionable).toBe(0)
   })
+
+  // ── Live entry drift (2026-10-01) — getCurrentPrice dep wiring ────────────
+  // See notify.test.ts's own drift-line describe block for the pure-rendering cases (no network).
+  // These exercise the half that lives here: resolving a live price per pair via the injected dep
+  // and threading it into formatSignalDigest, and degrading safely when that resolution fails.
+  it('resolves live price via the injected getCurrentPrice dep and threads the drift line into the sent digest', async () => {
+    const digestSpy = vi.fn(async (digest: { subject: string; text: string }) => ({ sent: true, ...digest }))
+    // XAU_USD pipSize 0.1: break-retest entry 3992.05, mid 3992.25 is exactly 2.0 pips away.
+    const getCurrentPrice = vi.fn(async (pair: string) =>
+      pair === 'XAU_USD' ? { bid: 3992.2, ask: 3992.3 } : undefined,
+    )
+    const { deps } = makeDeps({ sendEmail: digestSpy, getCurrentPrice })
+    const summary = await runScheduledScan(deps)
+    expect(getCurrentPrice).toHaveBeenCalledWith('XAU_USD')
+    expect(summary.email.sent).toBe(true)
+    const digest = digestSpy.mock.calls[0][0] as { text: string }
+    expect(digest.text).toMatch(/Live drift/)
+    expect(digest.text).toMatch(/2\.0 pips/)
+    expect(digest.text).toMatch(/inside the 10-pip tolerance/)
+  })
+
+  it('degrades to "drift unknown" and still sends the email when getCurrentPrice rejects', async () => {
+    const digestSpy = vi.fn(async (digest: { subject: string; text: string }) => ({ sent: true, ...digest }))
+    const getCurrentPrice = vi.fn(async () => {
+      throw new Error('OANDA 503')
+    })
+    const { deps } = makeDeps({ sendEmail: digestSpy, getCurrentPrice })
+    const summary = await runScheduledScan(deps)
+    expect(summary.email.sent).toBe(true)
+    const digest = digestSpy.mock.calls[0][0] as { text: string }
+    expect(digest.text).toMatch(/Live drift: unknown \(current price unavailable\)/)
+  })
+
+  it('never calls getCurrentPrice for a pair whose only fresh signal is at_zone (watch-only, not a ticket)', async () => {
+    const atZone = scanResult({
+      pair: 'GBP_USD',
+      verdict: 'AT_ZONE',
+      direction: 'LONG',
+      zone: { lo: 1.338, hi: 1.3428 },
+      score: 3,
+      rejectionCandle: { pass: true },
+    })
+    const getCurrentPrice = vi.fn(async () => undefined)
+    const { deps } = makeDeps({
+      scanPair: vi.fn(async (pair: string) =>
+        pair === 'GBP_USD' ? atZone : pair === 'XAU_USD' ? scanResult({ pair, breakRetest: XAU_BREAK_RETEST }) : scanResult({ pair, verdict: 'NO_TRADE' }),
+      ),
+      getCurrentPrice,
+    })
+    await runScheduledScan(deps)
+    expect(getCurrentPrice).toHaveBeenCalledWith('XAU_USD')
+    expect(getCurrentPrice).not.toHaveBeenCalledWith('GBP_USD')
+  })
 })

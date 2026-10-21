@@ -173,7 +173,17 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
       'in three independent evaluations, most recently -0.458R/52 trades) — reversal zones may only be staged as ' +
       'watches. EXCEPTION: if the user is ALREADY IN the trade, set fillPrice — the position is reality and must ' +
       'be recorded no matter what the gate thinks of it; the gate result is stored as advisory context (a FAILed ' +
-      'gate on an open trade means "manage by structure", never "dump the position").',
+      'gate on an open trade means "manage by structure", never "dump the position"). THIS EXCEPTION APPLIES TO ' +
+      'EVERY MANUALLY-REPORTED TRADE, not just ones this system suggested — a setup the user found themselves, ' +
+      'took on their own broker, or acted on from a signal-journal email all count. Call it THE MOMENT the user ' +
+      'reports entering, every time, with no exceptions for "it was a quick trade" or "I already wrote it in the ' +
+      'journal." Verified 2026-10-01: this store held only 3 closed-outcome records (1 win, 2 losses) while ' +
+      'TRADE_JOURNAL.md recorded 3 wins — two real wins (GBP/JPY bos +90.8 pips, USD/JPY bos_intraday +22.0 pips) ' +
+      'existed ONLY as markdown prose and were invisible to performance_report()/MIN_TRACK_RECORD (the gate that ' +
+      'decides whether real-money orders are even allowed) because fillPrice was never called for them. ' +
+      'TRADE_JOURNAL.md is NOT a substitute for this call — it is a different store the live-money gate cannot ' +
+      'read. A trade recorded only in the journal does not exist as far as this app\'s risk management is ' +
+      'concerned. See close_recommendation\'s description for the matching requirement on the exit side.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -255,7 +265,13 @@ export const RECOMMENDATION_TOOLS: Anthropic.Tool[] = [
     name: 'close_recommendation',
     description:
       'Close a recommendation and record its outcome. Realized pips are computed server-side from the recorded fill ' +
-      '(or recommended entry) and the close price — never hand-write pip numbers.',
+      '(or recommended entry) and the close price — never hand-write pip numbers. CALL THIS THE MOMENT the user ' +
+      'reports exiting ANY trade with an open recommendation record (log_recommendation\'s fillPrice path included ' +
+      '— a manually-taken trade recorded there is still open until this is called). performance_report() and the ' +
+      'live-money track-record gate (MIN_TRACK_RECORD, evaluation.ts) aggregate ONLY closed recommendations from ' +
+      'this store — a position that is filled-but-never-closed here is permanently invisible to both, exactly as ' +
+      'invisible as one that was never logged at all. Writing the outcome into TRADE_JOURNAL.md is additional, not ' +
+      'instead of this call.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -523,6 +539,15 @@ export async function executeRecommendationTool(
               gateNote = `logged, user_filled; gate errored: ${err instanceof Error ? err.message : String(err)}`
             }
           } else {
+            // This is the correct, intended outcome for a manually-reported trade with no zone/
+            // structure claim to check — not a failure mode to engineer around. Verified 2026-10-01
+            // against the live store: rec_1790871841540_isjg9 (Trade #10, EUR/USD break_retest,
+            // +30 pips) carries exactly `codeVerdict: "UNVALIDATED (live fill recorded without
+            // structure claim)"` and a real `outcome.pips` after close_recommendation — proof this
+            // path persists a manual fill end-to-end and makes it visible to performance_report().
+            // Compare Trades #8 (GBP/JPY) and #9 (USD/JPY), also manually taken, which never called
+            // log_recommendation with fillPrice at all and so have NO record here whatsoever — the
+            // bug this comment exists to prevent a recurrence of is "no call," not "this verdict."
             codeVerdict = 'UNVALIDATED (live fill recorded without structure claim)'
             gateNote = 'logged, user_filled without gate inputs'
           }
