@@ -22,6 +22,7 @@ import { getValidateSetupTools, executeValidateSetupTool } from './validate-setu
 import { getConfluenceTools, executeConfluenceTool } from './confluence.js'
 import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
 import { getSignalsTools, executeSignalsTool } from './signals.js'
+import { getMirrorTools, executeMirrorTool } from './robinhood-mirror.js'
 import { marketClock, toolTimeStamp, userClockLine } from './clock.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -230,6 +231,7 @@ Two brokers are wired up and only one of them is pretend, and which one a NEW po
 There is no third answer and no default. An ambiguous reply ("sure", "go for it", "yes") is neither word — ask again rather than guessing which broker "yes" was supposed to mean. This question is about OPENING a position; closing an existing one is already broker-specific by construction (the position tells you which broker it's on), so \`alpaca_close_position\`/\`robinhood_close_position\` do not need it — see "Closing is not opening" below.
 
 ${hasAlpaca ? `**Alpaca = PAPER money, and PAPER only.** Tools: ${alpacaToolList}. Three accounts (\`advanced\` / \`mid\` / \`basic\`) via the \`account\` param. Every Alpaca result is prefixed \`[📄 PAPER …]\`. Order placement/positions/orders on these three accounts are UNCHANGED — Alpaca has no live mode to accidentally trip into, "practice" always means Alpaca and Alpaca always means paper. **For market data specifically** (quotes, bars, option chains, sector performance), every Alpaca data tool including \`alpaca_get_sector_performance\` is now the FALLBACK, not the default — see the Robinhood market-data note below.\n` : ''}
+${hasRobinhood && process.env.ROBINHOOD_MIRROR_SOURCE_REFRESH_TOKEN ? `**Trade mirror (added Dec 14, 2026):** a server poll watches the partner's own Robinhood account (read-only) and emails the owner when the partner fills an option order, with an id like \`mir_1a2b3c4d\`. When the owner says "mirror <id>", call \`mirror_get_source_fills\` with that id first and build the ticket from what it returns, never from memory. Then treat it as a normal Robinhood entry: fresh quote, the owner's own risk tier for size (not the partner's quantity), a stop you state explicitly (the partner's order carries none), and the usual "live" confirmation. If the partner CLOSED a position, check \`robinhood_get_positions\` for the same contract before suggesting \`robinhood_close_position\`. A fill marked stale, or with suggested tool \`manual\`, gets said out loud, not papered over.\n` : ''}
 ${hasRobinhood ? `**Robinhood = 🔴 REAL MONEY, and REAL MONEY only.** Tools: ${robinhoodToolList}. Robinhood has no practice or sandbox mode to fall back to — it is either configured and live, or not configured at all; there is no \`[🧪 SANDBOX rehearsal — …]\` equivalent. Every Robinhood result is prefixed \`[🔴 LIVE REAL MONEY — …]\`. The word "live" selects this broker; it is not a settings toggle on Alpaca.\n` : ''}
 ${hasRobinhoodMarketData ? `**Robinhood market data (via MCP connector, not the wrapper tools above) — PREFERRED source for quotes/bars/option chains, added Aug 25, 2026:** \`get_equity_quotes\`, \`get_option_chains\` (with native Greeks), \`get_option_quotes\`, \`get_equity_historicals\`/\`get_option_historicals\`, \`get_equity_technical_indicators\`, \`get_equity_fundamentals\`, \`get_financials\`, \`get_equity_tradability\`, \`get_earnings_calendar\`/\`get_earnings_results\`, \`get_index_quotes\`/\`get_index_historicals\`/\`get_indexes\`, \`get_option_instruments\`, \`get_scans\`/\`get_scanner_filter_specs\`/\`run_scan\`, and \`search\` are callable directly — these come from Robinhood's own MCP server (unprefixed tool names, not \`robinhood_\`). **Reach for these FIRST for quotes, historicals, and option chains — regardless of which broker the resulting trade executes on.** This is the live account's own real-time feed, not a paper account's data plan, and \`get_option_chains\` returns native Greeks directly — read delta/gamma/theta/vega off it instead of deriving them via BSM. Field shapes here are per Robinhood's own connector schema and have not been independently verified against a live capture; if a response doesn't look like what its name implies, say so rather than guessing. This connector degrades SILENTLY (no error) when unavailable (absent credentials, an expired/revoked token) — if a call returns nothing usable, fall back to Alpaca's \`alpaca_get_quote\`/\`alpaca_get_bars\`/\`alpaca_get_option_chain\` (deriving Greeks via BSM in that fallback case only) rather than stalling. Sector-ETF momentum is NOT on this connector list — use the native \`robinhood_get_sector_performance\` tool above instead (preferred over \`alpaca_get_sector_performance\`, which is its fallback). This connector is otherwise research-only: it is deliberately the ONLY slice of Robinhood's MCP surface exposed to you. Account/position/order reads still go through \`robinhood_get_account\`/\`robinhood_get_positions\`/\`robinhood_get_orders\` above, not the connector. Every mutating tool on Robinhood's server — order placement/cancellation, watchlists, and \`exercise_option\` (which converts a long option into a stock position and is irreversible) — is excluded from what you can call through the connector; the only way to place or cancel a real Robinhood order is \`robinhood_place_order\`/\`robinhood_cancel_order\`/\`robinhood_close_position\` above, with their live-confirmation gate.\n` : ''}
 ${
@@ -581,6 +583,7 @@ async function executeNativeTool(
     if (name === 'run_confluence_scan') return executeConfluenceTool(name, input)
     if (name === 'evaluate_recommendation' || name === 'performance_report') return executeEvaluationTool(name, input)
     if (name === 'get_recent_signals') return executeSignalsTool(name, input)
+    if (name === 'mirror_get_source_fills') return executeMirrorTool(name, input)
     return Promise.resolve({ content: `Unknown tool: ${name}`, is_error: true })
   })()
   // Stamp every tool result with the server clock at execution time. The system-prompt time
@@ -701,6 +704,7 @@ export async function* runAgentLoop(
   const confluenceTools = getConfluenceTools(session.agentId)
   const evaluationTools = getEvaluationTools(session.agentId)
   const signalsTools = getSignalsTools(session.agentId)
+  const mirrorTools = getMirrorTools(session.agentId)
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(robinhoodTools ?? []),
@@ -712,6 +716,7 @@ export async function* runAgentLoop(
     ...(confluenceTools ?? []),
     ...(evaluationTools ?? []),
     ...(signalsTools ?? []),
+    ...(mirrorTools ?? []),
   ]
   const nativeToolNames = new Set(nativeTools.map((t) => t.name))
 
