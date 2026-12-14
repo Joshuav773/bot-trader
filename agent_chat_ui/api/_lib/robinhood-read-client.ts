@@ -44,6 +44,12 @@ interface CachedAccessToken {
 
 interface CachedRefreshToken {
   refreshToken: string
+  /**
+   * The env-var bootstrap token this rotation chain descends from. When the env var no longer
+   * matches it, someone entered a NEW login, and the stored chain is abandoned for the env value.
+   * Absent on records written before 2026-12-14's fix; those are treated as matching.
+   */
+  bootstrap?: string
 }
 
 export interface RobinhoodReadClientOptions {
@@ -96,12 +102,19 @@ export function createRobinhoodReadClient(opts: RobinhoodReadClientOptions): Rob
     return !!process.env[opts.refreshTokenEnvVar]
   }
 
-  async function currentRefreshToken(): Promise<string | undefined> {
-    // The durable store wins once any rotation has been persisted. The env var is only the
-    // bootstrap value; replaying it after a rotation would fail with invalid_grant.
+  async function currentRefreshToken(): Promise<{ token: string; bootstrap: string } | undefined> {
+    // The durable store wins once a rotation of the CURRENT login has been persisted: the env var
+    // is only that login's bootstrap value, and replaying it after a rotation fails with
+    // invalid_grant. But when the env var holds a different value than the chain was started from,
+    // the partner has done a fresh browser login (typically because the stored chain died), so
+    // the new env value wins. Without that, a dead stored token would block every new login until
+    // someone deleted the Redis key by hand.
+    const env = process.env[opts.refreshTokenEnvVar] || ''
     const stored = await refreshTokenStore.load()
-    if (stored?.refreshToken) return stored.refreshToken
-    return process.env[opts.refreshTokenEnvVar] || undefined
+    if (stored?.refreshToken && (stored.bootstrap === undefined || stored.bootstrap === env)) {
+      return { token: stored.refreshToken, bootstrap: stored.bootstrap ?? env }
+    }
+    return env ? { token: env, bootstrap: env } : undefined
   }
 
   async function refreshAccessToken(): Promise<string> {
@@ -112,12 +125,13 @@ export function createRobinhoodReadClient(opts: RobinhoodReadClientOptions): Rob
           'cold start, which locks this account out until its owner repeats the browser consent.',
       )
     }
-    const refreshToken = await currentRefreshToken()
-    if (!refreshToken) {
+    const current = await currentRefreshToken()
+    if (!current) {
       throw new Error(`[${opts.label}] No Robinhood refresh token: set ${opts.refreshTokenEnvVar}.`)
     }
     const form = new URLSearchParams()
     form.set('grant_type', 'refresh_token')
+    const refreshToken = current.token
     form.set('refresh_token', refreshToken)
     form.set('client_id', (opts.clientIdEnvVar && process.env[opts.clientIdEnvVar]) || DEFAULT_CLIENT_ID)
 
@@ -144,7 +158,7 @@ export function createRobinhoodReadClient(opts: RobinhoodReadClientOptions): Rob
     // that vanishes at the next cold start.
     const rotated = data.refresh_token
     if (typeof rotated === 'string' && rotated && rotated !== refreshToken) {
-      await refreshTokenStore.save({ refreshToken: rotated })
+      await refreshTokenStore.save({ refreshToken: rotated, bootstrap: current.bootstrap })
       const check = await refreshTokenStore.load()
       if (check?.refreshToken !== rotated) {
         throw new Error(

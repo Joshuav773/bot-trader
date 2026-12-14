@@ -725,7 +725,9 @@ export async function* runAgentLoop(
   const confluenceTools = getConfluenceTools(session.agentId)
   const evaluationTools = getEvaluationTools(session.agentId)
   const signalsTools = getSignalsTools(session.agentId)
-  const mirrorTools = getMirrorTools(session.agentId)
+  // Only alongside the live Robinhood toolset: that is the same condition buildSystemPrompt uses for
+  // the mirror instructions, and a mirrored trade can only be placed through those tools anyway.
+  const mirrorTools = robinhoodTradingEnv() === 'live' && hasRobinhoodCreds() ? getMirrorTools(session.agentId) : undefined
   const nativeTools = [
     ...(alpacaTools ?? []),
     ...(robinhoodTools ?? []),
@@ -817,6 +819,7 @@ export async function* runAgentLoop(
   }
 
   const MAX_ITERATIONS = 8
+  let refused = false
 
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
     if (signal?.aborted) {
@@ -895,14 +898,18 @@ export async function* runAgentLoop(
       return
     }
 
-    // A safety classifier declined the request: content may be empty or cut off mid-reply.
-    // Say so instead of ending the turn silently, and don't persist a partial assistant turn.
+    // A safety classifier declined the request; the reply may be empty or cut off mid-sentence.
+    // Keep history consistent with what the user saw: persist only the text that was streamed (no
+    // thinking or half-built tool calls), or a placeholder so roles still alternate, then end the
+    // turn through the normal save path below and tell the user what happened.
     if (stopReason === 'refusal') {
-      yield {
-        type: 'error',
-        data: { message: 'The model declined to answer this request. Try rephrasing it.' },
-      }
-      return
+      const textOnly = (assistantContent as Anthropic.ContentBlockParam[]).filter((b) => b.type === 'text' && b.text)
+      session.messages.push({
+        role: 'assistant',
+        content: textOnly.length ? textOnly : [{ type: 'text', text: '(declined to answer)' }],
+      })
+      refused = true
+      break
     }
 
     // Persist the assistant turn so the next iteration sees it as part of the conversation
@@ -953,9 +960,23 @@ export async function* runAgentLoop(
     })
   }
 
+  const refusalNotice = 'The model declined to answer this request. Try rephrasing it.'
+  if (refused) {
+    session.displayMessages.push({
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      text: refusalNotice,
+      createdAt: new Date().toISOString(),
+    })
+  }
+
   // Persist full assistant response so follow-ups see complete history
   session.updatedAt = new Date().toISOString()
   await saveSession(session)
 
+  if (refused) {
+    yield { type: 'error', data: { message: refusalNotice } }
+    return
+  }
   yield { type: 'done', data: { status: 'finished' } }
 }

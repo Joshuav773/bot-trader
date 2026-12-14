@@ -25,6 +25,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const summary = await runMirrorPoll(await productionMirrorDeps({ ignoreMarketHours: req.query.force === '1' }))
     return res.status(summary.ok ? 200 : 503).json(publicSummary(summary))
   } catch (err) {
-    return res.status(500).json({ ok: false, message: err instanceof Error ? err.message : String(err) })
+    // The message can carry Robinhood response text; log it here, return only a generic error.
+    console.error('[robinhood-mirror cron]', err)
+    return res.status(500).json({ ok: false, message: 'Mirror poll failed; see the function logs.' })
   }
 }

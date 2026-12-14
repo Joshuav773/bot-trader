@@ -8,6 +8,7 @@ import {
   executeMirrorTool,
   isOptionsMarketWindow,
   suggestedToolFor,
+  publicSummary,
   type MirrorSignal,
 } from '../robinhood-mirror.js'
 
@@ -229,6 +230,105 @@ describe('runMirrorPoll', () => {
     await runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now: () => new Date('2026-12-14T15:01:00Z'), sourceLabel: 'Julio' })
     expect(t.client.call).toHaveBeenCalled()
     for (const [tool] of t.client.call.mock.calls as unknown as [string][]) expect(READ_ONLY_TOOLS.has(tool)).toBe(true)
+  })
+})
+
+describe('runMirrorPoll: crash safety and concurrency (review fixes, 2026-12-14)', () => {
+  const ACCOUNTS = { data: { accounts: [{ account_number: '5551234' }] } }
+  const now = () => new Date('2026-12-14T15:02:00Z')
+  function setupWith(orders: Record<string, unknown>[]) {
+    const state = memStore<{ initializedAt?: string; seen: Record<string, string> }>({ initializedAt: '2026-12-14T14:00:00Z', seen: {} })
+    const journal = memStore<MirrorSignal[]>([])
+    const sendEmail = vi.fn(async () => ({ sent: true }))
+    const client = { configured: () => true, call: vi.fn(async (tool: string) => (tool === 'get_accounts' ? ACCOUNTS : { data: { orders } })) }
+    return { state, journal, sendEmail, client }
+  }
+
+  it('a run that dies after journaling still gets its alert sent by the next run, exactly once', async () => {
+    const t = setupWith([SINGLE_FILL])
+    // Simulate the function being killed right after the journal write: marking seen throws.
+    const dyingState = { ...t.state, save: vi.fn(async () => { throw new Error('killed') }) }
+    await expect(runMirrorPoll({ ...t, stateStore: dyingState, journalStore: t.journal, now, sourceLabel: 'Julio' })).rejects.toThrow('killed')
+    expect(t.journal.value).toHaveLength(1)
+    expect(t.journal.value[0].email).toBeUndefined()
+    expect(t.sendEmail).not.toHaveBeenCalled()
+
+    const next = await runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now, sourceLabel: 'Julio' })
+    expect(next.newFills).toHaveLength(0) // not re-detected: the journal already has it
+    expect(t.sendEmail).toHaveBeenCalledTimes(1) // but its owed alert goes out
+    expect(t.journal.value).toHaveLength(1)
+    expect(t.journal.value[0].email).toEqual({ sent: true })
+
+    await runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now, sourceLabel: 'Julio' })
+    expect(t.sendEmail).toHaveBeenCalledTimes(1)
+  })
+
+  it('a second poll while one holds the lock touches neither Robinhood nor the stores', async () => {
+    const t = setupWith([SINGLE_FILL])
+    const lock = { acquire: vi.fn(async () => null) }
+    const out = await runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now, sourceLabel: 'Julio', lock })
+    expect(out.skipped).toMatch(/already running/)
+    expect(t.client.call).not.toHaveBeenCalled()
+    expect(t.sendEmail).not.toHaveBeenCalled()
+  })
+
+  it('releases the lock even when the poll throws', async () => {
+    const t = setupWith([])
+    t.client.call.mockRejectedValue(new Error('robinhood down'))
+    const release = vi.fn(async () => {})
+    const lock = { acquire: vi.fn(async () => release) }
+    await expect(runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now, sourceLabel: 'Julio', lock })).rejects.toThrow('down')
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes a multi-leg close to the spread-close tool, not manual', () => {
+    const closeLeg = { ...SINGLE_FILL.legs[0], side: 'sell', position_effect: 'close' }
+    const spreadClose = parseOptionOrderFill(
+      { ...SINGLE_FILL, legs: [closeLeg, { ...closeLeg, option_id: 'opt-2', side: 'buy', strike_price: '610.0000' }] },
+      '1',
+    )!
+    expect(suggestedToolFor(spreadClose)).toBe('robinhood_close_spread_order')
+  })
+
+  it('HTTP summaries carry counts only, no contract, price, or account digits', async () => {
+    const t = setupWith([SINGLE_FILL])
+    const out = await runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now, sourceLabel: 'Julio' })
+    const body = JSON.stringify(publicSummary(out))
+    expect(JSON.parse(body).newFills).toBe(1)
+    expect(body).not.toMatch(/1234|SPY|opt-|price|strike/i)
+  })
+})
+
+describe('robinhood-read-client: a fresh partner login replaces a stale stored token', () => {
+  it('uses the stored rotated token while the env var is unchanged, and the env var once it changes', async () => {
+    const sent: string[] = []
+    let n = 0
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes('oauth2/token')) {
+        sent.push(new URLSearchParams(String(init.body)).get('refresh_token')!)
+        n++
+        return new Response(JSON.stringify({ access_token: `acc-${n}`, refresh_token: `rot-${n}`, expires_in: 0 }), { status: 200 })
+      }
+      return mcpResponse({ data: { accounts: [] } })
+    })
+    const refreshStore = memStore<{ refreshToken: string; bootstrap?: string } | null>(null)
+    const client = createRobinhoodReadClient({
+      label: 't',
+      refreshTokenEnvVar: 'TEST_RH_TOKEN_C',
+      storeKeyPrefix: 'test',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      tokenStore: memStore(null),
+      refreshTokenStore: refreshStore,
+      durableStorageReady: () => true,
+    })
+    process.env.TEST_RH_TOKEN_C = 'login-1'
+    await client.call('get_accounts', {})
+    await client.call('get_accounts', {}) // expires_in 0 forces another refresh
+    process.env.TEST_RH_TOKEN_C = 'login-2' // partner redid the browser login
+    await client.call('get_accounts', {})
+    expect(sent).toEqual(['login-1', 'rot-1', 'login-2'])
+    expect(refreshStore.value).toEqual({ refreshToken: 'rot-3', bootstrap: 'login-2' })
+    delete process.env.TEST_RH_TOKEN_C
   })
 })
 

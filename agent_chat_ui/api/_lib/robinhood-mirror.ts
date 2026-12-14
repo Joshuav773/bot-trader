@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk'
-import { createKvStore, type KvStore } from './kv-store.js'
+import { createKvLock, createKvStore, type KvLock, type KvStore } from './kv-store.js'
 import { createRobinhoodReadClient, type RobinhoodReadClient } from './robinhood-read-client.js'
 
 // ── Robinhood trade mirror: detect a partner's option fills, alert the owner ─────────────────────
@@ -73,7 +73,13 @@ export interface MirrorSignal {
   ageMinutes?: number
   /** True when ageMinutes exceeds STALE_AFTER_MINUTES; copying it now is not the same trade. */
   stale: boolean
-  suggestedTool: 'robinhood_place_order' | 'robinhood_place_spread_order' | 'robinhood_close_position' | 'manual'
+  suggestedTool:
+    | 'robinhood_place_order'
+    | 'robinhood_place_spread_order'
+    | 'robinhood_close_position'
+    | 'robinhood_close_spread_order'
+    | 'manual'
+  /** Unset until a send was attempted. A journaled signal with no email outcome is still owed one. */
   email?: { sent: boolean; reason?: string }
   rawOrder: unknown
 }
@@ -87,6 +93,9 @@ interface MirrorState {
 export const STALE_AFTER_MINUTES = 15
 const SEEN_CAP = 2000
 const JOURNAL_CAP = 200
+// A journaled signal whose alert was never attempted (the run died between journaling and sending)
+// is sent by the next poll, but only while it is this recent; older ones are left as journal-only.
+const UNSENT_ALERT_WINDOW_MINUTES = 60
 // A fill partly done and then cancelled is still a real position. Count it by processed quantity.
 const FILLED_STATES = new Set(['filled'])
 const PARTIAL_TERMINAL_STATES = new Set(['cancelled', 'canceled', 'partially_filled_rest_cancelled'])
@@ -188,7 +197,7 @@ export function parseOptionOrderFill(order: Record<string, unknown>, accountNumb
 
 export function suggestedToolFor(fill: MirrorFill): MirrorSignal['suggestedTool'] {
   if (fill.legs.length === 0 || fill.legs.some((l) => !l.occSymbol)) return 'manual'
-  if (fill.action === 'close' && fill.legs.length === 1) return 'robinhood_close_position'
+  if (fill.action === 'close') return fill.legs.length === 1 ? 'robinhood_close_position' : 'robinhood_close_spread_order'
   if (fill.action === 'open') return fill.legs.length === 1 ? 'robinhood_place_order' : 'robinhood_place_spread_order'
   return 'manual'
 }
@@ -256,6 +265,12 @@ export interface MirrorPollDeps {
   sourceLabel: string
   /** Skip the market-hours guard (manual testing after the close). */
   ignoreMarketHours?: boolean
+  /**
+   * Serialises polls. The doorbell and the backstop cron can fire together; without this both
+   * would read-modify-write the same state and journal (double alerts, lost entries) and both
+   * could spend the same rotating refresh token, which can lock the partner's login out.
+   */
+  lock?: KvLock
 }
 
 export interface MirrorPollSummary {
@@ -304,6 +319,19 @@ export async function runMirrorPoll(deps: MirrorPollDeps): Promise<MirrorPollSum
     return { ok: true, skipped: 'outside US options hours (Mon-Fri 9:25-16:20 ET)', accountsPolled: 0, ordersSeen: 0, newFills: [] }
   }
 
+  const release = deps.lock ? await deps.lock.acquire() : async () => {}
+  if (!release) {
+    // The other poll is reading the same orders right now; it will alert on anything new.
+    return { ok: true, skipped: 'another mirror poll is already running', accountsPolled: 0, ordersSeen: 0, newFills: [] }
+  }
+  try {
+    return await pollLocked(deps, now)
+  } finally {
+    await release()
+  }
+}
+
+async function pollLocked(deps: MirrorPollDeps, now: Date): Promise<MirrorPollSummary> {
   const accounts = extractList(await deps.client.call('get_accounts', {}), 'accounts')
     .map((a) => String(a.account_number ?? a.id ?? a.account_id ?? ''))
     .filter(Boolean)
@@ -334,7 +362,9 @@ export async function runMirrorPoll(deps: MirrorPollDeps): Promise<MirrorPollSum
     return { ok: true, accountsPolled: accounts.length, ordersSeen, baselined: fills.length, newFills: [] }
   }
 
-  const fresh = fills.filter(({ fill }) => !seen[fill.orderId])
+  const journal = (await deps.journalStore.load()) ?? []
+  const journaled = new Set(journal.map((s) => s.fill.orderId))
+  const fresh = fills.filter(({ fill }) => !seen[fill.orderId] && !journaled.has(fill.orderId))
   const signals: MirrorSignal[] = fresh.map(({ fill, raw }) => {
     const filledMs = fill.filledAt ? Date.parse(fill.filledAt) : NaN
     const ageMinutes = Number.isFinite(filledMs) ? Math.max(0, Math.round((now.getTime() - filledMs) / 60_000)) : undefined
@@ -349,22 +379,34 @@ export async function runMirrorPoll(deps: MirrorPollDeps): Promise<MirrorPollSum
     }
   })
 
-  // Mark seen BEFORE sending, so a failed email can never cause a repeat alert storm. A failed
-  // send is recorded on the signal instead of being retried.
+  // Order matters, so a crash at any point loses nothing and repeats nothing:
+  //   1. Journal first. A journaled order is never re-detected (the `journaled` check above), and
+  //      a journaled signal with no email outcome is still owed its alert (step 3).
+  //   2. Then mark seen.
+  //   3. Then send one email for everything owed one, including signals a crashed run journaled
+  //      but never sent, and record the outcome. A FAILED send is recorded, not retried, so a
+  //      broken mail setup can't cause a repeat alert storm.
+  let updated = signals.length > 0 ? [...signals, ...journal].slice(0, JOURNAL_CAP) : journal
+  if (signals.length > 0) await deps.journalStore.save(updated)
+
   for (const s of signals) seen[s.fill.orderId] = now.toISOString()
   const trimmed = Object.fromEntries(
     Object.entries(seen)
       .sort((a, b) => b[1].localeCompare(a[1]))
       .slice(0, SEEN_CAP),
   )
-  await deps.stateStore.save({ initializedAt: state.initializedAt, seen: trimmed })
+  if (signals.length > 0) await deps.stateStore.save({ initializedAt: state.initializedAt, seen: trimmed })
 
+  const owed = updated.filter(
+    (s) => !s.email && now.getTime() - Date.parse(s.detectedAt) <= UNSENT_ALERT_WINDOW_MINUTES * 60_000,
+  )
   let email: MirrorPollSummary['email']
-  if (signals.length > 0) {
-    email = await deps.sendEmail(formatMirrorEmail(signals, deps.sourceLabel))
+  if (owed.length > 0) {
+    email = await deps.sendEmail(formatMirrorEmail(owed, deps.sourceLabel))
+    const owedIds = new Set(owed.map((s) => s.fill.orderId))
+    updated = updated.map((s) => (owedIds.has(s.fill.orderId) ? { ...s, email } : s))
+    await deps.journalStore.save(updated)
     for (const s of signals) s.email = email
-    const journal = await deps.journalStore.load()
-    await deps.journalStore.save([...signals, ...(journal ?? [])].slice(0, JOURNAL_CAP))
   }
 
   return { ok: true, accountsPolled: accounts.length, ordersSeen, newFills: signals, email }
@@ -379,6 +421,13 @@ export const mirrorStateStore = createKvStore<MirrorState>({
   fileName: 'bot-trader-robinhood-mirror-state.json',
   empty: { seen: {} },
   logLabel: 'robinhood-mirror-state',
+})
+
+// TTL comfortably above the endpoints' maxDuration (60s), so a killed run's lock expires on its own.
+export const mirrorPollLock = createKvLock({
+  redisKey: 'bot-trader:robinhood-mirror:lock',
+  ttlMs: 90_000,
+  logLabel: 'robinhood-mirror-lock',
 })
 
 export const mirrorJournalStore = createKvStore<MirrorSignal[]>({
@@ -473,10 +522,25 @@ export async function productionMirrorDeps(opts: { ignoreMarketHours?: boolean }
     accountFilter: process.env.ROBINHOOD_MIRROR_SOURCE_ACCOUNT || undefined,
     sourceLabel: mirrorSourceLabel(),
     ignoreMarketHours: opts.ignoreMarketHours,
+    lock: mirrorPollLock,
   }
 }
 
-/** Strips the verbatim raw order (kept in the journal) so HTTP responses stay small. */
-export function publicSummary(summary: MirrorPollSummary): MirrorPollSummary {
-  return { ...summary, newFills: summary.newFills.map((f) => ({ ...f, rawOrder: undefined })) }
+/**
+ * What the HTTP endpoints return: counts and status only. The doorbell's caller is an email
+ * forwarder and the cron's is an outside pinger, both third-party services that may log responses,
+ * so the partner's trade details (contracts, prices, account digits) stay out of it. The details
+ * go to the owner by email and live in the journal.
+ */
+export function publicSummary(summary: MirrorPollSummary): Record<string, unknown> {
+  return {
+    ok: summary.ok,
+    ...(summary.reason ? { reason: summary.reason } : {}),
+    ...(summary.skipped ? { skipped: summary.skipped } : {}),
+    accountsPolled: summary.accountsPolled,
+    ordersSeen: summary.ordersSeen,
+    ...(summary.baselined !== undefined ? { baselined: summary.baselined } : {}),
+    newFills: summary.newFills.length,
+    ...(summary.email ? { emailSent: summary.email.sent } : {}),
+  }
 }

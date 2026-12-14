@@ -17,10 +17,10 @@
       "maxDuration": 60
     },
     "api/cron/robinhood-mirror.ts": {
-      "maxDuration": 30
+      "maxDuration": 60
     },
     "api/webhooks/robinhood-mirror.ts": {
-      "maxDuration": 30
+      "maxDuration": 60
     }
   }
 }
