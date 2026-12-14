@@ -647,7 +647,9 @@ export function elideOldToolResults(messages: Anthropic.MessageParam[]): Anthrop
   }
   if (currentTurnStart <= 0) return messages
   return messages.map((msg, i) => {
-    if (i >= currentTurnStart || msg.role !== 'user' || !Array.isArray(msg.content)) return msg
+    if (i >= currentTurnStart || !Array.isArray(msg.content)) return msg
+    if (msg.role === 'assistant') return stripThinkingBlocks(msg)
+    if (msg.role !== 'user') return msg
     let changed = false
     const content = msg.content.map((block) => {
       if ((block as { type?: string }).type !== 'tool_result') return block
@@ -660,7 +662,26 @@ export function elideOldToolResults(messages: Anthropic.MessageParam[]): Anthrop
   })
 }
 
-const DEFAULT_MODEL = 'claude-sonnet-4-6'
+// Thinking blocks from completed turns are dropped for the same reason tool-result bodies are,
+// plus one the model forces: the API binds a thinking block to the exact system prompt, tools and
+// earlier messages it was produced under, and this harness changes all three between turns (the
+// CURRENT STATE block's clock moves every request, trimToRecentTurns drops the oldest turn, and
+// the elision above rewrites tool results). So an old turn's blocks can never pass that check:
+// replaying them risks a 400 or the model reading stale reasoning. Blocks inside the current
+// turn's tool loop are untouched, so reasoning still carries across its iterations. Deterministic,
+// like the elision, so already-stripped turns stay byte-identical for the prompt cache.
+function stripThinkingBlocks(msg: Anthropic.MessageParam): Anthropic.MessageParam {
+  if (!Array.isArray(msg.content)) return msg
+  const kept = msg.content.filter((block) => {
+    const t = (block as { type?: string }).type
+    return t !== 'thinking' && t !== 'redacted_thinking'
+  })
+  if (kept.length === msg.content.length) return msg
+  // An assistant message can't be empty; a turn that was all thinking keeps a placeholder.
+  return { ...msg, content: kept.length ? kept : [{ type: 'text', text: '(no reply text)' }] }
+}
+
+const DEFAULT_MODEL = 'claude-sonnet-5-5'
 
 export async function* runAgentLoop(
   session: Session,
@@ -766,7 +787,10 @@ export async function* runAgentLoop(
   // instead of re-billing the full ~30K tokens on every roundtrip.
   const baseParams = {
     model,
-    max_tokens: 16000,
+    // Thinking is on by default on the current model and counts against max_tokens, so leave room
+    // for it plus the reply. Streaming, so a large cap carries no timeout risk; billing is per
+    // token actually generated.
+    max_tokens: 64000,
     // Caching is a PREFIX match: the cache key covers every byte up to and including the
     // cache_control breakpoint. So the stable persona/context block goes FIRST with the
     // breakpoint on it, and the volatile CURRENT STATE block goes AFTER it (uncached). Putting
@@ -868,6 +892,16 @@ export async function* runAgentLoop(
     } catch (err) {
       const message = friendlyError(err)
       yield { type: 'error', data: { message } }
+      return
+    }
+
+    // A safety classifier declined the request: content may be empty or cut off mid-reply.
+    // Say so instead of ending the turn silently, and don't persist a partial assistant turn.
+    if (stopReason === 'refusal') {
+      yield {
+        type: 'error',
+        data: { message: 'The model declined to answer this request. Try rephrasing it.' },
+      }
       return
     }
 

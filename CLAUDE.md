@@ -357,7 +357,7 @@ If a conversation is already over the token cap when this lands, it self-heals o
 - `ANTHROPIC_API_KEY` — Claude API key
 - `GITHUB_MCP_URL` — GitHub MCP server endpoint (`https://api.githubcopilot.com/mcp`). If unset, chat runs without GitHub tools.
 - `GITHUB_TOKEN` — GitHub PAT for MCP auth (requires `repo`, `read:user`, `read:org` scopes)
-- `CLAUDE_MODEL` — Model ID (default: `claude-sonnet-4-6`)
+- `CLAUDE_MODEL` — Model ID (default: `claude-sonnet-5-5`)
 - `AGENT_CHAT_API_KEY` — Frontend auth key
 - `GITHUB_REPO_URL` — Target repo URL (where Claude writes persona/context updates)
 - `GITHUB_REPO_REF` — Target branch (default: `main`)
@@ -392,7 +392,7 @@ Upgrading to Pro and adding the collaborator as a Vercel team member removes the
 - `cd agent_chat_ui && npx vercel dev` — Full dev server (frontend + API routes) ⭐ use this for testing
 - `cd agent_chat_ui && npm run build` — Production build (`tsc -b && vite build`). As of 2026-07-16, `tsc -b` typechecks `api/` too (`tsconfig.api.json`, referenced from the root `tsconfig.json` alongside `tsconfig.app.json`/`tsconfig.node.json`) — previously only `src/` and `vite.config.ts` were covered, so real type errors in serverless functions (found via Vercel's own build-time check, never ours) shipped silently. `tsc -b && vite build` short-circuits on a `tsc` failure, so a broken `api/` file now fails the build before Vite even runs.
 - `cd agent_chat_ui && npm run lint` — ESLint
-- `cd agent_chat_ui && npm test` — Vitest, covering `api/_lib/**/*.test.ts` (backend logic only — trade math, recommendation store, etc.). Baseline is **827 tests across 33 files** as of the trade mirror (2026-12-14, verified by running it); it was 800/32 at Round 16; it was 576/29 at the Tradier→Robinhood swap; 4 more were added 2026-08-25 in `robinhood.test.ts` for the penny-stock-trader gating split (`ROBINHOOD_MCP_RESEARCH_AGENTS` vs `ROBINHOOD_AGENTS`), written but not run in that session (no Node.js in the sandbox) — run `npm test` to confirm before trusting an exact count (the Round 11 changelog entry below saying "384 tests" is stale — several rounds since added tests without updating that historical line).
+- `cd agent_chat_ui && npm test` — Vitest, covering `api/_lib/**/*.test.ts` (backend logic only — trade math, recommendation store, etc.). Baseline is **829 tests across 33 files** as of the Sonnet 5.5 default-model change (2026-12-14, verified by running it); it was 827/33 at the trade mirror; it was 800/32 at Round 16; it was 576/29 at the Tradier→Robinhood swap; 4 more were added 2026-08-25 in `robinhood.test.ts` for the penny-stock-trader gating split (`ROBINHOOD_MCP_RESEARCH_AGENTS` vs `ROBINHOOD_AGENTS`), written but not run in that session (no Node.js in the sandbox) — run `npm test` to confirm before trusting an exact count (the Round 11 changelog entry below saying "384 tests" is stale — several rounds since added tests without updating that historical line).
 
 ## Conventions
 - **Persona + context are the source of truth** for agent behavior — both are injected into the system prompt on every request

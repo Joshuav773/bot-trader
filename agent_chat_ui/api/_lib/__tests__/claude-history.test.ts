@@ -59,3 +59,30 @@ describe('elideOldToolResults', () => {
     expect(elideOldToolResults(messages)).toEqual(messages)
   })
 })
+
+describe('elideOldToolResults — thinking blocks', () => {
+  const thinking = { type: 'thinking', thinking: '', signature: 'sig' } as unknown as Anthropic.ContentBlockParam
+
+  it('drops thinking blocks from completed turns and keeps them in the current turn', () => {
+    const messages: Anthropic.MessageParam[] = [
+      { role: 'user', content: 'scan' },
+      { role: 'assistant', content: [thinking, { type: 'text', text: 'old answer' }] },
+      { role: 'user', content: 'and now?' },
+      { role: 'assistant', content: [thinking, { type: 'tool_use', id: 'tu_9', name: 'x', input: {} }] },
+    ]
+    const out = elideOldToolResults(messages)
+    expect(out[1].content).toEqual([{ type: 'text', text: 'old answer' }])
+    expect(out[3]).toBe(messages[3])
+  })
+
+  it('never leaves an old assistant message empty, and is idempotent', () => {
+    const messages: Anthropic.MessageParam[] = [
+      { role: 'user', content: 'a' },
+      { role: 'assistant', content: [thinking] },
+      { role: 'user', content: 'b' },
+    ]
+    const once = elideOldToolResults(messages)
+    expect(once[1].content).toEqual([{ type: 'text', text: '(no reply text)' }])
+    expect(elideOldToolResults(once)).toEqual(once)
+  })
+})
