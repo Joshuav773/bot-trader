@@ -6,6 +6,7 @@ import {
   parseOptionOrderFill,
   runMirrorPoll,
   executeMirrorTool,
+  isOptionsMarketWindow,
   suggestedToolFor,
   type MirrorSignal,
 } from '../robinhood-mirror.js'
@@ -225,7 +226,8 @@ describe('runMirrorPoll', () => {
 
   it('never calls anything but read tools on the source account', async () => {
     const t = setup([SINGLE_FILL])
-    await runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now: () => new Date(), sourceLabel: 'Julio' })
+    await runMirrorPoll({ ...t, stateStore: t.state, journalStore: t.journal, now: () => new Date('2026-12-14T15:01:00Z'), sourceLabel: 'Julio' })
+    expect(t.client.call).toHaveBeenCalled()
     for (const [tool] of t.client.call.mock.calls as unknown as [string][]) expect(READ_ONLY_TOOLS.has(tool)).toBe(true)
   })
 })
@@ -243,5 +245,33 @@ describe('mirror_get_source_fills', () => {
     expect(ok.content).toContain('set a stop')
     const missing = await executeMirrorTool('mirror_get_source_fills', { id: 'mir_nope' }, journal)
     expect(missing.is_error).toBe(true)
+  })
+})
+
+describe('market-hours guard', () => {
+  it('is open Mon-Fri 9:25-16:20 ET only, across the DST change', () => {
+    expect(isOptionsMarketWindow(new Date('2026-12-14T14:25:00Z'))).toBe(true) // Mon 9:25 EST
+    expect(isOptionsMarketWindow(new Date('2026-12-14T14:24:00Z'))).toBe(false) // Mon 9:24 EST
+    expect(isOptionsMarketWindow(new Date('2026-12-14T21:20:00Z'))).toBe(true) // Mon 16:20 EST
+    expect(isOptionsMarketWindow(new Date('2026-12-14T21:21:00Z'))).toBe(false)
+    expect(isOptionsMarketWindow(new Date('2026-07-14T13:30:00Z'))).toBe(true) // Tue 9:30 EDT
+    expect(isOptionsMarketWindow(new Date('2026-12-12T16:00:00Z'))).toBe(false) // Saturday
+  })
+
+  it('returns before touching Robinhood off-hours, unless told to ignore the guard', async () => {
+    const call = vi.fn(async () => ({ data: { accounts: [], orders: [] } }))
+    const base = {
+      client: { configured: () => true, call },
+      stateStore: memStore<{ initializedAt?: string; seen: Record<string, string> }>({ seen: {} }),
+      journalStore: memStore<MirrorSignal[]>([]),
+      sendEmail: vi.fn(async () => ({ sent: true })),
+      now: () => new Date('2026-12-15T02:00:00Z'), // Mon 21:00 ET
+      sourceLabel: 'Julio',
+    }
+    const off = await runMirrorPoll(base)
+    expect(off.skipped).toMatch(/outside/)
+    expect(call).not.toHaveBeenCalled()
+    await runMirrorPoll({ ...base, ignoreMarketHours: true })
+    expect(call).toHaveBeenCalled()
   })
 })

@@ -254,11 +254,15 @@ export interface MirrorPollDeps {
   /** Optional: only watch accounts whose number ends with this. */
   accountFilter?: string
   sourceLabel: string
+  /** Skip the market-hours guard (manual testing after the close). */
+  ignoreMarketHours?: boolean
 }
 
 export interface MirrorPollSummary {
   ok: boolean
   reason?: string
+  /** Set when the poll returned without calling Robinhood at all. */
+  skipped?: string
   accountsPolled: number
   ordersSeen: number
   baselined?: number
@@ -272,11 +276,33 @@ function extractList(raw: unknown, key: string): Record<string, unknown>[] {
   return Array.isArray(list) ? (list as Record<string, unknown>[]) : []
 }
 
+// Mon-Fri 9:25-16:20 ET. Options trade 9:30-16:00, and a few index options (SPX, NDX) until
+// 16:15; the margins catch a fill that lands right at either edge. Market holidays are NOT
+// excluded: on a holiday the poll just finds nothing new, which is harmless.
+export function isOptionsMarketWindow(now: Date): boolean {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now)
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
+  if (get('weekday') === 'Sat' || get('weekday') === 'Sun') return false
+  const mins = (Number(get('hour')) % 24) * 60 + Number(get('minute'))
+  return mins >= 9 * 60 + 25 && mins <= 16 * 60 + 20
+}
+
 export async function runMirrorPoll(deps: MirrorPollDeps): Promise<MirrorPollSummary> {
   if (!deps.client.configured()) {
     return { ok: false, reason: 'Mirror source not configured (ROBINHOOD_MIRROR_SOURCE_REFRESH_TOKEN unset).', accountsPolled: 0, ordersSeen: 0, newFills: [] }
   }
   const now = deps.now()
+  if (!deps.ignoreMarketHours && !isOptionsMarketWindow(now)) {
+    // Returns before any Robinhood call, so a pinger that fires around the clock costs one cheap
+    // function invocation off-hours and nothing on Robinhood's side.
+    return { ok: true, skipped: 'outside US options hours (Mon-Fri 9:25-16:20 ET)', accountsPolled: 0, ordersSeen: 0, newFills: [] }
+  }
 
   const accounts = extractList(await deps.client.call('get_accounts', {}), 'accounts')
     .map((a) => String(a.account_number ?? a.id ?? a.account_id ?? ''))
@@ -433,4 +459,24 @@ export async function executeMirrorTool(
     ].join('\n')
   })
   return { content: lines.join('\n\n') }
+}
+
+/** The same deps for both entry points (the scheduled poll and the doorbell webhook). */
+export async function productionMirrorDeps(opts: { ignoreMarketHours?: boolean } = {}): Promise<MirrorPollDeps> {
+  const { sendSignalEmail } = await import('./notify.js')
+  return {
+    client: getMirrorSourceClient(),
+    stateStore: mirrorStateStore,
+    journalStore: mirrorJournalStore,
+    sendEmail: (digest) => sendSignalEmail(digest),
+    now: () => new Date(),
+    accountFilter: process.env.ROBINHOOD_MIRROR_SOURCE_ACCOUNT || undefined,
+    sourceLabel: mirrorSourceLabel(),
+    ignoreMarketHours: opts.ignoreMarketHours,
+  }
+}
+
+/** Strips the verbatim raw order (kept in the journal) so HTTP responses stay small. */
+export function publicSummary(summary: MirrorPollSummary): MirrorPollSummary {
+  return { ...summary, newFills: summary.newFills.map((f) => ({ ...f, rawOrder: undefined })) }
 }
