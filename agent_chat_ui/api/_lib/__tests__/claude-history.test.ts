@@ -86,3 +86,25 @@ describe('elideOldToolResults — thinking blocks', () => {
     expect(elideOldToolResults(once)).toEqual(once)
   })
 })
+
+describe('elideOldToolResults with an image message', () => {
+  it('treats a user message with an attached image as the start of the current turn', () => {
+    const imageTurn: Anthropic.MessageParam[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+          { type: 'text', text: 'what do you see on this chart?' },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_9', name: 'fetch_live_price', input: { pair: 'EUR_USD' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_9', content: bigResult }] },
+    ]
+    const out = elideOldToolResults([...turn('scan the majors', true), ...imageTurn])
+    // The earlier turn's tool result is stubbed...
+    expect((out[2].content as Anthropic.ToolResultBlockParam[])[0].content).not.toBe(bigResult)
+    // ...but the image turn is the current one, so its own tool result and the image stay intact.
+    expect((out[6].content as Anthropic.ToolResultBlockParam[])[0].content).toBe(bigResult)
+    expect(out[4]).toEqual(imageTurn[0])
+  })
+})

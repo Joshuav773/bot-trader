@@ -22,13 +22,29 @@ function MessageBubbleInner({ message, streaming }: Props) {
     return (
       <div className="flex justify-end">
         <div className="max-w-[78%] md:max-w-[65%]">
-          <div className="
-            px-4 py-2.5 rounded-[20px] rounded-br-md
-            bg-white/[0.12] text-text text-[14px] leading-relaxed
-            whitespace-pre-wrap break-words
-          ">
-            {message.content || <span className="text-text-muted italic">Waiting for agent...</span>}
-          </div>
+          {message.images && message.images.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-2 mb-1.5">
+              {message.images.map((src, i) => (
+                <a key={i} href={src} target="_blank" rel="noreferrer">
+                  <img src={src} alt={`Attachment ${i + 1}`} className="max-h-48 max-w-full rounded-xl border border-white/10" />
+                </a>
+              ))}
+            </div>
+          )}
+          {!message.images?.length && !!message.imageCount && (
+            <div className="text-right text-[12px] text-text-muted mb-1">
+              {message.imageCount === 1 ? '1 image attached' : `${message.imageCount} images attached`}
+            </div>
+          )}
+          {(message.content || !message.imageCount) && (
+            <div className="
+              px-4 py-2.5 rounded-[20px] rounded-br-md
+              bg-white/[0.12] text-text text-[14px] leading-relaxed
+              whitespace-pre-wrap break-words
+            ">
+              {message.content || <span className="text-text-muted italic">Waiting for agent...</span>}
+            </div>
+          )}
           <div className="text-right mt-1 pr-1">
             <span className="text-[10px] text-text-muted/70">{formatTime(message.timestamp)}</span>
           </div>

@@ -612,8 +612,13 @@ async function executeNativeTool(
 
 const MAX_HISTORY_TURNS = 4
 
+// A typed user message is plain string content, or, when images were attached, an array of
+// image and text blocks. Tool-result messages are also role 'user' but carry only tool_result
+// blocks, so "has no tool_result block" is what separates the two.
 function isUserPrompt(msg: Anthropic.MessageParam): boolean {
-  return msg.role === 'user' && typeof msg.content === 'string'
+  if (msg.role !== 'user') return false
+  if (typeof msg.content === 'string') return true
+  return msg.content.length > 0 && msg.content.every((b) => (b as { type?: string }).type !== 'tool_result')
 }
 
 function trimToRecentTurns(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
@@ -687,11 +692,20 @@ export async function* runAgentLoop(
   session: Session,
   userMessage: string,
   signal?: AbortSignal,
+  images: Anthropic.ImageBlockParam[] = [],
 ): AsyncGenerator<StreamEvent> {
   // Append user message to conversation history, then drop everything older than the
   // last MAX_HISTORY_TURNS turns — both from what gets sent to Claude and from storage,
   // so the trim sticks across requests instead of being undone on the next load.
-  session.messages.push({ role: 'user', content: userMessage })
+  // Attached images go first, then the text, so the question reads after the picture it is about.
+  // They stay in history for the same few turns as everything else, so a follow-up question
+  // about the same chart still sees it; trimToRecentTurns drops them with their turn.
+  session.messages.push({
+    role: 'user',
+    content: images.length
+      ? [...images, ...(userMessage.trim() ? [{ type: 'text' as const, text: userMessage }] : [])]
+      : userMessage,
+  })
   session.messages = elideOldToolResults(trimToRecentTurns(session.messages))
 
   // Add to display messages
@@ -699,13 +713,16 @@ export async function* runAgentLoop(
     id: crypto.randomUUID(),
     role: 'user',
     text: userMessage,
+    ...(images.length ? { imageCount: images.length } : {}),
     createdAt: new Date().toISOString(),
   }
   session.displayMessages.push(userDisplay)
 
   // Set title from first user message
   if (!session.title) {
-    session.title = userMessage.slice(0, 60) + (userMessage.length > 60 ? '...' : '')
+    session.title = userMessage.trim()
+      ? userMessage.slice(0, 60) + (userMessage.length > 60 ? '...' : '')
+      : images.length ? '(image)' : null
   }
 
   // Persist user message immediately so a mid-stream failure doesn't lose it

@@ -6,6 +6,10 @@ export interface Message {
   timestamp: Date
   agentId?: string
   meta?: string
+  /** Thumbnails (data: URLs) for images sent in this session's live view. */
+  images?: string[]
+  /** Number of images attached; a reloaded conversation has the count but not the pictures. */
+  imageCount?: number
 }
 
 export interface Agent {

@@ -3,6 +3,7 @@ import { requireAuth, handleError, runAgentLoop } from './_lib/claude.js'
 import { createSession, getSession, updateSession } from './_lib/sessions.js'
 import type { Session } from './_lib/sessions.js'
 import { withUserTimeZone } from './_lib/clock.js'
+import { parseImageAttachments } from './_lib/images.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false })
@@ -10,8 +11,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     requireAuth(req)
 
-    const { prompt, agent_id, conversation_id, timezone } = req.body ?? {}
-    if (!prompt) return res.status(400).json({ ok: false, message: 'prompt required' })
+    const { prompt: rawPrompt, agent_id, conversation_id, timezone, images: rawImages } = req.body ?? {}
+    const prompt = typeof rawPrompt === 'string' ? rawPrompt : ''
+    const parsedImages = parseImageAttachments(rawImages)
+    if (!parsedImages.ok) return res.status(400).json({ ok: false, message: parsedImages.message })
+    const images = parsedImages.images
+    if (!prompt.trim() && images.length === 0) {
+      return res.status(400).json({ ok: false, message: 'prompt or image required' })
+    }
 
     const agentId = agent_id || 'options-trader'
 
@@ -46,7 +53,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // prompt clock, tool stamps, candle lines, calendar rows — speaks the user's local zone.
     await withUserTimeZone(typeof timezone === 'string' ? timezone : undefined, async () => {
       try {
-        for await (const event of runAgentLoop(session, prompt, abortController.signal)) {
+        for await (const event of runAgentLoop(session, prompt, abortController.signal, images)) {
           if (abortController.signal.aborted) break
           res.write(`data: ${JSON.stringify(event)}\n\n`)
         }

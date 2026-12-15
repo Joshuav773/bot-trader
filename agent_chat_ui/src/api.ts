@@ -64,10 +64,12 @@ export function streamChat(
   agentId: string,
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
+  images: { media_type: string; data: string }[] = [],
 ): void {
   const url = `${BASE}/chat`
   const body = JSON.stringify({
     prompt,
+    ...(images.length ? { images } : {}),
     agent_id: agentId,
     conversation_id: conversationId,
     // The browser's IANA zone — the backend renders every timestamp (system clock, candles,
@@ -170,7 +172,7 @@ export interface ConversationDetail {
   agentId: string
   title: string | null
   status: string
-  messages: { id: string; role: 'user' | 'assistant'; type?: 'thinking'; text: string; createdAt: string }[]
+  messages: { id: string; role: 'user' | 'assistant'; type?: 'thinking'; text: string; imageCount?: number; createdAt: string }[]
 }
 
 export async function listConversations(): Promise<ConversationListItem[]> {
