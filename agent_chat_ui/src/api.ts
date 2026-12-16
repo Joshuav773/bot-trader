@@ -1,3 +1,5 @@
+import type { ReplyUsage } from './types'
+
 const BASE = '/api'
 const STORAGE_KEY = 'agent_chat_api_key'
 
@@ -54,6 +56,7 @@ export interface StreamCallbacks {
   onThinking: (text: string) => void
   onToolUse: (tool: string, input: Record<string, unknown>) => void
   onToolResult: (tool: string, result: string) => void
+  onUsage?: (usage: ReplyUsage) => void
   onDone: () => void
   onError: (err: Error) => void
 }
@@ -64,10 +67,12 @@ export function streamChat(
   agentId: string,
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
+  images: { media_type: string; data: string }[] = [],
 ): void {
   const url = `${BASE}/chat`
   const body = JSON.stringify({
     prompt,
+    ...(images.length ? { images } : {}),
     agent_id: agentId,
     conversation_id: conversationId,
     // The browser's IANA zone — the backend renders every timestamp (system clock, candles,
@@ -130,6 +135,9 @@ export function streamChat(
               case 'tool_result':
                 callbacks.onToolResult(payload.data?.tool ?? '', payload.data?.result ?? '')
                 break
+              case 'usage':
+                if (payload.data) callbacks.onUsage?.(payload.data as ReplyUsage)
+                break
               case 'done':
                 callbacks.onDone()
                 break
@@ -170,7 +178,7 @@ export interface ConversationDetail {
   agentId: string
   title: string | null
   status: string
-  messages: { id: string; role: 'user' | 'assistant'; type?: 'thinking'; text: string; createdAt: string }[]
+  messages: { id: string; role: 'user' | 'assistant'; type?: 'thinking'; text: string; imageCount?: number; usage?: ReplyUsage; createdAt: string }[]
 }
 
 export async function listConversations(): Promise<ConversationListItem[]> {

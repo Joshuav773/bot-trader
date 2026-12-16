@@ -1,10 +1,26 @@
 {
   "framework": "vite",
   "rewrites": [
-    { "source": "/((?!api/|@|src/|assets/|node_modules/|\\.vite/).*)", "destination": "/" }
+    {
+      "source": "/((?!api/|@|src/|assets/|node_modules/|\\.vite/).*)",
+      "destination": "/"
+    }
   ],
-  "crons": [{ "path": "/api/cron/scan", "schedule": "0 13 * * *" }],
+  "crons": [
+    {
+      "path": "/api/cron/scan",
+      "schedule": "0 13 * * *"
+    }
+  ],
   "functions": {
-    "api/cron/scan.ts": { "maxDuration": 60 }
+    "api/cron/scan.ts": {
+      "maxDuration": 60
+    },
+    "api/cron/robinhood-mirror.ts": {
+      "maxDuration": 60
+    },
+    "api/webhooks/robinhood-mirror.ts": {
+      "maxDuration": 60
+    }
   }
 }

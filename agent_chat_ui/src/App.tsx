@@ -7,6 +7,7 @@ import AgentSidebar from './components/AgentSidebar'
 import MessageBubble from './components/MessageBubble'
 import TypingIndicator from './components/TypingIndicator'
 import ChatInput from './components/ChatInput'
+import type { ImageAttachment } from './lib/images'
 import LoginScreen from './components/LoginScreen'
 import MarketClock from './components/MarketClock'
 
@@ -65,7 +66,7 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
     }
   }, [])
 
-  function handleSend(text: string) {
+  function handleSend(text: string, images: ImageAttachment[] = []) {
     // Add user message
     const userMsg: Message = {
       id: uid(),
@@ -73,6 +74,7 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
       content: text,
       timestamp: new Date(),
       agentId: agent.id,
+      ...(images.length ? { images: images.map((i) => i.previewUrl), imageCount: images.length } : {}),
     }
     setMessages((prev) => [...prev, userMsg])
     setLoadingReason('thinking')
@@ -176,6 +178,11 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
       onToolResult: () => {
         // Tool results feed back into Claude — nothing to show yet
       },
+      onUsage: (usage) => {
+        // Arrives just before 'done'. Flush first so the reply text exists to attach it to.
+        if (textBufferRef.current || thinkingBufferRef.current) flush()
+        setMessages((prev) => prev.map((m) => (m.id === assistantMsgId ? { ...m, usage } : m)))
+      },
       onDone: () => {
         if (doneRef.current) return
         doneRef.current = true
@@ -202,7 +209,7 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
         ])
         setLoading(false)
       },
-    }, abort.signal)
+    }, abort.signal, images.map((i) => ({ media_type: i.mediaType, data: i.data })))
   }
 
   async function handleSelectConversation(id: string) {
@@ -228,6 +235,8 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
           role: m.role,
           type: m.type,
           content: m.text,
+          imageCount: m.imageCount,
+          usage: m.usage,
           timestamp: new Date(m.createdAt),
           agentId: data.agentId,
         }))
