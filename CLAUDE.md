@@ -358,7 +358,7 @@ If a conversation is already over the token cap when this lands, it self-heals o
 - `ANTHROPIC_API_KEY` — Claude API key
 - `GITHUB_MCP_URL` — GitHub MCP server endpoint (`https://api.githubcopilot.com/mcp`). If unset, chat runs without GitHub tools.
 - `GITHUB_TOKEN` — GitHub PAT for MCP auth (requires `repo`, `read:user`, `read:org` scopes)
-- `CLAUDE_MODEL` — Model ID (default: `claude-sonnet-5-5`)
+- `CLAUDE_MODEL` — Model ID (default: `claude-opus-5-5`, run at `output_config.effort: 'high'`, set in `claude.ts`)
 - `AGENT_CHAT_API_KEY` — Frontend auth key
 - `GITHUB_REPO_URL` — Target repo URL (where Claude writes persona/context updates)
 - `GITHUB_REPO_REF` — Target branch (default: `main`)

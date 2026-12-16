@@ -686,7 +686,7 @@ function stripThinkingBlocks(msg: Anthropic.MessageParam): Anthropic.MessagePara
   return { ...msg, content: kept.length ? kept : [{ type: 'text', text: '(no reply text)' }] }
 }
 
-const DEFAULT_MODEL = 'claude-sonnet-5-5'
+const DEFAULT_MODEL = 'claude-opus-5-5'
 
 export async function* runAgentLoop(
   session: Session,
@@ -810,6 +810,10 @@ export async function* runAgentLoop(
     // for it plus the reply. Streaming, so a large cap carries no timeout risk; billing is per
     // token actually generated.
     max_tokens: 64000,
+    // The default model's own default effort is 'medium'. Trading analysis is the kind of work
+    // that repays deeper reasoning, so pin 'high' (the level the agents ran at before) rather than
+    // let a model change quietly lower it.
+    output_config: { effort: 'high' as const },
     // Caching is a PREFIX match: the cache key covers every byte up to and including the
     // cache_control breakpoint. So the stable persona/context block goes FIRST with the
     // breakpoint on it, and the volatile CURRENT STATE block goes AFTER it (uncached). Putting
