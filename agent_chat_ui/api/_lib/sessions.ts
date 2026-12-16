@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk'
+import type { ReplyUsage, TokenUsage } from './usage.js'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
 import { dirname, resolve } from 'path'
 import { tmpdir } from 'os'
@@ -13,6 +14,8 @@ export interface DisplayMessage {
   // data itself lives in `messages` (the API-facing history), which is trimmed to the last few
   // turns, so a reloaded conversation shows "N images attached" rather than the pictures.
   imageCount?: number
+  /** Tokens and estimated cost of the turn that produced this reply (assistant text messages). */
+  usage?: ReplyUsage
   createdAt: string
 }
 
@@ -23,6 +26,8 @@ export interface Session {
   displayMessages: DisplayMessage[]
   status: 'idle' | 'streaming' | 'error'
   title: string | null
+  /** Running token total for the whole conversation, across every turn. */
+  usage?: TokenUsage
   createdAt: string
   updatedAt: string
 }

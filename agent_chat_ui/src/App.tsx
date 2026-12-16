@@ -178,6 +178,11 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
       onToolResult: () => {
         // Tool results feed back into Claude — nothing to show yet
       },
+      onUsage: (usage) => {
+        // Arrives just before 'done'. Flush first so the reply text exists to attach it to.
+        if (textBufferRef.current || thinkingBufferRef.current) flush()
+        setMessages((prev) => prev.map((m) => (m.id === assistantMsgId ? { ...m, usage } : m)))
+      },
       onDone: () => {
         if (doneRef.current) return
         doneRef.current = true
@@ -231,6 +236,7 @@ function ChatApp({ onLogout }: { onLogout: () => void }) {
           type: m.type,
           content: m.text,
           imageCount: m.imageCount,
+          usage: m.usage,
           timestamp: new Date(m.createdAt),
           agentId: data.agentId,
         }))

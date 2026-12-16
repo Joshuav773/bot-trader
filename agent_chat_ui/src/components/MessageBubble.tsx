@@ -1,7 +1,7 @@
 import { useState, memo } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Message } from '../types'
+import type { Message, ReplyUsage } from '../types'
 import { agents } from '../agents'
 
 interface Props {
@@ -73,6 +73,14 @@ function MessageBubbleInner({ message, streaming }: Props) {
 
         <div className="flex items-center gap-3 mt-2">
           <span className="text-[10px] text-text-muted/70">{formatTime(message.timestamp)}</span>
+          {message.usage && !streaming && (
+            <span
+              className="text-[10px] text-text-muted/60 tabular-nums"
+              title={`${message.usage.model} · ${message.usage.apiCalls} API call${message.usage.apiCalls === 1 ? '' : 's'} · estimated at list price`}
+            >
+              {formatUsage(message.usage)}
+            </span>
+          )}
           {message.meta && (
             <span className="text-[10px]">
               {message.meta.split(' | ').map((link, i) => (
@@ -101,7 +109,8 @@ const MessageBubble = memo(MessageBubbleInner, (prev, next) =>
   prev.message.id === next.message.id &&
   prev.message.content === next.message.content &&
   prev.message.agentId === next.message.agentId &&
-  prev.message.type === next.message.type,
+  prev.message.type === next.message.type &&
+  prev.message.usage === next.message.usage,
 )
 
 export default MessageBubble
@@ -155,4 +164,16 @@ function ThinkingBlock({ content, agentLabel }: { content: string; agentLabel?: 
 
 function formatTime(d: Date) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+function formatTokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}K` : String(n)
+}
+
+// e.g. "34K in (92% cached) · 1.2K out · ~$0.04"
+function formatUsage(u: ReplyUsage): string {
+  const cached = u.inputTokens > 0 ? Math.round((u.cacheReadTokens / u.inputTokens) * 100) : 0
+  const parts = [`${formatTokens(u.inputTokens)} in (${cached}% cached)`, `${formatTokens(u.outputTokens)} out`]
+  if (u.costUsd !== null) parts.push(`~$${u.costUsd < 0.01 ? u.costUsd.toFixed(3) : u.costUsd.toFixed(2)}`)
+  return parts.join(' · ')
 }

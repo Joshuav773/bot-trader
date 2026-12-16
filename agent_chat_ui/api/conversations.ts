@@ -31,6 +31,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           status: session.status,
           createdAt: session.createdAt,
           updatedAt: session.updatedAt,
+          usage: session.usage ?? null,
           messages: session.displayMessages,
         },
       })

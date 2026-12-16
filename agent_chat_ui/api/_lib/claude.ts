@@ -24,6 +24,7 @@ import { getEvaluationTools, executeEvaluationTool } from './evaluation.js'
 import { getSignalsTools, executeSignalsTool } from './signals.js'
 import { getMirrorTools, executeMirrorTool } from './robinhood-mirror.js'
 import { marketClock, toolTimeStamp, userClockLine } from './clock.js'
+import { emptyUsage, addApiUsage, sumUsage, replyUsage, recordUsage, type ReplyUsage } from './usage.js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
 config({ path: resolve(process.cwd(), '../.env') })
@@ -470,7 +471,7 @@ Always stay in character as your persona. Provide detailed, actionable analysis 
 // ── SSE event types ─────────────────────────────────────────────────────
 
 export interface StreamEvent {
-  type: 'conversation_id' | 'text_delta' | 'thinking_delta' | 'tool_use' | 'tool_result' | 'done' | 'error'
+  type: 'conversation_id' | 'text_delta' | 'thinking_delta' | 'tool_use' | 'tool_result' | 'usage' | 'done' | 'error'
   data: Record<string, unknown>
 }
 
@@ -842,6 +843,29 @@ export async function* runAgentLoop(
   const MAX_ITERATIONS = 8
   let refused = false
 
+  // Token usage summed over every API call in this turn (the tool loop can make several). Recorded
+  // once when the turn ends, on every exit path, so an error or a stop still counts what was spent.
+  let turnUsage = emptyUsage()
+  let usageRecorded = false
+  async function recordTurnUsage(): Promise<ReplyUsage | null> {
+    if (usageRecorded || turnUsage.apiCalls === 0) return null
+    usageRecorded = true
+    const view = replyUsage(model, turnUsage)
+    session.usage = sumUsage(session.usage ?? emptyUsage(), turnUsage)
+    // One structured line per turn, so Vercel's log search can answer cost questions even
+    // without the store.
+    console.log(JSON.stringify({ event: 'chat_usage', sessionId: session.id, agentId: session.agentId, ...turnUsage, costUsd: view.costUsd, model }))
+    await recordUsage({
+      ...turnUsage,
+      at: new Date().toISOString(),
+      sessionId: session.id,
+      agentId: session.agentId,
+      model,
+      costUsd: view.costUsd,
+    }).catch((err) => console.error('[usage] record failed:', err))
+    return view
+  }
+
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
     if (signal?.aborted) {
       yield { type: 'done', data: { status: 'stopped' } }
@@ -873,6 +897,7 @@ export async function* runAgentLoop(
       for await (const event of stream) {
         if (signal?.aborted) {
           stream.abort()
+          await recordTurnUsage()
           yield { type: 'done', data: { status: 'stopped' } }
           return
         }
@@ -911,10 +936,12 @@ export async function* runAgentLoop(
       }
 
       const finalMessage = await stream.finalMessage()
+      turnUsage = addApiUsage(turnUsage, finalMessage.usage)
       stopReason = finalMessage.stop_reason
       assistantContent = finalMessage.content as unknown[]
     } catch (err) {
       const message = friendlyError(err)
+      await recordTurnUsage()
       yield { type: 'error', data: { message } }
       return
     }
@@ -960,6 +987,8 @@ export async function* runAgentLoop(
     break
   }
 
+  const usage = await recordTurnUsage()
+
   // Add thinking to display messages if present
   if (thinkingText) {
     session.displayMessages.push({
@@ -977,6 +1006,7 @@ export async function* runAgentLoop(
       id: crypto.randomUUID(),
       role: 'assistant',
       text: fullText,
+      ...(usage ? { usage } : {}),
       createdAt: new Date().toISOString(),
     })
   }
@@ -995,6 +1025,7 @@ export async function* runAgentLoop(
   session.updatedAt = new Date().toISOString()
   await saveSession(session)
 
+  if (usage) yield { type: 'usage', data: { ...usage } }
   if (refused) {
     yield { type: 'error', data: { message: refusalNotice } }
     return

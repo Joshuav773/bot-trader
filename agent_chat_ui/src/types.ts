@@ -10,6 +10,17 @@ export interface Message {
   images?: string[]
   /** Number of images attached; a reloaded conversation has the count but not the pictures. */
   imageCount?: number
+  /** Tokens and estimated cost of the turn that produced this reply. */
+  usage?: ReplyUsage
+}
+
+export interface ReplyUsage {
+  model: string
+  inputTokens: number
+  cacheReadTokens: number
+  outputTokens: number
+  apiCalls: number
+  costUsd: number | null
 }
 
 export interface Agent {
